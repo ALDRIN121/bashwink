@@ -52,11 +52,23 @@ import { findSlashCommand, fuzzyFilter, SLASH_COMMANDS } from "../../src/standal
 import type { StandaloneConfig, TaskResult } from "../../src/standalone/types.ts"
 
 test("welcome screen fits narrow panes and shows live session settings", () => {
-  const data = { workspace: "~/projects/用户/api", model: "local-coder", trusted: true, mode: "ask" }
+  const data = {
+    workspace: "~/projects/用户/api",
+    model: "local-coder",
+    trusted: true,
+    mode: "ask",
+  }
   const style = createStyle(false)
   const wide = renderWelcomeScreen(data, 120, 35, style).join("\n")
-  for (const text of ["Welcome to Bashwink", "Write code. Prove it works.", "~/projects/用户/api",
-    "local-coder", "Trusted · Ask mode", "Fix a failing test", "/sessions"]) {
+  for (const text of [
+    "Welcome to Bashwink",
+    "Write code. Prove it works.",
+    "~/projects/用户/api",
+    "local-coder",
+    "Trusted · Ask mode",
+    "Fix a failing test",
+    "/sessions",
+  ]) {
     assert.ok(wide.includes(text), text)
   }
   const narrow = renderWelcomeScreen({ ...data, model: undefined, trusted: false }, 35, 12, style)
@@ -67,9 +79,17 @@ test("welcome screen fits narrow panes and shows live session settings", () => {
 
 test("test cards show failures, timings, and hidden passes from complete TAP output", () => {
   const output = [
-    "TAP version 13", "ok 1 - accepts valid tokens", "  duration_ms: 28.1",
-    "not ok 2 - rejects missing tokens", "  error: 'Expected 401, received 200'", "  duration_ms: 13",
-    "ok 3 - accepts signed tokens", "1..3", "# tests 3", "# pass 2", "# fail 1",
+    "TAP version 13",
+    "ok 1 - accepts valid tokens",
+    "  duration_ms: 28.1",
+    "not ok 2 - rejects missing tokens",
+    "  error: 'Expected 401, received 200'",
+    "  duration_ms: 13",
+    "ok 3 - accepts signed tokens",
+    "1..3",
+    "# tests 3",
+    "# pass 2",
+    "# fail 1",
   ].join("\n")
   const style = createStyle(false)
   const card = renderTapResults(output, 100, style)!
@@ -641,17 +661,30 @@ test("responsive layout tiers, middle path truncation, styled wrapping, and comp
   assert.ok(visibleWidth(tightFooter) <= 42)
   assert.ok(tightFooter.includes("Esc×2 to rewind"))
 
-  const sessionStatus = renderSessionStatus({
-    model: "accounts/fireworks/models/deepseek-v3p2-custom-endpoint-v12345",
-    mode: "ask",
-    readOnly: true,
-    requests: 4,
-    requestLimit: 20,
-    context: { tokens: 25_000, limit: 96_000 },
-  }, 79, plainStyle)
-  assert.match(sessionStatus, /Context ~25k\/96k target \(26%\).*Requests 4\/20.*ASK MODE · Read-only/)
+  const sessionStatus = renderSessionStatus(
+    {
+      model: "accounts/fireworks/models/deepseek-v3p2-custom-endpoint-v12345",
+      mode: "ask",
+      readOnly: true,
+      requests: 4,
+      requestLimit: 20,
+      context: { tokens: 25_000, limit: 96_000 },
+    },
+    79,
+    plainStyle,
+  )
+  assert.match(
+    sessionStatus,
+    /Context ~25k\/96k target \(26%\).*Requests 4\/20.*ASK MODE · Read-only/,
+  )
   assert.ok(visibleWidth(sessionStatus) <= 79)
-  const editRow = renderActivityRow("Edit", "一個目錄/更長目錄/較長資料夾/auth.ts", "(+1 -1)", 38, plainStyle)
+  const editRow = renderActivityRow(
+    "Edit",
+    "一個目錄/更長目錄/較長資料夾/auth.ts",
+    "(+1 -1)",
+    38,
+    plainStyle,
+  )
   assert.ok(editRow.includes("auth.ts"))
   assert.ok(visibleWidth(editRow) <= 38)
 
@@ -1102,7 +1135,7 @@ test("OpenCode markdown table/code renderer, shell card, grouped read burst, and
     assert.match(clean, /▫ b\.txt.*4 lines changed · \/diff/)
     assert.ok(clean.includes("-  a.txt: old-value") && clean.includes("+  a.txt: new-value"))
     assert.match(clean, /events recorded · hash chain verified/)
-    assert.match(clean, /Context ~.*Requests 3\/20/)
+    assert.match(clean, /Context ~.*Requests 3\/150/)
     assert.ok(clean.includes("│"))
     // Markdown table rendered via Unicode box drawing
     assert.ok(clean.includes("┌") && clean.includes("File") && clean.includes("updated cleanly"))
@@ -1228,10 +1261,7 @@ test("SIGTERM ends the prompt and the transcript viewer instead of wedging the t
   try {
     // At the prompt: dispose() used to remove the key listener without settling the composer,
     // so the process stayed alive with a dead prompt and Ctrl+C did nothing.
-    const prompt = await runPtyDriver(ws, home, 30, 100, [
-      { wait: "❯ " },
-      { signal: "SIGTERM" },
-    ])
+    const prompt = await runPtyDriver(ws, home, 30, 100, [{ wait: "❯ " }, { signal: "SIGTERM" }])
     assert.equal(prompt.exitCode, 130, prompt.output)
     assert.ok(prompt.output.includes("Interrupted."), prompt.output)
     assert.ok(

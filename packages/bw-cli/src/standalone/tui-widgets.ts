@@ -671,6 +671,8 @@ export interface ComposerOptions {
   readonly beforeSubmit?: (text: string) => void
   readonly statusSummary: string
   readonly permissionMode?: string
+  readonly getPermissionMode?: () => string
+  readonly onCycleMode?: () => void
   readonly renderStatus?: (width: number) => string
   readonly workspace: string
   readonly history: readonly string[]
@@ -883,7 +885,7 @@ export async function runInteractiveComposer(opts: ComposerOptions): Promise<Com
   }
 
   const railColorForMode = (text: string): string => {
-    const mode = opts.permissionMode
+    const mode = opts.getPermissionMode?.() ?? opts.permissionMode
     if (mode === "smart") return style.accent(text)
     if (mode === "auto") return style.yellow(text)
     if (mode === "accept-edits") return style.cyan(text)
@@ -994,13 +996,15 @@ export async function runInteractiveComposer(opts: ComposerOptions): Promise<Com
               frame: frames[spinnerFrame % frames.length]!,
             }),
       )
-    } else {
-      outLines.push(
-        statusMessage !== ""
-          ? style.yellow(truncatePlain(statusMessage, cols))
-          : (opts.renderStatus?.(cols) ?? style.muted(truncatePlain(opts.statusSummary, cols))),
-      )
+    } else if (!auto && !searchingHistory) {
+      // Keep the composer at the same position when the activity row appears.
+      outLines.push("")
     }
+    outLines.push(
+      !busy && statusMessage !== ""
+        ? style.yellow(truncatePlain(statusMessage, cols))
+        : (opts.renderStatus?.(cols) ?? style.muted(truncatePlain(opts.statusSummary, cols))),
+    )
 
     const targetCursorRow = promptLinesStart + wrapped.visualCursorRow - firstDraftRow
     const targetCursorCol = Math.min(cols, wrapped.visualCursorCol)
@@ -1320,6 +1324,11 @@ export async function runInteractiveComposer(opts: ComposerOptions): Promise<Com
 
       // While a turn owns the terminal the composer only accepts cancellation.
       if (busy) {
+        if (ev.kind === "key" && ev.name === "shift+tab" && opts.onCycleMode) {
+          opts.onCycleMode()
+          render()
+          return
+        }
         const wantsCancel =
           (ev.kind === "ctrl" && (ev.key === "c" || ev.key === "d")) ||
           (ev.kind === "key" && ev.name === "escape")
@@ -2098,7 +2107,10 @@ export async function askHybridPermission(
       lines.push(truncatePlain(promptText, layout.cols))
       lines.push(`  ${typed === "" ? `[${bar}]` : typed}`)
     }
-    if (typed === "" && active === "always" && opts.alwaysSummary) {
+    if (
+      (typed === "" ? active === "always" : resolveTypedDecision(typed) === "always") &&
+      opts.alwaysSummary
+    ) {
       lines.push(
         style.dim(
           truncatePlain(`  ↳ Will remember for this workspace: ${opts.alwaysSummary}`, layout.cols),

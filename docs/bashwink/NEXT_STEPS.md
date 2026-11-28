@@ -1,5 +1,11 @@
 # Bashwink next steps
 
+The running composer follow-up is partially complete. Implement an application-controlled transcript viewport that retains the composer while scrolling and confines history to the Bashwink session, then verify it in a real terminal. See [test evidence](TEST_EVIDENCE.md).
+
+The 29 November review workflow follow-up is recorded in [test evidence](TEST_EVIDENCE.md). Cross-platform and live-provider Phase 2 qualification remain the next gate actions.
+
+The Git baseline follow-up is installed locally and its mock-provider PTY suite passes. A live coding or review session remains open; the live connection and tool-capability check passed.
+
 **Current mission:** standalone Node 22+ coding alpha (`v0.2.0-alpha.2`, [ADR-015](ADR-015-STANDALONE-CODING-ALPHA.md)). The older fork baseline (`0.1.0-alpha.1`, `e4d6751`) is preserved as the rollback pin.
 
 ## Standalone alpha (`v0.2.0-alpha.2`) — Phase 2 implemented & evaluated on `darwin-arm64`; cross-platform & live-provider gate items open

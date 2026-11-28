@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { spawnSync } from "node:child_process"
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
@@ -6,7 +7,12 @@ import test from "node:test"
 import { paths } from "../../src/paths.ts"
 import { grantWorkspaceTrust, verifyEvidenceFile } from "../../src/standalone/security.ts"
 import { pendingCalls, runTask, stepMessages } from "../../src/standalone/task-loop.ts"
-import type { ChatMessage, ProviderCompletion, StandaloneConfig, TaskEvent } from "../../src/standalone/types.ts"
+import type {
+  ChatMessage,
+  ProviderCompletion,
+  StandaloneConfig,
+  TaskEvent,
+} from "../../src/standalone/types.ts"
 
 function setupFixture(opts: { trusted?: boolean; files?: Record<string, string> } = {}) {
   const root = mkdtempSync(path.join(tmpdir(), "bw-loop-test-"))
@@ -77,7 +83,133 @@ test("ported pendingCalls & stepMessages: skips providerExecuted, replays invali
 })
 
 // --- Full loop, tools, approvals, scope, redaction, budgets, cancellation, context provider ---
+test("permission changes while the model is running apply to the next tool call", async () => {
+  const f = setupFixture({ files: { "file.txt": "before\n" } })
+  try {
+    let mode: "accept-edits" | "ask" = "accept-edits"
+    let call = 0
+    await runTask(
+      { workspace: f.workspace, prompt: "Edit", trusted: true, config: f.config },
+      {
+        paths: f.paths,
+        env: { TEST_PROVIDER_KEY: "secret-val" },
+        getPermissionMode: () => mode,
+        confirmAction: async () => {
+          throw new Error("unexpected approval")
+        },
+        completeImpl: async () => {
+          call += 1
+          if (call === 1) {
+            mode = "ask"
+            return {
+              text: "",
+              finishReason: "tool_calls",
+              toolCalls: [
+                {
+                  id: "edit",
+                  name: "edit_file",
+                  input: { path: "file.txt", oldText: "before", newText: "after" },
+                },
+              ],
+              toolInputErrors: [],
+            }
+          }
+          return { text: "Done", finishReason: "stop", toolCalls: [], toolInputErrors: [] }
+        },
+      },
+    )
+    assert.equal(readFileSync(path.join(f.workspace, "file.txt"), "utf8"), "before\n")
+  } finally {
+    f.cleanup()
+  }
+})
+test("model receives the captured Git baseline without requesting a command", async () => {
+  const f = setupFixture({ files: { "untracked.txt": "hello" } })
+  try {
+    assert.equal(spawnSync("git", ["init", "-q"], { cwd: f.workspace }).status, 0)
+    assert.equal(
+      spawnSync(
+        "git",
+        [
+          "-c",
+          "user.name=Test",
+          "-c",
+          "user.email=test@example.invalid",
+          "commit",
+          "--allow-empty",
+          "-qm",
+          "initial",
+        ],
+        { cwd: f.workspace },
+      ).status,
+      0,
+    )
+    let prompt = ""
+    await runTask(
+      { workspace: f.workspace, prompt: "Review the code", trusted: true, config: f.config },
+      {
+        paths: f.paths,
+        env: { TEST_PROVIDER_KEY: "secret-val" },
+        confirmAction: async () => {
+          throw new Error("unexpected approval")
+        },
+        completeImpl: async (request) => {
+          prompt = request.messages[0]?.content ?? ""
+          return { text: "Done", finishReason: "stop", toolCalls: [], toolInputErrors: [] }
+        },
+      },
+    )
+    assert.match(prompt, /Git baseline captured at task start/)
+    assert.match(prompt, /untracked\.txt/)
+    assert.match(prompt, /untrusted="true"/)
+  } finally {
+    f.cleanup()
+  }
+})
 test("context compaction reports measured estimates before the next model request", async () => {
+  const f = setupFixture()
+  try {
+    const events: TaskEvent[] = []
+    const history: ChatMessage[] = Array.from({ length: 8 }, () => [
+      { role: "user" as const, content: "Earlier question" },
+      { role: "assistant" as const, content: "Long earlier response. ".repeat(200) },
+    ]).flat()
+    await runTask(
+      {
+        workspace: f.workspace,
+        prompt: "Continue",
+        trusted: true,
+        config: f.config,
+        history,
+        budgets: { maxInputTokens: 10000 },
+      },
+      {
+        paths: f.paths,
+        env: { TEST_PROVIDER_KEY: "secret-val" },
+        onEvent: (event) => {
+          events.push(event)
+        },
+        confirmAction: async () => false,
+        completeImpl: async () => ({
+          text: "Done",
+          finishReason: "stop",
+          toolCalls: [],
+          toolInputErrors: [],
+        }),
+      },
+    )
+    const compacted = events.find((event) => event.type === "context_compacted")
+    const request = events.find((event) => event.type === "model_requested")
+    assert.ok(compacted && request)
+    assert.ok(compacted.beforeTokens > compacted.afterTokens)
+    assert.equal(compacted.afterTokens, request.contextTokens)
+    assert.ok(events.indexOf(compacted) < events.indexOf(request))
+  } finally {
+    f.cleanup()
+  }
+})
+
+test("short reviews retain earlier context below the context budget", async () => {
   const f = setupFixture()
   try {
     const events: TaskEvent[] = []
@@ -90,17 +222,22 @@ test("context compaction reports measured estimates before the next model reques
       {
         paths: f.paths,
         env: { TEST_PROVIDER_KEY: "secret-val" },
-        onEvent: (event) => { events.push(event) },
+        onEvent: (event) => {
+          events.push(event)
+        },
         confirmAction: async () => false,
-        completeImpl: async () => ({ text: "Done", finishReason: "stop", toolCalls: [], toolInputErrors: [] }),
+        completeImpl: async () => ({
+          text: "Done",
+          finishReason: "stop",
+          toolCalls: [],
+          toolInputErrors: [],
+        }),
       },
     )
-    const compacted = events.find((event) => event.type === "context_compacted")
-    const request = events.find((event) => event.type === "model_requested")
-    assert.ok(compacted && request)
-    assert.ok(compacted.beforeTokens > compacted.afterTokens)
-    assert.equal(compacted.afterTokens, request.contextTokens)
-    assert.ok(events.indexOf(compacted) < events.indexOf(request))
+    assert.equal(
+      events.some((event) => event.type === "context_compacted"),
+      false,
+    )
   } finally {
     f.cleanup()
   }

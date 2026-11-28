@@ -396,6 +396,18 @@ test("workspace permission rules, mode cycling, shell comment stripper, and hard
 
     assert.equal(suggestPermissionPattern("edit_file", "src/app.ts").pattern, "*")
     assert.equal(
+      suggestPermissionPattern("run_command", "bun", ["run", "typecheck"]).pattern,
+      "bun run typecheck",
+    )
+    assert.equal(
+      matchesPermissionRule(
+        [{ tool: "run_command", pattern: "bun run *", grantedAt: "2026-01-01" }],
+        "run_command",
+        "bun run format",
+      ),
+      false,
+    )
+    assert.equal(
       suggestPermissionPattern("run_command", "git", ["status", "-s"]).pattern,
       "git status *",
     )

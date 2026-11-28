@@ -1,5 +1,9 @@
 # Bashwink — Implementation Status
 
+Running composer follow-up is partial. Live permission switching, status visibility and the 150-request default are tested. Session-bounded scrolling with a fixed composer remains open. See [test evidence](TEST_EVIDENCE.md).
+
+The 29 November review workflow follow-up narrows Bun command approvals, delays automatic compaction until the context threshold, and repairs formatting. See [test evidence](TEST_EVIDENCE.md). Task statuses and the Phase 2 qualification gate remain unchanged.
+
 **Snapshot:** 2026-11-23, Phase 0 **complete and gate-passed** with real CI evidence;
 Phase 1 **complete and gate-passed** — 10/10 tasks, 11/11 CI jobs green on `ubuntu-latest`
 and `macos-15` at `ad9d44e` ([run 45129207277](https://github.com/ALDRIN121/bashwink/actions/runs/45129207277)),

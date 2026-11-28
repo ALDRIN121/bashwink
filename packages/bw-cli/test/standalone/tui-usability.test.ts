@@ -200,6 +200,7 @@ function startComposer(
     readonly initialDraft?: string
     readonly initialCursor?: number
     readonly workspace?: string
+    readonly onCycleMode?: () => void
   } = {},
 ) {
   const harness = makeRaw(screen)
@@ -211,6 +212,7 @@ function startComposer(
     workspace: extra.workspace ?? process.cwd(),
     history: extra.history ?? [],
     ...(extra.runTurn ? { runTurn: extra.runTurn } : {}),
+    ...(extra.onCycleMode ? { onCycleMode: extra.onCycleMode } : {}),
     ...(extra.initialDraft === undefined ? {} : { initialDraft: extra.initialDraft }),
     ...(extra.initialCursor === undefined ? {} : { initialCursor: extra.initialCursor }),
   })
@@ -339,7 +341,11 @@ test("TUI-13: the composer stays painted, busy, and non-submittable while a turn
   const screen = new Screen(80, 24)
   let release: (() => void) | undefined
   let activitySeen: string | undefined
+  let modeChanges = 0
   const { harness, settled } = startComposer(screen, {
+    onCycleMode: () => {
+      modeChanges += 1
+    },
     runTurn: async (ctx) => {
       ctx.setActivity("Waiting for test-model at 127.0.0.1:9/v1")
       ctx.write("assistant: working on it\n")
@@ -351,12 +357,20 @@ test("TUI-13: the composer stays painted, busy, and non-submittable while a turn
     },
   })
 
+  const initialPromptRow = screen.lines().findIndex((line) => line.includes("┃ ❯"))
   harness.type("hi")
   harness.press("enter")
   await flush()
 
   const busyScreen = screen.lines().join("\n")
+  assert.equal(
+    screen.lines().findIndex((line) => line.includes("┃ ❯")),
+    initialPromptRow,
+  )
   assert.match(busyScreen, /Waiting for test-model/, "the activity row must name the model")
+  assert.match(busyScreen, /ready/, "the status row remains visible during a turn")
+  harness.press("shift+tab")
+  assert.equal(modeChanges, 1, "Shift+Tab changes permissions while a turn is running")
   assert.match(busyScreen, /esc\/ctrl\+c cancel/, "the cancel shortcut must stay visible")
   assert.ok(promptRows(screen).length >= 1, "the prompt box must still be painted")
   assert.match(busyScreen, /assistant: working on it/, "output must appear above the prompt")

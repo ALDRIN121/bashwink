@@ -232,11 +232,11 @@ test("a long draft stays within the bottom composer on a short terminal", async 
   composer.paste(Array.from({ length: 20 }, (_, i) => `draft ${i + 1}`).join("\n"))
 
   assert.equal(screen.lines()[0], "previous assistant reply")
-  assert.match(screen.lines()[5]!, /draft 20/)
+  assert.match(screen.lines()[4]!, /draft 20/)
   assert.equal(screen.lines()[7], "ready")
 
   composer.ctrlC()
-  assert.match(screen.lines()[5]!, /bashwink>$/)
+  assert.match(screen.lines()[4]!, /bashwink>$/)
   assert.equal(screen.lines()[0], "previous assistant reply")
   composer.ctrlC()
   assert.equal(await composer.result(), "exit")

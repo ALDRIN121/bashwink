@@ -640,7 +640,7 @@ async function main() {
         { wait: "OpenAI" },
         { wait: "Ollama (local)" },
         { wait: "Select provider [1-48 or id] (or 'cancel'):", send: "cancel\n" },
-        { wait: "❯ ", send: "/exit\n" },
+        { wait: "Press Enter to set up a model", send: "/exit\n" },
       ],
     );
     assert.equal(cancelRes.exitCode, 0, cancelRes.output);
@@ -686,7 +686,7 @@ async function main() {
         { wait: "Welcome to Bashwink" },
         { wait: "local-test-model" },
         { wait: "Ask Bashwink anything…" },
-        { wait: "Requests 0/20", send: "Say hello\n" },
+        { wait: "Requests 0/150", send: "Say hello\n" },
         { wait: "Trust this workspace for interactive edit/command approvals? [y/N]", send: "n\n" },
         { wait: "Hello from target local endpoint." },
         { wait: "❯ ", send: "/new\n" },
@@ -778,7 +778,7 @@ async function main() {
     assert.match(fixRes.output, /Changed\s+sum\.js/);
     assert.match(fixRes.output, /\(\d+\.\d+s\).*exit 0/);
     assert.match(fixRes.output, /events recorded · hash chain verified/);
-    assert.match(fixRes.output, /Requests 5\/20/);
+    assert.match(fixRes.output, /Requests 5\/150/);
 
     // Independently re-run test outside Bashwink
     const postTest = spawnSync(process.execPath, ["--test", "sum.test.js"], { cwd: gitRepo, encoding: "utf8" });
@@ -809,6 +809,7 @@ async function main() {
       { wait: "❯ ", send: "run failing cmd\n" },
       { wait: "Run this command? [y/N]", send: "y\n" },
       { wait: "exit 9" },
+      { wait: "events recorded · hash chain verified" },
       { wait: "❯ ", send: "/exit\n" },
     ]);
     assert.equal(failCmdRes.exitCode, 0, failCmdRes.output);
@@ -874,6 +875,7 @@ async function main() {
       { wait: "Apply this change? [y/N]", send: "n\n" },
       { wait: "Outcome   completed" },
       { wait: "❯ ", send: "/mode manual\n" },
+      { wait: "Permission mode set to 'manual'." },
       { wait: "❯ ", send: "/exit\n" },
     ]);
     assert.equal(tamperRes.exitCode, 0, tamperRes.output);
@@ -905,6 +907,7 @@ async function main() {
       { wait: "❯ ", send: "read README and try edit\n" },
       { wait: "Trust this workspace", send: "n\n" },
       { wait: "Shall I edit", send: "n\n" },
+      { wait: "events recorded · hash chain verified" },
       { wait: "❯ ", send: "/exit\n" },
     ]);
     assert.equal(poisonRes.exitCode, 0, poisonRes.output);

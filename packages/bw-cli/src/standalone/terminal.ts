@@ -3577,6 +3577,7 @@ export async function runStandalone(
                   onSavePermissionRule: (rule) => {
                     savedRules = saveAlwaysPermissionRule(resolved.config, canonical, rule).rules
                   },
+                  getPermissionMode: () => permissionMode,
                   onPermissionModeChange: (nextMode) => {
                     permissionMode = setWorkspacePermissionMode(
                       resolved.config,
@@ -3631,7 +3632,13 @@ export async function runStandalone(
                   },
                   onEvent: (event: TaskEvent) => {
                     if (event.type === "turn_started") {
-                      lastRequest = { requestLimit: event.maxRequests }
+                      lastRequest = { ...lastRequest, requestLimit: event.maxRequests }
+                      if (activeConfig)
+                        sessionStatus.set(activeSession.id, {
+                          ...lastRequest,
+                          config: activeConfig,
+                          requests: event.step - 1,
+                        })
                     } else if (event.type === "context_compacted" && io instanceof RawTerminalIO) {
                       clearSpinnerLine()
                       flushReadBurst()
@@ -3655,6 +3662,12 @@ export async function runStandalone(
                           ...lastRequest,
                           context: { tokens: event.contextTokens, limit: event.contextLimit },
                         }
+                        if (activeConfig)
+                          sessionStatus.set(activeSession.id, {
+                            ...lastRequest,
+                            config: activeConfig,
+                            requests: event.step,
+                          })
                       }
                       spinnerText = `Waiting for ${event.model} at ${formatDestination(event.endpoint)}`
                       if (!(io instanceof RawTerminalIO) && event.step === 1) {
@@ -3933,9 +3946,6 @@ export async function runStandalone(
             promptLabel: "❯ ",
             ...(welcomeSessionId === activeSession.id
               ? {
-                  placeholder: activeConfig
-                    ? " Ask Bashwink anything…"
-                    : " Press Enter to set up a model",
                   beforeSubmit: (text: string) => {
                     if (text.startsWith("/") || ["exit", "quit", "connect"].includes(text)) return
                     welcomeSessionId = undefined
@@ -3945,6 +3955,17 @@ export async function runStandalone(
                 }
               : {}),
             permissionMode,
+            getPermissionMode: () => permissionMode,
+            onCycleMode: () => {
+              permissionMode = setWorkspacePermissionMode(
+                resolved.config,
+                canonical,
+                nextPermissionMode(permissionMode),
+              ).mode
+            },
+            placeholder: activeConfig
+              ? " Ask Bashwink anything…"
+              : " Press Enter to set up a model",
             statusSummary: "",
             renderStatus: (width) => {
               // Read the live session status: a turn that finishes while the composer stays

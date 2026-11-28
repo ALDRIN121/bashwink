@@ -680,6 +680,7 @@ export function matchesPermissionRule(
   return rules.some(
     (rule) =>
       rule.tool === tool &&
+      !(tool === "run_command" && rule.pattern.trim().toLowerCase() === "bun run *") &&
       (globMatch(rule.pattern, candidate) || globMatch(rule.pattern, normalized)),
   )
 }
@@ -751,6 +752,9 @@ export function suggestPermissionPattern(
     .toLowerCase()
     .replace(/\.(?:exe|cmd|bat)$/, "")
   const full = [targetOrCommand, ...args].join(" ").trim()
+  if (base === "bun" && args[0] === "run") {
+    return { pattern: full, summary: `Exact command \`${full}\`` }
+  }
   if (!base || EXACT_ONLY_COMMANDS.has(base)) {
     return {
       pattern: full,

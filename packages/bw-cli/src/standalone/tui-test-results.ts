@@ -15,7 +15,11 @@ interface TestCase {
 }
 
 /** Summarize complete Node TAP output. The transcript uses plain command output for other reporters. */
-export function renderTapResults(output: string, cols: number, style: TuiStyle): string[] | undefined {
+export function renderTapResults(
+  output: string,
+  cols: number,
+  style: TuiStyle,
+): string[] | undefined {
   const lines = output.split("\n")
   const header = lines.indexOf("TAP version 13")
   if (header < 0 || lines.lastIndexOf("TAP version 13") !== header || cols < 30) return undefined
@@ -40,8 +44,14 @@ export function renderTapResults(output: string, cols: number, style: TuiStyle):
         if (plan !== undefined || Number(result[2]) !== cases.length + 1) return undefined
         const name = result[3]!
         const directive = /\s+# (SKIP|TODO)\b/i.exec(name)
-        const status = directive?.[1]?.toUpperCase() === "SKIP" ? "skipped"
-          : directive ? "todo" : result[1] === "ok" ? "passed" : "failed"
+        const status =
+          directive?.[1]?.toUpperCase() === "SKIP"
+            ? "skipped"
+            : directive
+              ? "todo"
+              : result[1] === "ok"
+                ? "passed"
+                : "failed"
         current = { name: directive ? name.slice(0, directive.index) : name, status }
         cases.push(current)
       } else if (current) {
@@ -59,19 +69,31 @@ export function renderTapResults(output: string, cols: number, style: TuiStyle):
     { status: "skipped", key: "skipped", color: style.muted, icon: "–" },
     { status: "todo", key: "todo", color: style.muted, icon: "–" },
   ].map((group) => ({ ...group, cases: cases.filter((item) => item.status === group.status) }))
-  if (plan !== cases.length || totals.get("tests") !== cases.length || !totals.has("pass") || !totals.has("fail") ||
-    groups.some((group) => (totals.get(group.key) ?? 0) !== group.cases.length)) return undefined
+  if (
+    plan !== cases.length ||
+    totals.get("tests") !== cases.length ||
+    !totals.has("pass") ||
+    !totals.has("fail") ||
+    groups.some((group) => (totals.get(group.key) ?? 0) !== group.cases.length)
+  )
+    return undefined
 
   const width = cols - ACTIVITY_CARD_INSET
-  const summary = groups.filter((group) => group.cases.length > 0)
-    .map((group) => `${group.cases.length} ${group.status}`).join(", ") || "0 tests"
-  const rows = [`${style.accent("❯")} ${style.bold(truncatePlain(`Test results (${summary})`, width - 2))}`]
+  const summary =
+    groups
+      .filter((group) => group.cases.length > 0)
+      .map((group) => `${group.cases.length} ${group.status}`)
+      .join(", ") || "0 tests"
+  const rows = [
+    `${style.accent("❯")} ${style.bold(truncatePlain(`Test results (${summary})`, width - 2))}`,
+  ]
   for (const group of groups) {
     const shown = group.cases.slice(0, group.status === "failed" ? 2 : 1)
     for (const item of shown) {
       const duration = item.duration === undefined ? "" : style.muted(`${item.duration} ms`)
       const textWidth = width - 2 - (duration ? visibleWidth(duration) + 1 : 0)
-      const label = item.detail && item.status === "failed" ? `${item.name}  —  ${item.detail}` : item.name
+      const label =
+        item.detail && item.status === "failed" ? `${item.name}  —  ${item.detail}` : item.name
       const text = truncatePlain(label, textWidth)
       const colored = item.status === "failed" ? group.color(text) : text
       rows.push(alignRight(`${group.color(group.icon)} ${colored}`, duration, width))

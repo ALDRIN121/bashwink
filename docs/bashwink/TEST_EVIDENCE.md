@@ -1,5 +1,19 @@
 # Bashwink — Test Evidence Register
 
+## 2026-11-29 — Running composer follow-up
+
+On macOS, the standalone suite exited 0 with 81/81 tests, and the installed-package end-to-end suite exited 0 with 12/12 scenarios. Typecheck, lint, format and documentation audit exited 0. Shift+Tab updates permissions for subsequent tool calls, the status row remains visible while running, and the default request limit is 150. Native terminal scrollback still moves the composer with the terminal screen; an application-controlled transcript viewport remains open.
+
+## 2026-11-29 — Review workflow follow-up
+
+On macOS, `npm run test:standalone` exited 0 with 79/79 tests passing when local loopback was available. In the restricted environment it exited 1 with 13 failures caused by `listen EPERM` on 127.0.0.1. `bun run typecheck`, `bun run lint`, `bun run format`, and `python3 scripts/verify_bashwink_docs.py` each exited 0. Phase 2 cross-platform and live-provider qualification remain open.
+
+The standalone package built successfully with a temporary npm cache. Earlier `npm run test:standalone:e2e` runs exited 1, exposing terminal synchronization failures.
+
+Follow-up: after correcting additional PTY waits, `npm run test:standalone:e2e` exited 0 with 12/12 scenarios passing on macOS using loopback access. After explicit user authorization, `node build/standalone/package/bin/bashwink.js test` exited 0 against the configured CommandCode endpoint and `deepseek/deepseek-v4.1-flash`: connection verified, tool support reported supported, 105 models visible, and 47 tokens reported. This connection check did not exercise a live coding or review session.
+
+Git baseline follow-up: the focused task-loop suite exited 0 (11/11); `bun run typecheck`, `bun run lint`, `bun run format`, documentation audit, and `npm run test:standalone:e2e` (12/12) exited 0. The built package was installed into the existing local Node prefix, and `bashwink --version` exited 0. Installed code contains the Git baseline guidance. A live review of that guidance remains unverified.
+
 ## v0.2.0-alpha.1 Standalone Coding Alpha (2026-11-25)
 
 Target host: macOS Apple Silicon (`darwin-arm64`), tested on both Node `v22.13.0` (lowest advertised minimum) and Node `v22.23.2`, zero Bun/OpenCode/Hermes/Pi runtime dependencies (`ADR-015`). Cross-platform Linux, macOS Intel, and Windows targets remain `UNVERIFIED` until run on those hosts/runners.

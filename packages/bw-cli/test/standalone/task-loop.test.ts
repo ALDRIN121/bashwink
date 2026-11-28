@@ -83,6 +83,190 @@ test("ported pendingCalls & stepMessages: skips providerExecuted, replays invali
 })
 
 // --- Full loop, tools, approvals, scope, redaction, budgets, cancellation, context provider ---
+test("a response with no observed checks remains unverified", async () => {
+  const f = setupFixture()
+  try {
+    const result = await runTask(
+      { workspace: f.workspace, prompt: "Explain the project", trusted: true, config: f.config },
+      {
+        paths: f.paths,
+        env: { ...process.env, TEST_PROVIDER_KEY: "secret-val" },
+        confirmAction: async () => false,
+        completeImpl: async () => ({
+          text: "Here is the explanation.",
+          finishReason: "stop",
+          toolCalls: [],
+          toolInputErrors: [],
+        }),
+      },
+    )
+    assert.equal(result.claimStatus, "done_unverified")
+    assert.match(result.proofPack?.unverifiedReasons.join(" ") ?? "", /no successful verification/i)
+  } finally {
+    f.cleanup()
+  }
+})
+
+test("a completed edit prompts one verification attempt before the final answer", async () => {
+  const f = setupFixture({ files: { "a.txt": "old" } })
+  try {
+    let step = 0
+    const result = await runTask(
+      {
+        workspace: f.workspace,
+        prompt: "Update the file",
+        trusted: true,
+        config: f.config,
+        permissionMode: "accept-edits",
+      },
+      {
+        paths: f.paths,
+        env: { ...process.env, TEST_PROVIDER_KEY: "secret-val" },
+        confirmAction: async () => true,
+        completeImpl: async (request) => {
+          step += 1
+          if (step === 1)
+            return {
+              text: "",
+              finishReason: "tool_calls",
+              toolCalls: [
+                {
+                  id: "edit",
+                  name: "edit_file",
+                  input: { path: "a.txt", oldText: "old", newText: "new" },
+                },
+              ],
+              toolInputErrors: [],
+            }
+          if (step === 2)
+            return {
+              text: "Changed the file.",
+              finishReason: "stop",
+              toolCalls: [],
+              toolInputErrors: [],
+            }
+          assert.match(request.messages.at(-1)?.content ?? "", /verification/i)
+          return {
+            text: "Changed the file; a suitable check is unavailable.",
+            finishReason: "stop",
+            toolCalls: [],
+            toolInputErrors: [],
+          }
+        },
+      },
+    )
+    assert.equal(step, 3)
+    assert.match(result.finalText, /check is unavailable/)
+    assert.equal(result.claimStatus, "done_unverified")
+  } finally {
+    f.cleanup()
+  }
+})
+
+test("a failed git status in a non-git workspace is reported as exploratory", async () => {
+  const f = setupFixture({
+    files: { "sample.test.cjs": "require('node:test')('works', () => {})\n" },
+  })
+  try {
+    let step = 0
+    const result = await runTask(
+      { workspace: f.workspace, prompt: "Check the project", trusted: true, config: f.config },
+      {
+        paths: f.paths,
+        env: { ...process.env, TEST_PROVIDER_KEY: "secret-val" },
+        confirmAction: async () => true,
+        completeImpl: async () => {
+          step += 1
+          if (step === 1)
+            return {
+              text: "",
+              finishReason: "tool_calls",
+              toolCalls: [
+                {
+                  id: "git",
+                  name: "run_command",
+                  input: { command: "git", args: ["status", "--short"] },
+                },
+                {
+                  id: "test",
+                  name: "run_command",
+                  input: { command: process.execPath, args: ["--test", "sample.test.cjs"] },
+                },
+              ],
+              toolInputErrors: [],
+            }
+          return {
+            text: "The test passed.",
+            finishReason: "stop",
+            toolCalls: [],
+            toolInputErrors: [],
+          }
+        },
+      },
+    )
+    assert.equal(result.proofPack?.checks[0]?.status, "failed")
+    assert.equal(result.proofPack?.checks[0]?.exploratory, true)
+    assert.equal(result.claimStatus, "verified")
+  } finally {
+    f.cleanup()
+  }
+})
+
+test("approval requests include the proposed action's purpose", async () => {
+  const f = setupFixture({ files: { "a.txt": "hello" } })
+  try {
+    const purposes: string[] = []
+    let step = 0
+    await runTask(
+      {
+        workspace: f.workspace,
+        prompt: "Update and check",
+        trusted: true,
+        config: f.config,
+        permissionMode: "manual",
+      },
+      {
+        paths: f.paths,
+        env: { ...process.env, TEST_PROVIDER_KEY: "secret-val" },
+        confirmAction: async (req) => {
+          purposes.push(req.purpose ?? "")
+          return false
+        },
+        completeImpl: async () => {
+          step += 1
+          if (step === 1)
+            return {
+              text: "",
+              finishReason: "tool_calls",
+              toolCalls: [
+                {
+                  id: "edit",
+                  name: "edit_file",
+                  input: {
+                    path: "a.txt",
+                    oldText: "hello",
+                    newText: "hi",
+                    purpose: "Update the greeting.",
+                  },
+                },
+                {
+                  id: "command",
+                  name: "run_command",
+                  input: { command: "git", args: ["status"], purpose: "Check the working tree." },
+                },
+              ],
+              toolInputErrors: [],
+            }
+          return { text: "Done", finishReason: "stop", toolCalls: [], toolInputErrors: [] }
+        },
+      },
+    )
+    assert.deepEqual(purposes, ["Update the greeting.", "Check the working tree."])
+  } finally {
+    f.cleanup()
+  }
+})
+
 test("reports findings between tool calls and retains them for the final answer", async () => {
   const f = setupFixture({ files: { "first.txt": "first fact", "second.txt": "second fact" } })
   try {
@@ -98,19 +282,56 @@ test("reports findings between tool calls and retains them for the final answer"
         completeImpl: async (request) => {
           step += 1
           assert.match(request.messages[0]?.content ?? "", /share concise findings/i)
-          if (step === 1) return { text: "", finishReason: "tool_calls", toolCalls: [{ id: "one", name: "read_file", input: { path: "first.txt" } }], toolInputErrors: [] }
+          if (step === 1)
+            return {
+              text: "",
+              finishReason: "tool_calls",
+              toolCalls: [{ id: "one", name: "read_file", input: { path: "first.txt" } }],
+              toolInputErrors: [],
+            }
           if (step === 2) {
-            assert.ok(request.messages.some((message) => message.role === "tool" && message.content.includes("first fact")))
-            return { text: "The first file contains first fact.", finishReason: "tool_calls", toolCalls: [{ id: "two", name: "read_file", input: { path: "second.txt" } }], toolInputErrors: [] }
+            assert.ok(
+              request.messages.some(
+                (message) => message.role === "tool" && message.content.includes("first fact"),
+              ),
+            )
+            return {
+              text: "The first file contains first fact.",
+              finishReason: "tool_calls",
+              toolCalls: [{ id: "two", name: "read_file", input: { path: "second.txt" } }],
+              toolInputErrors: [],
+            }
           }
-          assert.ok(request.messages.some((message) => message.role === "assistant" && message.content.includes("first file contains")))
-          assert.ok(request.messages.some((message) => message.role === "tool" && message.content.includes("second fact")))
-          return { text: "The files contain first fact and second fact.", finishReason: "stop", toolCalls: [], toolInputErrors: [] }
+          assert.ok(
+            request.messages.some(
+              (message) =>
+                message.role === "assistant" && message.content.includes("first file contains"),
+            ),
+          )
+          assert.ok(
+            request.messages.some(
+              (message) => message.role === "tool" && message.content.includes("second fact"),
+            ),
+          )
+          return {
+            text: "The files contain first fact and second fact.",
+            finishReason: "stop",
+            toolCalls: [],
+            toolInputErrors: [],
+          }
         },
       },
     )
-    const sequence = events.filter((event) => event.type === "tool_completed" || event.type === "assistant_progress" || event.type === "assistant_text")
-    assert.deepEqual(sequence.map((event) => event.type), ["tool_completed", "assistant_progress", "tool_completed", "assistant_text"])
+    const sequence = events.filter(
+      (event) =>
+        event.type === "tool_completed" ||
+        event.type === "assistant_progress" ||
+        event.type === "assistant_text",
+    )
+    assert.deepEqual(
+      sequence.map((event) => event.type),
+      ["tool_completed", "assistant_progress", "tool_completed", "assistant_text"],
+    )
     assert.equal(result.finalText, "The files contain first fact and second fact.")
   } finally {
     f.cleanup()
@@ -826,7 +1047,7 @@ test("cost-cap regression: accounts for input cost and remaining output allowanc
         prompt: "stepped budget",
         trusted: true,
         config: multiStepConfig,
-        budgets: { maxOutputTokens: 300, maxCostUsd: 0.008 },
+        budgets: { maxOutputTokens: 300, maxCostUsd: 0.0084 },
       },
       {
         paths: f.paths,

@@ -1,5 +1,9 @@
 # Bashwink next steps
 
+Exercise task-specific verification, blocker reporting and the evidence assessment with an authorized live provider, including an end-to-end application flow. See [test evidence](TEST_EVIDENCE.md).
+
+Verify approval purpose text with a live provider during Phase 2 qualification. See [test evidence](TEST_EVIDENCE.md).
+
 Replay the incremental findings workflow with an authorized live provider during Phase 2 qualification. See [test evidence](TEST_EVIDENCE.md).
 
 Model context targets use 60% of discovered or configured context windows, with a 256K fallback when unknown. Verify provider-reported windows during live qualification. The running composer scroll viewport remains open.

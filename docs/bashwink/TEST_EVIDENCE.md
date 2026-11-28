@@ -1,5 +1,13 @@
 # Bashwink — Test Evidence Register
 
+## 2026-11-29 — Task verification and evidence assessment
+
+The model is instructed to identify expected outcomes, run task-appropriate checks and disclose blockers. After an edit with no command attempt, the loop makes one bounded request to attempt verification or explain the blocker. The proof pack leaves runs with no successful command unverified and requires a recognized passing suite for changed files. A root `git status` exit 128 in a non-Git workspace is retained as an exploratory failure. The terminal displays evidence status and recorded command results. `npm run test:standalone` exited 0 (89/89) using loopback access. Live-provider behavior and full application user-flow verification remain unverified. The follow-up is model-guided, and command exit codes alone do not establish task correctness.
+
+## 2026-11-29 — Approval purpose
+
+Edit and command tool calls accept an optional short purpose displayed at approval, including the workspace trust edit prompt. Missing purposes are disclosed, and displayed text is sanitized and bounded. `node --disable-warning=ExperimentalWarning --experimental-strip-types --test packages/bw-cli/test/standalone/task-loop.test.ts` exited 0 (16/16), `npm run test:standalone` exited 0 (86/86 with loopback access), and `bun run --cwd packages/bw-cli typecheck` exited 0. The task-loop test checks distinct edit and command purposes; live model compliance and terminal rendering with a live provider remain unverified. The cost-budget fixture was adjusted to account for the larger tool schemas while retaining its reduced-output-cap assertions.
+
 ## 2026-11-29 — Investigation progress
 
 The task prompt asks the model to share findings grounded in tool results and provide a complete final answer. The existing progress event carries intermediate text and the conversation retains it. `node --disable-warning=ExperimentalWarning --experimental-strip-types --test packages/bw-cli/test/standalone/task-loop.test.ts` exited 0 (15/15). `npm run test:standalone` exited 0 (85/85) with local loopback access, and `bun run --cwd packages/bw-cli typecheck` exited 0. The first sandboxed full-suite run exited 1 because loopback binds returned EPERM. No live-model replay was performed, so adherence to the prompt remains unverified.

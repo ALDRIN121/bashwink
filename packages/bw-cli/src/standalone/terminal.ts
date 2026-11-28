@@ -1979,7 +1979,7 @@ function renderTaskOutcome(result: TaskResult, io: TerminalIO): void {
   }
   if (io instanceof RawTerminalIO) io.write("\n")
   else io.write(`\n  ${style.dim("─".repeat(Math.min(Math.max(20, cols - 4), 72)))}\n`)
-  const outcomeLine = `  Outcome   ${result.outcome}${result.stopReason ? ` — ${sanitizeTerminalText(result.stopReason)}` : ""}`
+  const outcomeLine = `  Status    ${result.outcome}${result.stopReason ? ` — ${sanitizeTerminalText(result.stopReason)}` : ""}`
   const outcomeColored =
     result.outcome === "completed"
       ? style.green(outcomeLine)
@@ -1988,7 +1988,15 @@ function renderTaskOutcome(result: TaskResult, io: TerminalIO): void {
         : style.red(outcomeLine)
   io.write(`${outcomeColored}\n`)
   if (result.claimStatus !== undefined) {
-    const claimLine = `  Claim     ${result.claimStatus}`
+    const assessment =
+      result.claimStatus === "verified"
+        ? "Checks passed"
+        : result.claimStatus === "done_unverified"
+          ? "Needs verification"
+          : result.claimStatus === "inconclusive"
+            ? "Verification incomplete"
+            : result.claimStatus.replace(/_/g, " ")
+    const claimLine = `  Evidence  ${assessment}`
     const claimColored =
       result.claimStatus === "verified"
         ? style.green(claimLine)
@@ -1999,6 +2007,19 @@ function renderTaskOutcome(result: TaskResult, io: TerminalIO): void {
     const reasons = result.proofPack?.unverifiedReasons ?? []
     for (const reason of reasons.slice(0, 3)) {
       io.write(`  ${style.yellow(`Note      ${sanitizeTerminalText(reason)}`)}\n`)
+    }
+    for (const check of result.proofPack?.checks ?? []) {
+      const details =
+        check.exitCode === undefined || check.exitCode === null ? "" : ` (exit ${check.exitCode})`
+      const state = check.exploratory
+        ? "exploratory failure"
+        : check.stale
+          ? "stale"
+          : check.superseded
+            ? "superseded"
+            : check.status
+      const name = truncatePlain(cleanTerminalLine(check.name), Math.max(24, cols - 32))
+      io.write(`  Check     ${name} — ${state}${details}\n`)
     }
   }
   if (result.diffPreviews && result.diffPreviews.length > 0) {
@@ -3625,6 +3646,14 @@ export async function runStandalone(
                           true,
                         )
                         shownDiffCallIds.add(req.callId)
+                        const purpose =
+                          sanitizeTerminalText(
+                            sanitizeSecretText(req.purpose ?? "Purpose not provided.", cred.secret),
+                          )
+                            .replace(/\s+/g, " ")
+                            .trim()
+                            .slice(0, 180) || "Purpose not provided."
+                        io.write(`  ${style.muted(`Purpose  ${purpose}`)}\n`)
                         io.write(
                           `  ${style.yellow("Note:")} Workspace ${sanitizeTerminalText(canonical)} is read-only; trusting enables edits.\n`,
                         )
@@ -3825,6 +3854,14 @@ export async function runStandalone(
                           true,
                         )
                         shownDiffCallIds.add(req.callId)
+                        const purpose =
+                          sanitizeTerminalText(
+                            sanitizeSecretText(req.purpose ?? "Purpose not provided.", cred.secret),
+                          )
+                            .replace(/\s+/g, " ")
+                            .trim()
+                            .slice(0, 180) || "Purpose not provided."
+                        io.write(`  ${style.muted(`Purpose  ${purpose}`)}\n`)
                         if (req.integrityWarning) {
                           io.write(
                             `${style.red("TestGuard Warning:")} ${sanitizeTerminalText(sanitizeSecretText(req.integrityWarning, cred.secret))}\n`,
@@ -3860,6 +3897,14 @@ export async function runStandalone(
                       io.write(
                         `  ${style.yellow("┃")} ${style.muted(`Dir      ${sanitizeTerminalText(sanitizeSecretText(req.prepared.cwd, cred.secret))}`)}\n`,
                       )
+                      const purpose =
+                        sanitizeTerminalText(
+                          sanitizeSecretText(req.purpose ?? "Purpose not provided.", cred.secret),
+                        )
+                          .replace(/\s+/g, " ")
+                          .trim()
+                          .slice(0, 180) || "Purpose not provided."
+                      io.write(`  ${style.yellow("┃")} ${style.muted(`Purpose  ${purpose}`)}\n`)
                       io.write(
                         `  ${style.yellow("┃")} ${style.muted(`Warning  ${req.hostAccessWarning}`)}\n`,
                       )

@@ -177,6 +177,7 @@ export interface ProofCheckRecord {
   readonly evidenceSeq?: number
   readonly evidenceHash?: string
   readonly superseded?: boolean
+  readonly exploratory?: boolean
   readonly stale?: boolean
 }
 

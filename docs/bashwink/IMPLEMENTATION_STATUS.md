@@ -1,5 +1,9 @@
 # Bashwink — Implementation Status
 
+Task answers request suitable checks and blocker disclosure. The terminal displays observed command results and an evidence assessment; the loop requests verification once after an edit with no command attempt. Live-provider behavior remains unverified. See [test evidence](TEST_EVIDENCE.md).
+
+Approval prompts show a model-supplied purpose for each edit or command, with an explicit fallback when omitted. Live-provider behavior remains unverified. See [test evidence](TEST_EVIDENCE.md).
+
 The standalone task prompt requests incremental findings and a complete final answer. The event sequence is covered by a scripted provider test; live-model behavior remains unverified. See [test evidence](TEST_EVIDENCE.md).
 
 Model context targets use 60% of a known window and a 256K fallback when no window is available. The window can be supplied by model discovery or `BASHWINK_CONTEXT_WINDOW_TOKENS`. See [test evidence](TEST_EVIDENCE.md).

@@ -470,7 +470,7 @@ test("real PTY interactive TUI supports multi-turn history, Ctrl+P palette, Ctrl
         )
         return
       }
-      if (reqNum === 2) {
+      if (reqNum === 2 || reqNum === 3) {
         res.end(
           JSON.stringify({
             choices: [
@@ -549,7 +549,7 @@ test("real PTY interactive TUI supports multi-turn history, Ctrl+P palette, Ctrl
     assert.equal(parsed.exitCode, 0, parsed.output)
     // Verify multi-turn conversation history was carried into Turn 2 request!
     assert.ok(
-      seenMessages[2]!.length > seenMessages[0]!.length,
+      seenMessages[3]!.length > seenMessages[0]!.length,
       "Expected Turn 2 to include Turn 1 history",
     )
     // Verify rewind restored note.txt back to "initial\n"!
@@ -1123,7 +1123,7 @@ test("OpenCode markdown table/code renderer, shell card, grouped read burst, and
       { wait: "❯ ", send: "/mode auto\r" },
       { wait: "Permission mode set to 'auto'." },
       { wait: "❯ ", send: "inspect and update\r" },
-      { wait: "Outcome   completed" },
+      { wait: "Status    completed" },
       { wait: "❯ ", send: "/exit\r" },
     ]
     const parsed = await runPtyDriver(ws, home, 36, 130, steps)

@@ -259,11 +259,23 @@ export function buildProofPack(input: BuildProofPackInput): ProofPackManifest {
       lastMutationOrder !== undefined &&
       cmd.actionOrder !== undefined &&
       cmd.actionOrder < lastMutationOrder
+    const exploratory =
+      !passed &&
+      cmd.exitCode === 128 &&
+      !cmd.timedOut &&
+      cmd.signal === null &&
+      input.baseline?.mode === "filesystem" &&
+      input.workspace !== undefined &&
+      path.resolve(cmd.cwd) === path.resolve(input.workspace) &&
+      normalizeExeName(cmd.command) === "git" &&
+      cmd.args[0] === "status" &&
+      cmd.args.slice(1).every((arg) => arg === "--short" || arg === "-s")
     rawChecks.push({
       id: `cmd-${idx + 1}`,
       name: cmdText,
       kind,
       status: passed ? "passed" : "failed",
+      ...(exploratory ? { exploratory: true } : {}),
       command: cmdText,
       cwd: cmd.cwd,
       exitCode: cmd.exitCode,
@@ -288,7 +300,9 @@ export function buildProofPack(input: BuildProofPackInput): ProofPackManifest {
   const freshPassingChecks = checks.filter((c) => c.status === "passed" && !c.stale)
   const freshPassingTests = freshPassingChecks.filter((c) => c.kind === "test")
   const stalePassingChecks = checks.filter((c) => c.status === "passed" && c.stale)
-  const unresolvedFailedChecks = checks.filter((c) => c.status === "failed" && !c.superseded)
+  const unresolvedFailedChecks = checks.filter(
+    (c) => c.status === "failed" && !c.superseded && !c.exploratory,
+  )
 
   const criteria: CriterionOutcomeRecord[] = []
   if (input.contract) {
@@ -375,6 +389,14 @@ export function buildProofPack(input: BuildProofPackInput): ProofPackManifest {
   }
 
   const unverifiedReasons: string[] = []
+  if (freshPassingChecks.length === 0 && !unresolvedFailedChecks.length) {
+    unverifiedReasons.push("No successful verification command was observed on the final state.")
+  }
+  if (input.changedFiles.length > 0 && freshPassingTests.length === 0) {
+    unverifiedReasons.push(
+      "No recognized test or verification suite passed on the final state; review other checks manually.",
+    )
+  }
   if (!evidenceChainOk) {
     unverifiedReasons.push(`Evidence chain check failed (${evVerify.ok ? "" : evVerify.reason}).`)
   }
@@ -531,8 +553,24 @@ export function verifyProofPack(manifest: ProofPackManifest): {
     if (manifest.unobservableMutations) {
       issues.push("ProofPack claims verified=true despite unobservable workspace mutations.")
     }
-    if (manifest.checks.some((c) => c.status === "failed" && !c.superseded)) {
+    if (manifest.checks.some((c) => c.status === "failed" && !c.superseded && !c.exploratory)) {
       issues.push("ProofPack claims verified=true despite unresolved failed check(s).")
+    }
+    for (const check of manifest.checks.filter((c) => c.exploratory)) {
+      const tokens = tokenizeCommandLine(check.command ?? "").tokens
+      if (
+        check.status !== "failed" ||
+        check.exitCode !== 128 ||
+        manifest.baseline?.mode !== "filesystem" ||
+        !manifest.workspace ||
+        !check.cwd ||
+        path.resolve(check.cwd) !== path.resolve(manifest.workspace) ||
+        normalizeExeName(tokens[0] ?? "") !== "git" ||
+        tokens[1] !== "status" ||
+        !tokens.slice(2).every((arg) => arg === "--short" || arg === "-s")
+      ) {
+        issues.push(`Check '${check.id}' has an invalid exploratory classification.`)
+      }
     }
     if (manifest.checks.some((c) => c.status === "not_run")) {
       issues.push("ProofPack claims verified=true despite declined/not_run check(s).")

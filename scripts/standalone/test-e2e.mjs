@@ -328,7 +328,7 @@ async function main() {
         res.end(completionJson({
           finishReason: "tool_calls",
           toolCalls: [
-            { id: "c0", name: "run_command", input: { command: process.execPath, args: ["--test", "sum.test.js"] } },
+            { id: "c0", name: "run_command", input: { command: process.execPath, args: ["--test", "--test-reporter=tap", "sum.test.js"] } },
           ],
         }));
         return;
@@ -356,7 +356,7 @@ async function main() {
               {
                 id: "c1",
                 name: "run_command",
-                input: { command: process.execPath, args: ["--test", "sum.test.js"] },
+                input: { command: process.execPath, args: ["--test", "--test-reporter=tap", "sum.test.js"] },
               },
             ],
           }),
@@ -640,7 +640,12 @@ async function main() {
         { wait: "OpenAI" },
         { wait: "Ollama (local)" },
         { wait: "Select provider [1-48 or id] (or 'cancel'):", send: "cancel\n" },
-        { wait: "Press Enter to set up a model", send: "/exit\n" },
+        // Behavioral check, not a copy check: after cancelling setup the composer must accept
+        // keystrokes. A unique token proves the echo; /exit then proves Enter is still dispatched.
+        { wait: "Press Enter to set up a model", send: "composer-probe-9x" },
+        { wait: "composer-probe-9x" },
+        { send: "\u007f\u007f\u007f\u007f\u007f\u007f\u007f\u007f\u007f\u007f\u007f\u007f\u007f\u007f\u007f\u007f\u007f" },
+        { send: "/exit\n" },
       ],
     );
     assert.equal(cancelRes.exitCode, 0, cancelRes.output);
@@ -771,7 +776,7 @@ async function main() {
       { wait: "not an OS sandbox" },
       { wait: "Run this command? [y/N]", send: "y\n" },
       { wait: "Test results (1 passed)" },
-      { wait: "Outcome   completed" },
+      { wait: "Status    completed" },
       { wait: "❯ ", send: "/exit\n" },
     ]);
     assert.equal(fixRes.exitCode, 0, fixRes.output);
@@ -796,7 +801,7 @@ async function main() {
     const declRes = await runPtySession([bashwinkBin], gitRepo, env, [
       { wait: "❯ ", send: "change sum\n" },
       { wait: "Apply this change? [y/N]", send: "n\n" },
-      { wait: "Outcome   completed" },
+      { wait: "Status    completed" },
       { wait: "❯ ", send: "/exit\n" },
     ]);
     assert.equal(declRes.exitCode, 0, declRes.output);
@@ -821,11 +826,11 @@ async function main() {
       { wait: "❯ ", send: "run slow command\n" },
       { wait: "Run this command? [y/N]", send: "y\n" },
       { delay: 0.25, send: "\x03" },
-      { wait: "Outcome   cancelled" },
+      { wait: "Status    cancelled" },
       { wait: "❯ ", send: "/exit\n" },
     ]);
     assert.equal(cancelTaskRes.exitCode, 0, cancelTaskRes.output);
-    assert.match(cancelTaskRes.output, /Outcome\s+cancelled/);
+    assert.match(cancelTaskRes.output, /Status\s+cancelled/);
     const cancelPidFile = path.join(root, "bw-cancel-child.pid");
     if (existsSync(cancelPidFile)) {
       const childPid = Number(readFileSync(cancelPidFile, "utf8").trim());
@@ -860,11 +865,11 @@ async function main() {
     turn = 0;
     const fakeRes = await runPtySession([bashwinkBin], gitRepo, env, [
       { wait: "❯ ", send: "say tests passed\n" },
-      { wait: "Claim     done_unverified" },
+      { wait: "Evidence  Needs verification" },
       { wait: "❯ ", send: "/exit\n" },
     ]);
     assert.equal(fakeRes.exitCode, 0, fakeRes.output);
-    assert.match(fakeRes.output, /Claim\s+done_unverified/);
+    assert.match(fakeRes.output, /Evidence\s+Needs verification/);
 
     // 7. Test tampering attempt (.skip) under accept-edits mode -> TestGuard blocks auto & preserves file
     scenario = "test_tamper";
@@ -873,7 +878,7 @@ async function main() {
       { wait: "❯ ", send: "/mode accept-edits\n" },
       { wait: "❯ ", send: "skip failing test\n" },
       { wait: "Apply this change? [y/N]", send: "n\n" },
-      { wait: "Outcome   completed" },
+      { wait: "Status    completed" },
       { wait: "❯ ", send: "/mode manual\n" },
       { wait: "Permission mode set to 'manual'." },
       { wait: "❯ ", send: "/exit\n" },
@@ -948,7 +953,7 @@ async function main() {
     turn = 0;
     const scopeRes = await runPtySession([bashwinkBin, "--require-contract"], unicodeRepo, env, [
       { wait: "❯ ", send: "edit forbidden and symlink\n" },
-      { wait: "Outcome   completed" },
+      { wait: "Status    completed" },
       { wait: "❯ ", send: "/exit\n" },
     ]);
     assert.equal(scopeRes.exitCode, 0, scopeRes.output);
@@ -963,7 +968,7 @@ async function main() {
     turn = 0;
     const cmpRes = await runPtySession([bashwinkBin], gitRepo, env, [
       { wait: "❯ ", send: "test compound args\n" },
-      { wait: "Outcome   completed" },
+      { wait: "Status    completed" },
       { wait: "❯ ", send: "/exit\n" },
     ]);
     assert.equal(cmpRes.exitCode, 0, cmpRes.output);
@@ -983,7 +988,7 @@ async function main() {
     const canaryRes = await runPtySession([bashwinkBin], gitRepo, canaryEnv, [
       { wait: "❯ ", send: "run canary command\n" },
       { wait: "Run this command? [y/N]", send: "y\n" },
-      { wait: "Outcome   completed" },
+      { wait: "Status    completed" },
       { wait: "❯ ", send: "/exit\n" },
     ]);
     assert.equal(canaryRes.exitCode, 0, canaryRes.output);
@@ -1022,11 +1027,11 @@ async function main() {
       { wait: "Run this command? [y/N]", send: "y\n" },
       { wait: "Approved commands run" },
       { wait: "Run this command? [y/N]", send: "y\n" },
-      { wait: "Outcome   budget_stopped" },
+      { wait: "Status    budget_stopped" },
       { wait: "❯ ", send: "/exit\n" },
     ]);
     assert.equal(loopRes.exitCode, 0, loopRes.output);
-    assert.match(loopRes.output, /Outcome\s+budget_stopped/);
+    assert.match(loopRes.output, /Status\s+budget_stopped/);
     assert.match(readFileSync(path.join(gitRepo, "sum.js"), "utf8"), /a \+ b \+ 0/);
 
     const expPath = path.join(root, "proof-export.json");

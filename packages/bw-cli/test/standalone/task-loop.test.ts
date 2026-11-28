@@ -14,6 +14,13 @@ import type {
   TaskEvent,
 } from "../../src/standalone/types.ts"
 
+/**
+ * Under `bun test` process.execPath is bun, and `bun --test <file>` exits non-zero, which made a
+ * scripted *passing* check look failed. Tests that need node's `--test` behaviour must name a node
+ * runtime rather than the runner that happens to be executing them.
+ */
+const NODE_BIN = (process.versions as { bun?: string }).bun ? "node" : process.execPath
+
 function setupFixture(opts: { trusted?: boolean; files?: Record<string, string> } = {}) {
   const root = mkdtempSync(path.join(tmpdir(), "bw-loop-test-"))
   const home = path.join(root, "profile")
@@ -190,7 +197,7 @@ test("a failed git status in a non-git workspace is reported as exploratory", as
                 {
                   id: "test",
                   name: "run_command",
-                  input: { command: process.execPath, args: ["--test", "sample.test.cjs"] },
+                  input: { command: NODE_BIN, args: ["--test", "sample.test.cjs"] },
                 },
               ],
               toolInputErrors: [],

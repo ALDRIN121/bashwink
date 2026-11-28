@@ -1,6 +1,6 @@
 # Phase 3 — macOS Apple Silicon progress ledger
 
-**Gate status: OPEN.** 1 of 19 tickets complete (`BW-021`). Phase 3 is not finished; this ledger
+**Gate status: OPEN.** 3 of 19 tickets complete (`BW-021`, `BW-022`, `BW-030`). Phase 3 is not finished; this ledger
 records what is verified and what is not, so nothing below is read as a pass it did not earn.
 
 | Field | Value |
@@ -39,7 +39,7 @@ first-party gate.
 | ID | Deps | Acceptance (short) | Status | Verification | Evidence | Commit |
 | --- | --- | --- | --- | --- | --- | --- |
 | BW-021 | BW-012 | Duplicate repos, renames, conflicting facts and migration are covered by tests | **Done** | `node --test …/memory.test.ts` 11/11; `bun test …/memory.test.ts` 11/11; typecheck 0; lint 0; format 0 | `packages/bw-cli/src/standalone/memory.ts`, `packages/bw-cli/test/standalone/memory.test.ts` | `ca0ffe2` |
-| BW-022 | BW-014; BW-021 | Candidate memory extraction | Not started | — | — | — |
+| BW-022 | BW-014; BW-021 | Extraction never commits durable entries directly; all candidates have sources and types | **Done** | `node --test …/memory-candidates.test.ts` 10/10; `bun test …` 10/10; typecheck 0; lint 0; format 0 | `packages/bw-cli/src/standalone/memory-candidates.ts`, `packages/bw-cli/test/standalone/memory-candidates.test.ts` | `64fcb85` |
 | BW-023 | BW-022 | Memory review UI and CLI commands | Not started | — | — | — |
 | BW-024 | BW-021; BW-023 | SQLite FTS5 recall and injection budget | Not started | — | — | — |
 | BW-025 | BW-024 | Contradiction, expiry and source drift | Not started | — | — | — |
@@ -47,7 +47,7 @@ first-party gate.
 | BW-027 | BW-018; BW-026 | Skill trust and execution protections | Not started | — | — | — |
 | BW-028 | BW-024; BW-025 | Second-session memory benchmark | Not started | — | — | — |
 | BW-029 | BW-023 | Memory privacy/deletion/export audit | Not started | — | — | — |
-| BW-030 | BW-014; BW-018 | Mock backend runs and can be terminated; policy check precedes backend execution | In progress (pre-existing) | `packages/bw-cli/test/execution-backend.test.ts` — 5 tests pass (terminate + reap); policy-before-backend asserted only for an unavailable backend in `execution-policy.test.ts:126` | `packages/bw-cli/src/execution-backend.ts` | — |
+| BW-030 | BW-014; BW-018 | Mock backend runs and can be terminated; policy check precedes backend execution | **Done** | `execution-backend.test.ts` 5/5 (terminate + reap); new denial test in `task-loop.test.ts` (20/20 under node and bun) proves a declined command never writes its marker while an approved one does, recorded `denied`/`not_run` | `packages/bw-cli/src/execution-backend.ts`, `packages/bw-cli/test/standalone/task-loop.test.ts` | `def9749` |
 | BW-062 | BW-030; BW-060 | Verifier report tagged independent; cannot edit author evidence or test baseline | Not started | — | — | — |
 | BW-063 | BW-057; BW-062 | Baseline versus candidate verifier | Not started | — | — | — |
 | BW-064 | BW-055; BW-062 | Risk-based verification governor | Not started | — | — | — |

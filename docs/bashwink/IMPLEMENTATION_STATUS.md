@@ -1,5 +1,7 @@
 # Bashwink — Implementation Status
 
+The standalone task prompt requests incremental findings and a complete final answer. The event sequence is covered by a scripted provider test; live-model behavior remains unverified. See [test evidence](TEST_EVIDENCE.md).
+
 Model context targets use 60% of a known window and a 256K fallback when no window is available. The window can be supplied by model discovery or `BASHWINK_CONTEXT_WINDOW_TOKENS`. See [test evidence](TEST_EVIDENCE.md).
 
 Running composer follow-up is partial. Live permission switching, status visibility and the 150-request default are tested. Session-bounded scrolling with a fixed composer remains open. See [test evidence](TEST_EVIDENCE.md).

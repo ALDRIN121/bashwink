@@ -1,5 +1,9 @@
 # Bashwink — Test Evidence Register
 
+## 2026-11-29 — Investigation progress
+
+The task prompt asks the model to share findings grounded in tool results and provide a complete final answer. The existing progress event carries intermediate text and the conversation retains it. `node --disable-warning=ExperimentalWarning --experimental-strip-types --test packages/bw-cli/test/standalone/task-loop.test.ts` exited 0 (15/15). `npm run test:standalone` exited 0 (85/85) with local loopback access, and `bun run --cwd packages/bw-cli typecheck` exited 0. The first sandboxed full-suite run exited 1 because loopback binds returned EPERM. No live-model replay was performed, so adherence to the prompt remains unverified.
+
 ## 2026-11-29 — Model context targets
 
 On macOS, the standalone suite exited 0 (84/84), the installed-package E2E suite exited 0 (12/12), and typecheck, lint and format checks exited 0. Tests exercise 60% targets for 26K and 1M windows, the 256K fallback, an environment override, model-discovery persistence, model switching, and stopping before an oversized estimated request. Model-window discovery depends on the provider returning a recognized context-window field during explicit discovery. No live provider context metadata was verified in this run.

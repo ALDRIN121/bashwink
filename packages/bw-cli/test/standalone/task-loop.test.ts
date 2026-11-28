@@ -83,6 +83,40 @@ test("ported pendingCalls & stepMessages: skips providerExecuted, replays invali
 })
 
 // --- Full loop, tools, approvals, scope, redaction, budgets, cancellation, context provider ---
+test("reports findings between tool calls and retains them for the final answer", async () => {
+  const f = setupFixture({ files: { "first.txt": "first fact", "second.txt": "second fact" } })
+  try {
+    const events: TaskEvent[] = []
+    let step = 0
+    const result = await runTask(
+      { workspace: f.workspace, prompt: "Explain both files", trusted: true, config: f.config },
+      {
+        paths: f.paths,
+        env: { TEST_PROVIDER_KEY: "secret-val" },
+        confirmAction: async () => false,
+        onEvent: (event) => events.push(event),
+        completeImpl: async (request) => {
+          step += 1
+          assert.match(request.messages[0]?.content ?? "", /share concise findings/i)
+          if (step === 1) return { text: "", finishReason: "tool_calls", toolCalls: [{ id: "one", name: "read_file", input: { path: "first.txt" } }], toolInputErrors: [] }
+          if (step === 2) {
+            assert.ok(request.messages.some((message) => message.role === "tool" && message.content.includes("first fact")))
+            return { text: "The first file contains first fact.", finishReason: "tool_calls", toolCalls: [{ id: "two", name: "read_file", input: { path: "second.txt" } }], toolInputErrors: [] }
+          }
+          assert.ok(request.messages.some((message) => message.role === "assistant" && message.content.includes("first file contains")))
+          assert.ok(request.messages.some((message) => message.role === "tool" && message.content.includes("second fact")))
+          return { text: "The files contain first fact and second fact.", finishReason: "stop", toolCalls: [], toolInputErrors: [] }
+        },
+      },
+    )
+    const sequence = events.filter((event) => event.type === "tool_completed" || event.type === "assistant_progress" || event.type === "assistant_text")
+    assert.deepEqual(sequence.map((event) => event.type), ["tool_completed", "assistant_progress", "tool_completed", "assistant_text"])
+    assert.equal(result.finalText, "The files contain first fact and second fact.")
+  } finally {
+    f.cleanup()
+  }
+})
+
 test("context target uses 60 percent of a known model window and a 256K fallback", async () => {
   const f = setupFixture()
   try {

@@ -1,5 +1,7 @@
 # Bashwink next steps
 
+Replay the incremental findings workflow with an authorized live provider during Phase 2 qualification. See [test evidence](TEST_EVIDENCE.md).
+
 Model context targets use 60% of discovered or configured context windows, with a 256K fallback when unknown. Verify provider-reported windows during live qualification. The running composer scroll viewport remains open.
 
 The running composer follow-up is partially complete. Implement an application-controlled transcript viewport that retains the composer while scrolling and confines history to the Bashwink session, then verify it in a real terminal. See [test evidence](TEST_EVIDENCE.md).

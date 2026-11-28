@@ -83,6 +83,97 @@ test("ported pendingCalls & stepMessages: skips providerExecuted, replays invali
 })
 
 // --- Full loop, tools, approvals, scope, redaction, budgets, cancellation, context provider ---
+test("context target uses 60 percent of a known model window and a 256K fallback", async () => {
+  const f = setupFixture()
+  try {
+    for (const [window, target] of [
+      [1_000_000, 600_000],
+      [26_000, 15_600],
+      [undefined, 256_000],
+    ] as const) {
+      const events: TaskEvent[] = []
+      await runTask(
+        {
+          workspace: f.workspace,
+          prompt: "Hello",
+          trusted: true,
+          config: { ...f.config, ...(window === undefined ? {} : { contextWindow: window }) },
+        },
+        {
+          paths: f.paths,
+          env: { TEST_PROVIDER_KEY: "secret-val" },
+          confirmAction: async () => false,
+          onEvent: (event) => {
+            events.push(event)
+          },
+          completeImpl: async () => ({
+            text: "Done",
+            finishReason: "stop",
+            toolCalls: [],
+            toolInputErrors: [],
+          }),
+        },
+      )
+      const request = events.find((event) => event.type === "model_requested")
+      assert.equal(request?.contextLimit, target)
+    }
+    const events: TaskEvent[] = []
+    await runTask(
+      {
+        workspace: f.workspace,
+        prompt: "Hello",
+        trusted: true,
+        config: { ...f.config, contextWindow: 1_000_000 },
+      },
+      {
+        paths: f.paths,
+        env: { TEST_PROVIDER_KEY: "secret-val", BASHWINK_CONTEXT_WINDOW_TOKENS: "26000" },
+        confirmAction: async () => false,
+        onEvent: (event) => {
+          events.push(event)
+        },
+        completeImpl: async () => ({
+          text: "Done",
+          finishReason: "stop",
+          toolCalls: [],
+          toolInputErrors: [],
+        }),
+      },
+    )
+    assert.equal(events.find((event) => event.type === "model_requested")?.contextLimit, 15_600)
+  } finally {
+    f.cleanup()
+  }
+})
+
+test("oversized context stops before sending a model request", async () => {
+  const f = setupFixture()
+  try {
+    let called = false
+    const result = await runTask(
+      {
+        workspace: f.workspace,
+        prompt: "x".repeat(10000),
+        trusted: true,
+        config: { ...f.config, contextWindow: 1000 },
+      },
+      {
+        paths: f.paths,
+        env: { TEST_PROVIDER_KEY: "secret-val" },
+        confirmAction: async () => false,
+        completeImpl: async () => {
+          called = true
+          return { text: "Done", finishReason: "stop", toolCalls: [], toolInputErrors: [] }
+        },
+      },
+    )
+    assert.equal(called, false)
+    assert.equal(result.outcome, "budget_stopped")
+    assert.match(result.stopReason ?? "", /after compaction/)
+  } finally {
+    f.cleanup()
+  }
+})
 test("permission changes while the model is running apply to the next tool call", async () => {
   const f = setupFixture({ files: { "file.txt": "before\n" } })
   try {
@@ -179,7 +270,7 @@ test("context compaction reports measured estimates before the next model reques
         workspace: f.workspace,
         prompt: "Continue",
         trusted: true,
-        config: f.config,
+        config: { ...f.config, contextWindow: 14_000 },
         history,
         budgets: { maxInputTokens: 10000 },
       },

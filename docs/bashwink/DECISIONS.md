@@ -1,5 +1,9 @@
 # Bashwink — Architecture Decision Log
 
+## 2026-11-29 — Model context targets
+
+Use 60% of the active model's reported or explicitly configured context window as the estimated per-request compaction target. When the window is unknown, use a 256,000-token target. Discovery remains user initiated, and the selected model's reported window is stored with its configuration. The per-task input-token budget remains a separate cumulative limit. Token estimates and provider metadata are not verified tokenizer or capacity guarantees.
+
 **Owner of record:** Aldrin Joseph (`@aldrinjoseph`), acting as Bashwink maintainer.
 Assigned 2026-11-23 to close independent-review finding **F-06**, which correctly observed
 that six ADRs naming "Bashwink maintainer (unassigned)" satisfied no sign-off criterion.

@@ -1,5 +1,9 @@
 # Bashwink — Test Evidence Register
 
+## 2026-11-29 — Model context targets
+
+On macOS, the standalone suite exited 0 (84/84), the installed-package E2E suite exited 0 (12/12), and typecheck, lint and format checks exited 0. Tests exercise 60% targets for 26K and 1M windows, the 256K fallback, an environment override, model-discovery persistence, model switching, and stopping before an oversized estimated request. Model-window discovery depends on the provider returning a recognized context-window field during explicit discovery. No live provider context metadata was verified in this run.
+
 ## 2026-11-29 — Running composer follow-up
 
 On macOS, the standalone suite exited 0 with 81/81 tests, and the installed-package end-to-end suite exited 0 with 12/12 scenarios. Typecheck, lint, format and documentation audit exited 0. Shift+Tab updates permissions for subsequent tool calls, the status row remains visible while running, and the default request limit is 150. Native terminal scrollback still moves the composer with the terminal screen; an application-controlled transcript viewport remains open.

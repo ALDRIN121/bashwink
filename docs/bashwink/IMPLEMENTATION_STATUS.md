@@ -1,5 +1,7 @@
 # Bashwink — Implementation Status
 
+Model context targets use 60% of a known window and a 256K fallback when no window is available. The window can be supplied by model discovery or `BASHWINK_CONTEXT_WINDOW_TOKENS`. See [test evidence](TEST_EVIDENCE.md).
+
 Running composer follow-up is partial. Live permission switching, status visibility and the 150-request default are tested. Session-bounded scrolling with a fixed composer remains open. See [test evidence](TEST_EVIDENCE.md).
 
 The 29 November review workflow follow-up narrows Bun command approvals, delays automatic compaction until the context threshold, and repairs formatting. See [test evidence](TEST_EVIDENCE.md). Task statuses and the Phase 2 qualification gate remain unchanged.

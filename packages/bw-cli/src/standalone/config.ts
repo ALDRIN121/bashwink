@@ -169,6 +169,13 @@ export function parseStandaloneConfig(raw: string): StandaloneConfig {
   }
   const baseURL = normalizeBaseURL(obj["baseURL"], endpointType)
   const model = validateModelID(obj["model"])
+  const contextWindow = obj["contextWindow"]
+  if (
+    contextWindow !== undefined &&
+    (typeof contextWindow !== "number" || !Number.isSafeInteger(contextWindow) || contextWindow < 2)
+  ) {
+    throw new StandaloneConfigError("Config contextWindow must be an integer of at least 2 tokens.")
+  }
 
   const credRaw = obj["credential"]
   if (typeof credRaw !== "object" || credRaw === null || Array.isArray(credRaw)) {
@@ -305,6 +312,7 @@ export function parseStandaloneConfig(raw: string): StandaloneConfig {
     ...(wireProtocol === undefined ? {} : { wireProtocol }),
     baseURL,
     model,
+    ...(typeof contextWindow === "number" ? { contextWindow } : {}),
     credential,
     ...(headers === undefined ? {} : { headers }),
     updatedAt: typeof obj["updatedAt"] === "string" ? obj["updatedAt"] : new Date(0).toISOString(),
@@ -339,6 +347,7 @@ export function saveStandaloneConfig(configDirectory: string, config: Standalone
     ...(config.wireProtocol === undefined ? {} : { wireProtocol: config.wireProtocol }),
     baseURL: normalizeBaseURL(config.baseURL, config.endpointType),
     model: validateModelID(config.model),
+    ...(config.contextWindow === undefined ? {} : { contextWindow: config.contextWindow }),
     credential: config.credential,
     ...(config.headers === undefined ? {} : { headers: config.headers }),
     updatedAt: config.updatedAt,

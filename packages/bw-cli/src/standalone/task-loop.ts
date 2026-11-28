@@ -644,6 +644,10 @@ async function waitRetryDelayMs(ms: number, signal?: AbortSignal): Promise<boole
 
 export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<TaskResult> {
   const env = deps.env ?? process.env
+  const configuredContextWindow = parsePositiveIntEnv(
+    env["BASHWINK_CONTEXT_WINDOW_TOKENS"],
+    "BASHWINK_CONTEXT_WINDOW_TOKENS",
+  )
   const completeFn = deps.completeImpl ?? defaultComplete
   let permissionMode: PermissionMode = input.permissionMode ?? "manual"
   const sessionRules: SavedPermissionRule[] = [...(input.savedRules ?? [])]
@@ -1369,9 +1373,16 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
       }
       // Refresh dynamic system guidance (trust / permission mode changes) and bound context size.
       messages[0] = { role: "system", content: buildCurrentSystemPrompt() }
-      const contextCap = budgets.maxInputTokens ? Math.floor(budgets.maxInputTokens * 0.85) : 96_000
+      const contextWindow = configuredContextWindow ?? input.config.contextWindow
+      const contextCap =
+        contextWindow === undefined ? 256_000 : Math.max(1, Math.floor(contextWindow * 0.6))
       const compaction = compactContextMessagesIfNeeded(messages, contextCap)
       if (compaction) deps.onEvent?.({ type: "context_compacted", ...compaction })
+      if (estimateRequestInputTokens(messages) > contextCap) {
+        outcome = "budget_stopped"
+        stopReason = `Estimated context exceeds the ${contextCap}-token target after compaction. Reduce the prompt or start a new session.`
+        break
+      }
 
       const maxTransientRetries = budgets.maxTransientRetries ?? 2
       let completion: ProviderCompletion | undefined

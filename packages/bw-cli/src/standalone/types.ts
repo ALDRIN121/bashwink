@@ -27,6 +27,7 @@ export interface StandaloneConfig {
   readonly wireProtocol?: WireProtocol
   readonly baseURL: string
   readonly model: string
+  readonly contextWindow?: number
   readonly credential: CredentialConfig
   readonly headers?: Readonly<Record<string, string>>
   readonly updatedAt: string

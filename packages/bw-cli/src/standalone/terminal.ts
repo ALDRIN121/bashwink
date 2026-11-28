@@ -534,6 +534,7 @@ export function renderHelp(configDir: string, dataDir: string): string {
     "  bashwink --require-contract --max-requests <n> --max-tokens <n> --max-cost-usd <amt> --max-time-ms <ms>",
     "  bashwink --version       Print version",
     "  bashwink --help          Print this help",
+    "  BASHWINK_CONTEXT_WINDOW_TOKENS  Override the model context window (compaction target: 60%)",
     "",
     "INTERACTIVE COMMANDS",
     "  /sessions, /resume       Browse, search, preview, rename, fork, or switch sessions (Ctrl+O)",
@@ -1138,6 +1139,7 @@ export async function runInteractiveSetup(
   let pendingSecret: string | undefined
   let model: string | undefined
   let detectedModels: string[] = []
+  let detectedContextWindows: Readonly<Record<string, number>> = {}
   let discoveryRequests = 0
   let connectionStatus: StandaloneConfig["connectionStatus"] = "unverified"
   let lastVerifiedAt: string | undefined
@@ -1281,6 +1283,7 @@ export async function runInteractiveSetup(
       pendingSecret = undefined
       model = undefined
       detectedModels = []
+      detectedContextWindows = {}
       step = "endpoint"
       continue
     }
@@ -1586,6 +1589,7 @@ export async function runInteractiveSetup(
             baseURL = normalizeBaseURL(probe.resolvedBaseURL, endpointType)
           }
           detectedModels = [...probe.models]
+          detectedContextWindows = probe.contextWindows ?? {}
           io.write(
             `  ✓ Found ${probe.models.length} live model(s) from ${probe.probedURL} (${sent} GET /models request sent).\n`,
           )
@@ -1705,6 +1709,9 @@ export async function runInteractiveSetup(
       : {}),
     baseURL,
     model,
+    ...(detectedContextWindows[model] === undefined
+      ? {}
+      : { contextWindow: detectedContextWindows[model] }),
     credential: finalCredential,
     ...(preset.defaultHeaders ? { headers: preset.defaultHeaders } : {}),
     connectionStatus,
@@ -1740,6 +1747,7 @@ export async function runModelPicker(
   const preset = existing.providerId ? findProviderPreset(existing.providerId) : undefined
   const curated = preset ? [...preset.defaultModels] : []
   let detected: string[] = []
+  let detectedContextWindows: Readonly<Record<string, number>> = {}
   let discoveryRequests = 0
   io.write(`\nModel for ${preset ? `${preset.name} (${preset.id})` : "the active provider"}\n`)
   io.write(`  Endpoint ${formatDestination(existing.baseURL)} (kept unchanged)\n`)
@@ -1755,6 +1763,11 @@ export async function runModelPicker(
       ...(existing.wireProtocol === undefined ? {} : { wireProtocol: existing.wireProtocol }),
       baseURL: existing.baseURL,
       model: validateModelID(model),
+      ...(detectedContextWindows[model] !== undefined
+        ? { contextWindow: detectedContextWindows[model] }
+        : model === existing.model && existing.contextWindow !== undefined
+          ? { contextWindow: existing.contextWindow }
+          : {}),
       credential: existing.credential,
       ...(existing.headers === undefined ? {} : { headers: existing.headers }),
       ...(existing.price === undefined ? {} : { price: existing.price }),
@@ -1868,6 +1881,7 @@ export async function runModelPicker(
       }
       if (probe.ok && probe.models.length > 0) {
         detected = [...probe.models]
+        detectedContextWindows = probe.contextWindows ?? {}
         io.write(
           `  ✓ Found ${probe.models.length} live model(s) from ${probe.probedURL} (${sent} GET /models request sent).\n`,
         )
@@ -3159,6 +3173,9 @@ export async function runStandalone(
                 : { wireProtocol: activeConfig.wireProtocol }),
               baseURL: activeConfig.baseURL,
               model: activeConfig.model,
+              ...(activeConfig.contextWindow === undefined
+                ? {}
+                : { contextWindow: activeConfig.contextWindow }),
               credential: activeConfig.credential,
               ...(activeConfig.headers === undefined ? {} : { headers: activeConfig.headers }),
               ...(activeConfig.price === undefined ? {} : { price: activeConfig.price }),
@@ -3344,6 +3361,7 @@ export async function runStandalone(
             ...(cfg.wireProtocol === undefined ? {} : { wireProtocol: cfg.wireProtocol }),
             baseURL: cfg.baseURL,
             model: cfg.model,
+            ...(cfg.contextWindow === undefined ? {} : { contextWindow: cfg.contextWindow }),
             credential: cfg.credential,
             ...(cfg.headers === undefined ? {} : { headers: cfg.headers }),
             ...(cfg.price === undefined ? {} : { price: cfg.price }),

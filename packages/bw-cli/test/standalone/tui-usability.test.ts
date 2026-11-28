@@ -576,6 +576,34 @@ test("TUI-05: /model switches only the model and keeps endpoint + credentials", 
   }
 })
 
+test("model discovery saves the selected model's context window", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "bw-model-context-"))
+  try {
+    const existing: StandaloneConfig = {
+      version: 1,
+      endpointType: "local",
+      baseURL: "http://127.0.0.1:2244/v1",
+      model: "old",
+      contextWindow: 1000000,
+      credential: { kind: "none" },
+      updatedAt: "2026-11-28T00:00:00.000Z",
+    }
+    const scripted = scriptedIO(["f", "small"])
+    const fetchImpl = (async () =>
+      new Response(JSON.stringify({ data: [{ id: "small", context_length: 26000 }] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      })) as unknown as typeof fetch
+    const result = await runModelPicker(scripted.io, dir, {}, existing, { fetchImpl })
+    assert.equal(result.status, "saved")
+    const loaded = loadStandaloneConfig(dir)
+    assert.equal(loaded.status, "ok")
+    if (loaded.status === "ok") assert.equal(loaded.config.contextWindow, 26000)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test("TUI-08/TUI-09: discovery labels detected vs suggested models and /test result persists", async () => {
   const dir = mkdtempSync(path.join(tmpdir(), "bw-wizard-tags-"))
   try {

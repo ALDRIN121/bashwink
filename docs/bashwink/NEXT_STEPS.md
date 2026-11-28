@@ -1,5 +1,11 @@
 # Bashwink next steps
 
+**Phase 2 Mac gate re-verified 2026-11-29 at candidate `16a6980` (`codex/macos-phase-2-3`).**
+All nine local checks exited 0 (`test:standalone:e2e` 12/12). Ledger:
+[reports/PHASE2_PROGRESS.md](reports/PHASE2_PROGRESS.md). Phase 3 awaits explicit authorization;
+cross-platform and live-provider qualification stay open, and the Windows-only CI failures at
+`675df01` are deferred as observed.
+
 Exercise task-specific verification, blocker reporting and the evidence assessment with an authorized live provider, including an end-to-end application flow. See [test evidence](TEST_EVIDENCE.md).
 
 Verify approval purpose text with a live provider during Phase 2 qualification. See [test evidence](TEST_EVIDENCE.md).

@@ -1,5 +1,25 @@
 # Bashwink — Test Evidence Register
 
+## 2026-11-29 — Phase 2 Mac qualification re-run (candidate `16a6980`)
+
+Baseline `675df01` was red locally and in CI. Repairs are test-side only: the installed E2E waited
+on the summary labels `675df01` renamed (`Outcome` -> `Status`, `Claim` -> `Evidence`); the new
+exploratory-failure fixture ran `--test` through `process.execPath`, which is `bun` under `bun test`
+and exits 1; and `node --test` emits the spec reporter on Node 26, so the TAP card never rendered
+locally. The E2E now forces `--test-reporter=tap` and the fixture names a node runtime. The
+setup-cancel scenario proves behaviour: it types a unique token after cancelling setup, waits for
+the composer to echo it, clears it and exits.
+
+On `darwin-arm64` (macOS `27.0.1`, Node `v26.7.0`, bun `1.4.4`), every command below exited 0:
+`npm run typecheck`, `npm run lint`, `npm run format`, `npm run test:standalone` (89/89),
+`npm run test:standalone:install`, `npm run test:standalone:independence`,
+`npm run test:standalone:e2e` (12/12), `npm run verify:docs`, and
+`python3 scripts/generate_status_summary.py --check`. Full ledger:
+[reports/PHASE2_PROGRESS.md](reports/PHASE2_PROGRESS.md).
+
+Cross-platform qualification and a live coding/review workflow remain unverified. The Windows-only
+CI failures at the baseline are recorded as deferred; they cannot be reproduced on this host.
+
 ## 2026-11-29 — Task verification and evidence assessment
 
 The model is instructed to identify expected outcomes, run task-appropriate checks and disclose blockers. After an edit with no command attempt, the loop makes one bounded request to attempt verification or explain the blocker. The proof pack leaves runs with no successful command unverified and requires a recognized passing suite for changed files. A root `git status` exit 128 in a non-Git workspace is retained as an exploratory failure. The terminal displays evidence status and recorded command results. `npm run test:standalone` exited 0 (89/89) using loopback access. Live-provider behavior and full application user-flow verification remain unverified. The follow-up is model-guided, and command exit codes alone do not establish task correctness.

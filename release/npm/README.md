@@ -1,4 +1,4 @@
-# Bashwink 0.2.0-alpha.2 (standalone alpha)
+# Bashwink 0.2.0-alpha.3 (standalone alpha)
 
 Bashwink is an evidence-first standalone coding CLI built on Node.js 22+ with zero third-party runtime packages. This is a private alpha build for invited testers and must not be redistributed or published to npm.
 
@@ -7,7 +7,7 @@ Bashwink is an evidence-first standalone coding CLI built on Node.js 22+ with ze
 ## Quick start
 
 ```sh
-npm install -g ./bashwink-0.2.0-alpha.2.tgz
+npm install -g ./bashwink-0.2.0-alpha.3.tgz
 cd my-project
 bashwink
 ```

@@ -558,7 +558,7 @@ function buildAuthHeaders(
   const headers: Record<string, string> = {
     ...customHeaders,
     "Content-Type": "application/json",
-    "User-Agent": "bashwink-standalone/0.2.0-alpha.2",
+    "User-Agent": "bashwink-standalone/0.2.0-alpha.3",
   }
   if (protocol === "anthropic-messages") {
     if (!Object.keys(headers).some((k) => k.toLowerCase() === "anthropic-version")) {

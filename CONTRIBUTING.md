@@ -5,7 +5,7 @@ outputs, hash-chained — instead of reporting what it claims to have done. That
 contributions too. **A claim without a command and an exit code is not a result here**, and a PR that
 says "tests pass" without saying which tests will be sent back.
 
-The project is at `v0.2.0-alpha.2`. Phases 0 and 1 are gate-passed; the Phase 2 gate is **open**
+The project is at `v0.2.0-alpha.3`. Phases 0 and 1 are gate-passed; the Phase 2 gate is **open**
 (see [supported platforms](docs/bashwink/SUPPORTED_PLATFORMS.md) for exactly which rows are unproven).
 That means there is real, bounded work available — much of it on hardware the maintainer does not own.
 

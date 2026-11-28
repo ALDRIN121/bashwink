@@ -297,7 +297,7 @@ jobs:
           fi
           echo "OK: no credential patterns in the tree (no path exclusions)"
 
-  # Legacy v0.1.0-alpha.1 package build/verification (superseded by standalone v0.2.0-alpha.2).
+  # Legacy v0.1.0-alpha.1 package build/verification (superseded by the standalone alpha).
   # Preserved for manual rollback verification via `workflow_dispatch` instead of blocking standalone PRs
   # after `release/npm/` switched to the pure-Node standalone entrypoint (BW-AUD-053 / ADR-015).
   npm-package:
@@ -487,7 +487,7 @@ jobs:
         run: |
           cat <<'EOF'
           This workflow proves:
-            - standalone v0.2.0-alpha.2 product gates (`standalone`: Node >=22.13.0 unit/loop, tarball install lifecycle, physical independence, PTY E2E)
+            - standalone v0.2.0-alpha.3 product gates (`standalone`: Node >=22.13.0 unit/loop, tarball install lifecycle, physical independence, PTY E2E)
             - the docs bundle is internally consistent
             - Bashwink's evidence package & CLI workspace tests pass typecheck, lint, format, and unit checks
             - the QA fixtures reset deterministically on Linux and macOS

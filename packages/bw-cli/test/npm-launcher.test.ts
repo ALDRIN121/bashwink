@@ -18,7 +18,7 @@ const NPM_PKG_JSON = path.join(REPO, "release/npm/package.json")
 const root = realpathSync(mkdtempSync(path.join(tmpdir(), "bw-standalone-launcher-")))
 afterAll(() => rmSync(root, { recursive: true, force: true }))
 
-describe("standalone npm launcher contract (v0.2.0-alpha.2)", () => {
+describe("standalone npm launcher contract (v0.2.0-alpha.3)", () => {
   test("release/npm/package.json declares zero third-party or legacy platform dependencies", () => {
     const pkg = JSON.parse(readFileSync(NPM_PKG_JSON, "utf8")) as {
       dependencies?: Record<string, string>

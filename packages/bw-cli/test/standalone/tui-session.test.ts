@@ -757,7 +757,7 @@ test("real PTY auto-adjusts composer and modals live across wide -> narrow -> wi
     )
 
     const steps = [
-      { wait: "v0.2.0-alpha.2" },
+      { wait: "v0.2.0-alpha.3" },
       { wait: "┃ " },
       { wait: "❯ " },
       { wait: "resize-model" },

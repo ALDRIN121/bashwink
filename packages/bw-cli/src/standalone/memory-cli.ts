@@ -1,0 +1,268 @@
+/**
+ * `bashwink memory …` — the review CLI for project memory (BW-023).
+ *
+ * The commands operate on the candidate queue and the durable store. `accept` is the only path
+ * from a candidate to durable memory and it requires `--by` and `--evidence`, mirroring the review
+ * gate in the library. Nothing here bypasses it.
+ */
+
+import { spawnSync } from "node:child_process"
+import {
+  applyDecision,
+  deleteMemory,
+  editCandidate,
+  queuePath,
+  readQueue,
+  retrievableMemories,
+  reviewBatch,
+  writeQueue,
+  type ReviewDecision,
+} from "./memory-review.ts"
+import {
+  memoryStorePath,
+  readMemoryStore,
+  resolveRepoScope,
+  setMemoryTrust,
+  writeMemoryStore,
+  type MemoryProvenance,
+  type MemoryStore,
+  type RepoIdentity,
+} from "./memory.ts"
+
+export interface MemoryCliIo {
+  readonly write: (text: string) => void
+  readonly writeError: (text: string) => void
+}
+
+export interface MemoryCliDeps {
+  readonly dataDir: string
+  readonly cwd: string
+  readonly io: MemoryCliIo
+  readonly env?: NodeJS.ProcessEnv
+}
+
+function git(args: readonly string[], cwd: string): string | undefined {
+  const result = spawnSync("git", args, { cwd, encoding: "utf8" })
+  if (result.status !== 0) return undefined
+  const value = result.stdout.trim()
+  return value === "" ? undefined : value
+}
+
+function identityFor(cwd: string): RepoIdentity {
+  const remote = git(["remote", "get-url", "origin"], cwd)
+  return resolveRepoScope({ root: cwd, ...(remote === undefined ? {} : { remote }) })
+}
+
+function provenanceFor(cwd: string): MemoryProvenance {
+  return {
+    branch: git(["rev-parse", "--abbrev-ref", "HEAD"], cwd) ?? null,
+    commit: git(["rev-parse", "HEAD"], cwd) ?? null,
+    capturedAt: new Date().toISOString(),
+    sourceFiles: [],
+    hashes: {},
+  }
+}
+
+function loadStore(file: string): { ok: true; store: MemoryStore } | { ok: false; reason: string } {
+  const parsed = readMemoryStore(file)
+  if (!parsed.ok) return { ok: false, reason: parsed.reason }
+  return { ok: true, store: parsed.store }
+}
+
+function flagValue(args: readonly string[], flag: string): string | undefined {
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!
+    if (arg === flag) return args[index + 1]
+    if (arg.startsWith(`${flag}=`)) return arg.slice(flag.length + 1)
+  }
+  return undefined
+}
+
+function flagValues(args: readonly string[], flag: string): string[] {
+  const values: string[] = []
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!
+    if (arg === flag && args[index + 1] !== undefined) values.push(args[index + 1]!)
+    if (arg.startsWith(`${flag}=`)) values.push(arg.slice(flag.length + 1))
+  }
+  return values
+}
+
+function positional(args: readonly string[]): string[] {
+  const out: string[] = []
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!
+    if (arg.startsWith("-")) {
+      if (
+        !arg.includes("=") &&
+        args[index + 1] !== undefined &&
+        !args[index + 1]!.startsWith("-")
+      ) {
+        index += 1
+      }
+      continue
+    }
+    out.push(arg)
+  }
+  return out
+}
+
+function describe(store: MemoryStore, identity: RepoIdentity): string[] {
+  const lines = [
+    `Memory store v${store.version} · scope ${identity.key} · ${store.memories.length} record(s)`,
+  ]
+  const retrievable = new Set(retrievableMemories(store, identity).map((memory) => memory.id))
+  for (const memory of store.memories) {
+    const state = memory.superseded
+      ? "superseded"
+      : memory.conflict
+        ? "conflict"
+        : retrievable.has(memory.id)
+          ? memory.trust
+          : "unreviewed"
+    lines.push(`  ${memory.id}  ${memory.kind}  ${memory.subject}  [${state}]  ${memory.content}`)
+  }
+  return lines
+}
+
+export function runMemoryCommand(argv: readonly string[], deps: MemoryCliDeps): number {
+  const { io, dataDir, cwd } = deps
+  const storeFile = memoryStorePath(dataDir)
+  const qFile = queuePath(dataDir)
+  const identity = identityFor(cwd)
+  const command = argv[0] ?? "list"
+
+  const storeResult = loadStore(storeFile)
+  if (!storeResult.ok) {
+    io.writeError(`bashwink memory: ${storeResult.reason}\n`)
+    return 2
+  }
+  let store = storeResult.store
+  const queue = readQueue(qFile)
+
+  switch (command) {
+    case "list": {
+      io.write(`${describe(store, identity).join("\n")}\n`)
+      if (queue.candidates.length > 0) {
+        io.write(`Candidates (${queue.candidates.length}):\n`)
+        for (const candidate of queue.candidates) {
+          io.write(
+            `  ${candidate.id}  ${candidate.kind}  ${candidate.subject}  ${candidate.content}\n`,
+          )
+        }
+      } else {
+        io.write("Candidates (0)\n")
+      }
+      return 0
+    }
+    case "edit": {
+      const [id, content] = positional(argv.slice(1))
+      if (id === undefined || content === undefined) {
+        io.writeError("usage: bashwink memory edit <id> <content>\n")
+        return 2
+      }
+      writeQueue(qFile, editCandidate(queue, id, { content }))
+      io.write(`Edited candidate ${id}.\n`)
+      return 0
+    }
+    case "reject": {
+      const [id] = positional(argv.slice(1))
+      if (id === undefined) {
+        io.writeError("usage: bashwink memory reject <id>\n")
+        return 2
+      }
+      const outcome = applyDecision(
+        queue,
+        store,
+        { id, action: "reject" },
+        {
+          scope: identity.key,
+          provenance: provenanceFor(cwd),
+          approvedBy: "cli",
+          evidence: [],
+        },
+      )
+      if (outcome.reason !== undefined) {
+        io.writeError(`bashwink memory: ${outcome.reason}\n`)
+        return 2
+      }
+      writeQueue(qFile, outcome.queue)
+      io.write(`Rejected ${id}; it is not retrievable.\n`)
+      return 0
+    }
+    case "delete": {
+      const [id] = positional(argv.slice(1))
+      if (id === undefined) {
+        io.writeError("usage: bashwink memory delete <id>\n")
+        return 2
+      }
+      if (!store.memories.some((memory) => memory.id === id)) {
+        io.writeError(`bashwink memory: no memory '${id}'\n`)
+        return 2
+      }
+      store = deleteMemory(store, id)
+      writeMemoryStore(storeFile, store)
+      io.write(`Deleted ${id}; it is not retrievable.\n`)
+      return 0
+    }
+    case "accept":
+    case "accept-all": {
+      const by = flagValue(argv, "--by")?.trim()
+      const evidence = flagValues(argv, "--evidence")
+      if (by === undefined || by === "") {
+        io.writeError("bashwink memory accept requires --by <name>\n")
+        return 2
+      }
+      if (evidence.length === 0) {
+        io.writeError("bashwink memory accept requires --evidence <ref> (repeatable)\n")
+        return 2
+      }
+      const ids =
+        command === "accept"
+          ? positional(argv.slice(1)).slice(0, 1)
+          : queue.candidates.map((candidate) => candidate.id)
+      if (ids.length === 0) {
+        io.write("No candidates to accept.\n")
+        return 0
+      }
+      const decisions: ReviewDecision[] = ids.map((id) => ({ id, action: "accept" }))
+      const batch = reviewBatch(queue, store, decisions, {
+        scope: identity.key,
+        provenance: provenanceFor(cwd),
+        approvedBy: by,
+        evidence,
+      })
+      store = batch.store
+      writeMemoryStore(storeFile, store)
+      writeQueue(qFile, batch.queue)
+      for (const record of batch.accepted) {
+        io.write(`Accepted ${record.id}  ${record.kind}  ${record.subject}\n`)
+      }
+      for (const skip of batch.skipped) io.writeError(`skipped ${skip.id}: ${skip.reason}\n`)
+      return batch.skipped.length === 0 ? 0 : 1
+    }
+    case "trust": {
+      // Trusting a record is a separate, evidence-bearing action; it is never implied by accept.
+      const [id] = positional(argv.slice(1))
+      const evidence = flagValues(argv, "--evidence")
+      if (id === undefined) {
+        io.writeError("usage: bashwink memory trust <id> --evidence <ref> [--evidence <ref>]\n")
+        return 2
+      }
+      try {
+        store = setMemoryTrust(store, id, "trusted", evidence)
+      } catch (error) {
+        io.writeError(`bashwink memory: ${(error as Error).message}\n`)
+        return 2
+      }
+      writeMemoryStore(storeFile, store)
+      io.write(`Trusted ${id}.\n`)
+      return 0
+    }
+    default:
+      io.writeError(
+        `bashwink memory: unknown command '${command}' (list, accept, accept-all, edit, reject, delete, trust)\n`,
+      )
+      return 2
+  }
+}

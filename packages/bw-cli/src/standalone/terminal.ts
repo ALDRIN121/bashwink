@@ -56,6 +56,7 @@ import {
   setWorkspacePermissionMode,
   verifyEvidenceFile,
 } from "./security.ts"
+import { runMemoryCommand } from "./memory-cli.ts"
 import {
   appendPromptHistory,
   appendTurnToSession,
@@ -2572,6 +2573,9 @@ export async function runStandalone(
     }
     if (firstRaw === "doctor") {
       return runDoctor(cwd, env, io)
+    }
+    if (firstRaw === "memory") {
+      return runMemoryCommand(argv.slice(1), { dataDir: resolved.data, cwd, io })
     }
     if (firstRaw === "trust") {
       const args = argv.slice(1)

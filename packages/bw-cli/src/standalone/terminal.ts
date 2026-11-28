@@ -57,6 +57,7 @@ import {
   verifyEvidenceFile,
 } from "./security.ts"
 import { runMemoryCommand } from "./memory-cli.ts"
+import { createMemoryContextProvider } from "./memory-search.ts"
 import {
   appendPromptHistory,
   appendTurnToSession,
@@ -3616,6 +3617,7 @@ export async function runStandalone(
                 {
                   paths: resolved,
                   env,
+                  contextProvider: createMemoryContextProvider(resolved.data),
                   ...(options.completeImpl ? { completeImpl: options.completeImpl } : {}),
                   onSavePermissionRule: (rule) => {
                     savedRules = saveAlwaysPermissionRule(resolved.config, canonical, rule).rules

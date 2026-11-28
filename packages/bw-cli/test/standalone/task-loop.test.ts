@@ -5,6 +5,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -1659,6 +1660,62 @@ test("a policy denial never starts the command backend, and an approval proves t
       check.name.includes("denied-marker"),
     )
     assert.equal(denied?.status, "not_run", "a declined command is not_run, never passed")
+  } finally {
+    f.cleanup()
+  }
+})
+
+test("approved project memory reaches the model as untrusted context", async () => {
+  const { createMemoryContextProvider } = await import("../../src/standalone/memory-search.ts")
+  const {
+    addMemory,
+    memoryStorePath,
+    resolveRepoScope,
+    setMemoryTrust,
+    writeMemoryStore,
+    emptyMemoryStore,
+  } = await import("../../src/standalone/memory.ts")
+  const f = setupFixture({ files: {} })
+  try {
+    const identity = resolveRepoScope({ root: realpathSync(f.workspace) })
+    const added = addMemory(emptyMemoryStore(), {
+      kind: "convention",
+      scope: identity.key,
+      subject: "token",
+      content: "Run the token refresh test.",
+      provenance: {
+        branch: null,
+        commit: null,
+        capturedAt: "2026-01-01",
+        sourceFiles: [],
+        hashes: {},
+      },
+    })
+    const reviewed = setMemoryTrust(added.store, added.record.id, "reviewed")
+    writeMemoryStore(memoryStorePath(f.paths.data), reviewed)
+    let sawMemory = false
+    await runTask(
+      { workspace: f.workspace, prompt: "Fix token refresh", trusted: true, config: f.config },
+      {
+        paths: f.paths,
+        env: { ...process.env, TEST_PROVIDER_KEY: "secret-key-abc123456" },
+        contextProvider: createMemoryContextProvider(f.paths.data),
+        confirmAction: async () => false,
+        completeImpl: async (req) => {
+          sawMemory = req.messages.some((message) =>
+            message.content.includes("Run the token refresh test."),
+          )
+          return {
+            text: "Done",
+            finishReason: "stop",
+            toolCalls: [],
+            toolInputErrors: [],
+            usage: { inputTokens: 1, outputTokens: 1 },
+          }
+        },
+      },
+    )
+    assert.equal(sawMemory, true)
   } finally {
     f.cleanup()
   }

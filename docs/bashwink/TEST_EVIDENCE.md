@@ -1,5 +1,15 @@
 # Bashwink — Test Evidence Register
 
+## 2026-11-29 — BW-024 keyword memory recall
+
+On macOS arm64, Node v22.23.2, the working tree based on `c0674fb` adds a bounded
+in-memory SQLite FTS5 index for reviewed project memories and connects it to interactive
+task context. Node focused search tests exited 0 (3/3), task-loop tests exited 0 (21/21),
+and Bun focused tests exited 0 (24/24). `npm run test:standalone` exited 0 (131/131).
+Typecheck, lint, format, standalone install, independence, and installed E2E (12/12)
+each exited 0. The index is rebuilt from the store for each search. Staleness checks and
+automatic candidate creation during a coding session remain Phase 3 follow-ups.
+
 ## 2026-11-29 — Standalone v0.2.0-alpha.3 Mac tag checks
 
 Source revision `9989a6e`, macOS 27.0.1 arm64, Node `v22.23.2`, Bun `1.4.4`.

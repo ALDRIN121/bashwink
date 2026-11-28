@@ -1,5 +1,26 @@
 # Bashwink — Test Evidence Register
 
+## 2026-11-29 — Standalone v0.2.0-alpha.3 Mac tag checks
+
+Source revision `9989a6e`, macOS 27.0.1 arm64, Node `v22.23.2`, Bun `1.4.4`.
+The installed-package fixtures ran against a loopback mock provider.
+
+| Command | Exit | Result |
+| --- | ---: | --- |
+| `npm run typecheck` | 0 | CLI and evidence type checks passed. |
+| `npm run lint` | 0 | Lint passed. |
+| `npm run format` | 0 | All 124 files formatted. |
+| `npm run test:standalone` | 0 | 89/89 passed. |
+| `npm run test:standalone:install` | 0 | The alpha.3 tarball passed install, upgrade, and uninstall checks. |
+| `npm run test:standalone:independence` | 0 | Clean-copy install, unit tests, and coding fixture passed. |
+| `npm run test:standalone:e2e` | 0 | 12/12 installed real-PTY scenarios passed. |
+| `npm run verify:docs` | 0 | Audit passed. |
+| `python3 scripts/generate_status_summary.py --check` | 0 | Generated status matches the task register. |
+| `bun test ./packages/bw-cli ./packages/bw-evidence` | 0 | 686/686 first-party tests passed. |
+
+The Phase 2 Mac gate passed. Cross-platform and live-provider workflow qualification,
+the transcript viewport, and native Node spec-reporter support remain open.
+
 ## 2026-11-29 — Phase 2 Mac qualification re-run (candidate `16a6980`)
 
 Baseline `675df01` was red locally and in CI. Repairs are test-side only: the installed E2E waited

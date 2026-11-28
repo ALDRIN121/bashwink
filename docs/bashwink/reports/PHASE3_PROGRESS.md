@@ -1,6 +1,6 @@
 # Phase 3 — macOS Apple Silicon progress ledger
 
-**Gate status: OPEN.** 3 of 19 tickets complete (`BW-021`, `BW-022`, `BW-030`). Phase 3 is not finished; this ledger
+**Gate status: OPEN.** 5 of 19 tickets complete (`BW-021`, `BW-022`, `BW-023`, `BW-030`, `BW-062`). Phase 3 is not finished; this ledger
 records what is verified and what is not, so nothing below is read as a pass it did not earn.
 
 | Field | Value |
@@ -40,7 +40,7 @@ first-party gate.
 | --- | --- | --- | --- | --- | --- | --- |
 | BW-021 | BW-012 | Duplicate repos, renames, conflicting facts and migration are covered by tests | **Done** | `node --test …/memory.test.ts` 11/11; `bun test …/memory.test.ts` 11/11; typecheck 0; lint 0; format 0 | `packages/bw-cli/src/standalone/memory.ts`, `packages/bw-cli/test/standalone/memory.test.ts` | `ca0ffe2` |
 | BW-022 | BW-014; BW-021 | Extraction never commits durable entries directly; all candidates have sources and types | **Done** | `node --test …/memory-candidates.test.ts` 10/10; `bun test …` 10/10; typecheck 0; lint 0; format 0 | `packages/bw-cli/src/standalone/memory-candidates.ts`, `packages/bw-cli/test/standalone/memory-candidates.test.ts` | `64fcb85` |
-| BW-023 | BW-022 | Memory review UI and CLI commands | Not started | — | — | — |
+| BW-023 | BW-022 | Rejected/deleted absent from retrieval; editing and batch review covered | **Done** | `memory-review.test.ts` 7/7, `memory-cli.test.ts` 5/5 (node and bun); typecheck 0; lint 0; format 0 | `memory-review.ts`, `memory-cli.ts`, `terminal.ts` (`bashwink memory …`) | `08a2507` |
 | BW-024 | BW-021; BW-023 | SQLite FTS5 recall and injection budget | Not started | — | — | — |
 | BW-025 | BW-024 | Contradiction, expiry and source drift | Not started | — | — | — |
 | BW-026 | BW-022; BW-023 | Skills proposal engine and diff review | Not started | — | — | — |
@@ -48,7 +48,7 @@ first-party gate.
 | BW-028 | BW-024; BW-025 | Second-session memory benchmark | Not started | — | — | — |
 | BW-029 | BW-023 | Memory privacy/deletion/export audit | Not started | — | — | — |
 | BW-030 | BW-014; BW-018 | Mock backend runs and can be terminated; policy check precedes backend execution | **Done** | `execution-backend.test.ts` 5/5 (terminate + reap); new denial test in `task-loop.test.ts` (20/20 under node and bun) proves a declined command never writes its marker while an approved one does, recorded `denied`/`not_run` | `packages/bw-cli/src/execution-backend.ts`, `packages/bw-cli/test/standalone/task-loop.test.ts` | `def9749` |
-| BW-062 | BW-030; BW-060 | Verifier report tagged independent; cannot edit author evidence or test baseline | Not started | — | — | — |
+| BW-062 | BW-030; BW-060 | Verifier report tagged independent; cannot edit author evidence or test baseline | **Done** | `verifier.test.ts` 4/4 (node and bun); typecheck 0; lint 0; format 0 | `packages/bw-cli/src/standalone/verifier.ts` | `f8b64e3` |
 | BW-063 | BW-057; BW-062 | Baseline versus candidate verifier | Not started | — | — | — |
 | BW-064 | BW-055; BW-062 | Risk-based verification governor | Not started | — | — | — |
 | BW-065 | BW-060; BW-063 | ReviewPack navigable change explanation | Not started | — | — | — |
@@ -63,7 +63,7 @@ first-party gate.
 | Criterion | State |
 | --- | --- |
 | Branch/source change makes stale memory rejected or flagged | **Not met.** Provenance (branch, commit, file hashes) is recorded by BW-021, but nothing evaluates it yet; that is BW-025/BW-070. |
-| Independent checker cannot alter author evidence or baseline | **Not met.** BW-062 not started. |
+| Independent checker cannot alter author evidence or baseline | **Met.** BW-062 refuses writes into the evidence tree or onto the baseline at runtime and re-reads both digests after writing its report. |
 | Baseline-versus-candidate separates pre-existing failures from regressions | **Not met.** BW-063 not started. |
 | Unverified memory and skills cannot gain trust automatically | **Partially met.** BW-021 enforces it for memory records (`setMemoryTrust` refuses `trusted` without evidence; parsed stores default to `unverified`). Skills are untouched — BW-027. |
 | ImpactMap reports uncovered dependencies and uncertainty | **Not met.** BW-069 not started. |

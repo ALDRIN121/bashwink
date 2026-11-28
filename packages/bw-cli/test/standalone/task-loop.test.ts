@@ -1,6 +1,14 @@
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import test from "node:test"
@@ -1594,6 +1602,63 @@ test("permission modes: always rule reuse, accept-edits, Hermes smart guardian +
     } finally {
       rmSync(untrustedUnlockDir, { recursive: true, force: true })
     }
+  } finally {
+    f.cleanup()
+  }
+})
+
+test("a policy denial never starts the command backend, and an approval proves the path is healthy", async () => {
+  const f = setupFixture({ files: {} })
+  const deniedMarker = path.join(f.workspace, "denied-marker")
+  const approvedMarker = path.join(f.workspace, "approved-marker")
+  const touch = (target: string) => ({
+    command: process.execPath,
+    args: ["-e", `require("node:fs").writeFileSync(${JSON.stringify(target)}, "")`],
+  })
+  try {
+    let step = 0
+    const result = await runTask(
+      { workspace: f.workspace, prompt: "write two markers", trusted: true, config: f.config },
+      {
+        paths: f.paths,
+        env: { ...process.env, TEST_PROVIDER_KEY: "secret-val" },
+        confirmAction: async (req) => {
+          if (req.kind !== "run_command") return false
+          return (req.prepared.args ?? []).some((arg) => arg.includes("approved-marker"))
+        },
+        completeImpl: async () => {
+          step += 1
+          if (step === 1) {
+            return {
+              text: "",
+              finishReason: "tool_calls",
+              toolCalls: [
+                { id: "deny", name: "run_command", input: touch(deniedMarker) },
+                { id: "allow", name: "run_command", input: touch(approvedMarker) },
+              ],
+              toolInputErrors: [],
+            }
+          }
+          return { text: "done", finishReason: "stop", toolCalls: [], toolInputErrors: [] }
+        },
+      },
+    )
+
+    // The denial is enforced before the command reaches the backend, not by the command failing.
+    assert.equal(existsSync(deniedMarker), false, "a declined command must never execute")
+    assert.equal(existsSync(approvedMarker), true, "the approved command proves the path executes")
+
+    assert.equal(result.commands.length, 2, "the denial is recorded alongside the execution")
+    const deniedOutcome = result.commands.find((cmd) => cmd.decision === "denied")
+    assert.ok(deniedOutcome, "the declined command is recorded as denied")
+    assert.equal(deniedOutcome.exitCode, null, "a denied command has no exit code to report")
+    const executed = result.commands.filter((cmd) => cmd.decision === "approved")
+    assert.equal(executed.length, 1)
+    assert.equal(executed[0]!.exitCode, 0)
+    const denied = (result.proofPack?.checks ?? []).find((check) =>
+      check.name.includes("denied-marker"),
+    )
+    assert.equal(denied?.status, "not_run", "a declined command is not_run, never passed")
   } finally {
     f.cleanup()
   }

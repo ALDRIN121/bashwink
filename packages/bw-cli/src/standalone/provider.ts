@@ -558,7 +558,7 @@ function buildAuthHeaders(
   const headers: Record<string, string> = {
     ...customHeaders,
     "Content-Type": "application/json",
-    "User-Agent": "bashwink-standalone/0.2.0-alpha.2",
+    "User-Agent": "bashwink-standalone/0.2.0-alpha.3",
   }
   if (protocol === "anthropic-messages") {
     if (!Object.keys(headers).some((k) => k.toLowerCase() === "anthropic-version")) {
@@ -1154,6 +1154,7 @@ export interface ProbeModelsRequest {
 export interface ProbeModelsResult {
   readonly ok: boolean
   readonly models: readonly string[]
+  readonly contextWindows?: Readonly<Record<string, number>>
   readonly probedURL: string
   readonly resolvedBaseURL?: string
   readonly usedFallback?: boolean
@@ -1306,9 +1307,34 @@ export async function probeModels(req: ProbeModelsRequest): Promise<ProbeModelsR
       }
       const json = JSON.parse(rawText) as unknown
       const models = extractModelIdsFromPayload(json)
+      const contextWindows: Record<string, number> = Object.create(null) as Record<string, number>
+      if (typeof json === "object" && json !== null) {
+        const obj = json as Record<string, unknown>
+        const entries = Array.isArray(obj["data"])
+          ? obj["data"]
+          : Array.isArray(obj["models"])
+            ? obj["models"]
+            : []
+        for (const entry of entries) {
+          if (typeof entry !== "object" || entry === null) continue
+          const item = entry as Record<string, unknown>
+          const id = item["id"] ?? item["model"] ?? item["name"]
+          const window =
+            item["context_length"] ?? item["context_window"] ?? item["max_context_length"]
+          if (
+            typeof id === "string" &&
+            typeof window === "number" &&
+            Number.isSafeInteger(window) &&
+            window >= 2
+          ) {
+            contextWindows[id.trim()] = window
+          }
+        }
+      }
       return {
         ok: true,
         models,
+        ...(Object.keys(contextWindows).length ? { contextWindows } : {}),
         probedURL: candidate.url,
         resolvedBaseURL: candidate.base,
         usedFallback: candidate.isFallback,

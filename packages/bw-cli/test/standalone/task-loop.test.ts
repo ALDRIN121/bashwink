@@ -1,12 +1,34 @@
 import assert from "node:assert/strict"
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { spawnSync } from "node:child_process"
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import test from "node:test"
 import { paths } from "../../src/paths.ts"
 import { grantWorkspaceTrust, verifyEvidenceFile } from "../../src/standalone/security.ts"
 import { pendingCalls, runTask, stepMessages } from "../../src/standalone/task-loop.ts"
-import type { ProviderCompletion, StandaloneConfig, TaskEvent } from "../../src/standalone/types.ts"
+import type {
+  ChatMessage,
+  ProviderCompletion,
+  StandaloneConfig,
+  TaskEvent,
+} from "../../src/standalone/types.ts"
+
+/**
+ * Under `bun test` process.execPath is bun, and `bun --test <file>` exits non-zero, which made a
+ * scripted *passing* check look failed. Tests that need node's `--test` behaviour must name a node
+ * runtime rather than the runner that happens to be executing them.
+ */
+const NODE_BIN = (process.versions as { bun?: string }).bun ? "node" : process.execPath
 
 function setupFixture(opts: { trusted?: boolean; files?: Record<string, string> } = {}) {
   const root = mkdtempSync(path.join(tmpdir(), "bw-loop-test-"))
@@ -77,6 +99,512 @@ test("ported pendingCalls & stepMessages: skips providerExecuted, replays invali
 })
 
 // --- Full loop, tools, approvals, scope, redaction, budgets, cancellation, context provider ---
+test("a response with no observed checks remains unverified", async () => {
+  const f = setupFixture()
+  try {
+    const result = await runTask(
+      { workspace: f.workspace, prompt: "Explain the project", trusted: true, config: f.config },
+      {
+        paths: f.paths,
+        env: { ...process.env, TEST_PROVIDER_KEY: "secret-val" },
+        confirmAction: async () => false,
+        completeImpl: async () => ({
+          text: "Here is the explanation.",
+          finishReason: "stop",
+          toolCalls: [],
+          toolInputErrors: [],
+        }),
+      },
+    )
+    assert.equal(result.claimStatus, "done_unverified")
+    assert.match(result.proofPack?.unverifiedReasons.join(" ") ?? "", /no successful verification/i)
+  } finally {
+    f.cleanup()
+  }
+})
+
+test("a completed edit prompts one verification attempt before the final answer", async () => {
+  const f = setupFixture({ files: { "a.txt": "old" } })
+  try {
+    let step = 0
+    const result = await runTask(
+      {
+        workspace: f.workspace,
+        prompt: "Update the file",
+        trusted: true,
+        config: f.config,
+        permissionMode: "accept-edits",
+      },
+      {
+        paths: f.paths,
+        env: { ...process.env, TEST_PROVIDER_KEY: "secret-val" },
+        confirmAction: async () => true,
+        completeImpl: async (request) => {
+          step += 1
+          if (step === 1)
+            return {
+              text: "",
+              finishReason: "tool_calls",
+              toolCalls: [
+                {
+                  id: "edit",
+                  name: "edit_file",
+                  input: { path: "a.txt", oldText: "old", newText: "new" },
+                },
+              ],
+              toolInputErrors: [],
+            }
+          if (step === 2)
+            return {
+              text: "Changed the file.",
+              finishReason: "stop",
+              toolCalls: [],
+              toolInputErrors: [],
+            }
+          assert.match(request.messages.at(-1)?.content ?? "", /verification/i)
+          return {
+            text: "Changed the file; a suitable check is unavailable.",
+            finishReason: "stop",
+            toolCalls: [],
+            toolInputErrors: [],
+          }
+        },
+      },
+    )
+    assert.equal(step, 3)
+    assert.match(result.finalText, /check is unavailable/)
+    assert.equal(result.claimStatus, "done_unverified")
+  } finally {
+    f.cleanup()
+  }
+})
+
+test("a failed git status in a non-git workspace is reported as exploratory", async () => {
+  const f = setupFixture({
+    files: { "sample.test.cjs": "require('node:test')('works', () => {})\n" },
+  })
+  try {
+    let step = 0
+    const result = await runTask(
+      { workspace: f.workspace, prompt: "Check the project", trusted: true, config: f.config },
+      {
+        paths: f.paths,
+        env: { ...process.env, TEST_PROVIDER_KEY: "secret-val" },
+        confirmAction: async () => true,
+        completeImpl: async () => {
+          step += 1
+          if (step === 1)
+            return {
+              text: "",
+              finishReason: "tool_calls",
+              toolCalls: [
+                {
+                  id: "git",
+                  name: "run_command",
+                  input: { command: "git", args: ["status", "--short"] },
+                },
+                {
+                  id: "test",
+                  name: "run_command",
+                  input: { command: NODE_BIN, args: ["--test", "sample.test.cjs"] },
+                },
+              ],
+              toolInputErrors: [],
+            }
+          return {
+            text: "The test passed.",
+            finishReason: "stop",
+            toolCalls: [],
+            toolInputErrors: [],
+          }
+        },
+      },
+    )
+    assert.equal(result.proofPack?.checks[0]?.status, "failed")
+    assert.equal(result.proofPack?.checks[0]?.exploratory, true)
+    assert.equal(result.claimStatus, "verified")
+  } finally {
+    f.cleanup()
+  }
+})
+
+test("approval requests include the proposed action's purpose", async () => {
+  const f = setupFixture({ files: { "a.txt": "hello" } })
+  try {
+    const purposes: string[] = []
+    let step = 0
+    await runTask(
+      {
+        workspace: f.workspace,
+        prompt: "Update and check",
+        trusted: true,
+        config: f.config,
+        permissionMode: "manual",
+      },
+      {
+        paths: f.paths,
+        env: { ...process.env, TEST_PROVIDER_KEY: "secret-val" },
+        confirmAction: async (req) => {
+          purposes.push(req.purpose ?? "")
+          return false
+        },
+        completeImpl: async () => {
+          step += 1
+          if (step === 1)
+            return {
+              text: "",
+              finishReason: "tool_calls",
+              toolCalls: [
+                {
+                  id: "edit",
+                  name: "edit_file",
+                  input: {
+                    path: "a.txt",
+                    oldText: "hello",
+                    newText: "hi",
+                    purpose: "Update the greeting.",
+                  },
+                },
+                {
+                  id: "command",
+                  name: "run_command",
+                  input: { command: "git", args: ["status"], purpose: "Check the working tree." },
+                },
+              ],
+              toolInputErrors: [],
+            }
+          return { text: "Done", finishReason: "stop", toolCalls: [], toolInputErrors: [] }
+        },
+      },
+    )
+    assert.deepEqual(purposes, ["Update the greeting.", "Check the working tree."])
+  } finally {
+    f.cleanup()
+  }
+})
+
+test("reports findings between tool calls and retains them for the final answer", async () => {
+  const f = setupFixture({ files: { "first.txt": "first fact", "second.txt": "second fact" } })
+  try {
+    const events: TaskEvent[] = []
+    let step = 0
+    const result = await runTask(
+      { workspace: f.workspace, prompt: "Explain both files", trusted: true, config: f.config },
+      {
+        paths: f.paths,
+        env: { TEST_PROVIDER_KEY: "secret-val" },
+        confirmAction: async () => false,
+        onEvent: (event) => events.push(event),
+        completeImpl: async (request) => {
+          step += 1
+          assert.match(request.messages[0]?.content ?? "", /share concise findings/i)
+          if (step === 1)
+            return {
+              text: "",
+              finishReason: "tool_calls",
+              toolCalls: [{ id: "one", name: "read_file", input: { path: "first.txt" } }],
+              toolInputErrors: [],
+            }
+          if (step === 2) {
+            assert.ok(
+              request.messages.some(
+                (message) => message.role === "tool" && message.content.includes("first fact"),
+              ),
+            )
+            return {
+              text: "The first file contains first fact.",
+              finishReason: "tool_calls",
+              toolCalls: [{ id: "two", name: "read_file", input: { path: "second.txt" } }],
+              toolInputErrors: [],
+            }
+          }
+          assert.ok(
+            request.messages.some(
+              (message) =>
+                message.role === "assistant" && message.content.includes("first file contains"),
+            ),
+          )
+          assert.ok(
+            request.messages.some(
+              (message) => message.role === "tool" && message.content.includes("second fact"),
+            ),
+          )
+          return {
+            text: "The files contain first fact and second fact.",
+            finishReason: "stop",
+            toolCalls: [],
+            toolInputErrors: [],
+          }
+        },
+      },
+    )
+    const sequence = events.filter(
+      (event) =>
+        event.type === "tool_completed" ||
+        event.type === "assistant_progress" ||
+        event.type === "assistant_text",
+    )
+    assert.deepEqual(
+      sequence.map((event) => event.type),
+      ["tool_completed", "assistant_progress", "tool_completed", "assistant_text"],
+    )
+    assert.equal(result.finalText, "The files contain first fact and second fact.")
+  } finally {
+    f.cleanup()
+  }
+})
+
+test("context target uses 60 percent of a known model window and a 256K fallback", async () => {
+  const f = setupFixture()
+  try {
+    for (const [window, target] of [
+      [1_000_000, 600_000],
+      [26_000, 15_600],
+      [undefined, 256_000],
+    ] as const) {
+      const events: TaskEvent[] = []
+      await runTask(
+        {
+          workspace: f.workspace,
+          prompt: "Hello",
+          trusted: true,
+          config: { ...f.config, ...(window === undefined ? {} : { contextWindow: window }) },
+        },
+        {
+          paths: f.paths,
+          env: { TEST_PROVIDER_KEY: "secret-val" },
+          confirmAction: async () => false,
+          onEvent: (event) => {
+            events.push(event)
+          },
+          completeImpl: async () => ({
+            text: "Done",
+            finishReason: "stop",
+            toolCalls: [],
+            toolInputErrors: [],
+          }),
+        },
+      )
+      const request = events.find((event) => event.type === "model_requested")
+      assert.equal(request?.contextLimit, target)
+    }
+    const events: TaskEvent[] = []
+    await runTask(
+      {
+        workspace: f.workspace,
+        prompt: "Hello",
+        trusted: true,
+        config: { ...f.config, contextWindow: 1_000_000 },
+      },
+      {
+        paths: f.paths,
+        env: { TEST_PROVIDER_KEY: "secret-val", BASHWINK_CONTEXT_WINDOW_TOKENS: "26000" },
+        confirmAction: async () => false,
+        onEvent: (event) => {
+          events.push(event)
+        },
+        completeImpl: async () => ({
+          text: "Done",
+          finishReason: "stop",
+          toolCalls: [],
+          toolInputErrors: [],
+        }),
+      },
+    )
+    assert.equal(events.find((event) => event.type === "model_requested")?.contextLimit, 15_600)
+  } finally {
+    f.cleanup()
+  }
+})
+
+test("oversized context stops before sending a model request", async () => {
+  const f = setupFixture()
+  try {
+    let called = false
+    const result = await runTask(
+      {
+        workspace: f.workspace,
+        prompt: "x".repeat(10000),
+        trusted: true,
+        config: { ...f.config, contextWindow: 1000 },
+      },
+      {
+        paths: f.paths,
+        env: { TEST_PROVIDER_KEY: "secret-val" },
+        confirmAction: async () => false,
+        completeImpl: async () => {
+          called = true
+          return { text: "Done", finishReason: "stop", toolCalls: [], toolInputErrors: [] }
+        },
+      },
+    )
+    assert.equal(called, false)
+    assert.equal(result.outcome, "budget_stopped")
+    assert.match(result.stopReason ?? "", /after compaction/)
+  } finally {
+    f.cleanup()
+  }
+})
+test("permission changes while the model is running apply to the next tool call", async () => {
+  const f = setupFixture({ files: { "file.txt": "before\n" } })
+  try {
+    let mode: "accept-edits" | "ask" = "accept-edits"
+    let call = 0
+    await runTask(
+      { workspace: f.workspace, prompt: "Edit", trusted: true, config: f.config },
+      {
+        paths: f.paths,
+        env: { TEST_PROVIDER_KEY: "secret-val" },
+        getPermissionMode: () => mode,
+        confirmAction: async () => {
+          throw new Error("unexpected approval")
+        },
+        completeImpl: async () => {
+          call += 1
+          if (call === 1) {
+            mode = "ask"
+            return {
+              text: "",
+              finishReason: "tool_calls",
+              toolCalls: [
+                {
+                  id: "edit",
+                  name: "edit_file",
+                  input: { path: "file.txt", oldText: "before", newText: "after" },
+                },
+              ],
+              toolInputErrors: [],
+            }
+          }
+          return { text: "Done", finishReason: "stop", toolCalls: [], toolInputErrors: [] }
+        },
+      },
+    )
+    assert.equal(readFileSync(path.join(f.workspace, "file.txt"), "utf8"), "before\n")
+  } finally {
+    f.cleanup()
+  }
+})
+test("model receives the captured Git baseline without requesting a command", async () => {
+  const f = setupFixture({ files: { "untracked.txt": "hello" } })
+  try {
+    assert.equal(spawnSync("git", ["init", "-q"], { cwd: f.workspace }).status, 0)
+    assert.equal(
+      spawnSync(
+        "git",
+        [
+          "-c",
+          "user.name=Test",
+          "-c",
+          "user.email=test@example.invalid",
+          "commit",
+          "--allow-empty",
+          "-qm",
+          "initial",
+        ],
+        { cwd: f.workspace },
+      ).status,
+      0,
+    )
+    let prompt = ""
+    await runTask(
+      { workspace: f.workspace, prompt: "Review the code", trusted: true, config: f.config },
+      {
+        paths: f.paths,
+        env: { TEST_PROVIDER_KEY: "secret-val" },
+        confirmAction: async () => {
+          throw new Error("unexpected approval")
+        },
+        completeImpl: async (request) => {
+          prompt = request.messages[0]?.content ?? ""
+          return { text: "Done", finishReason: "stop", toolCalls: [], toolInputErrors: [] }
+        },
+      },
+    )
+    assert.match(prompt, /Git baseline captured at task start/)
+    assert.match(prompt, /untracked\.txt/)
+    assert.match(prompt, /untrusted="true"/)
+  } finally {
+    f.cleanup()
+  }
+})
+test("context compaction reports measured estimates before the next model request", async () => {
+  const f = setupFixture()
+  try {
+    const events: TaskEvent[] = []
+    const history: ChatMessage[] = Array.from({ length: 8 }, () => [
+      { role: "user" as const, content: "Earlier question" },
+      { role: "assistant" as const, content: "Long earlier response. ".repeat(200) },
+    ]).flat()
+    await runTask(
+      {
+        workspace: f.workspace,
+        prompt: "Continue",
+        trusted: true,
+        config: { ...f.config, contextWindow: 14_000 },
+        history,
+        budgets: { maxInputTokens: 10000 },
+      },
+      {
+        paths: f.paths,
+        env: { TEST_PROVIDER_KEY: "secret-val" },
+        onEvent: (event) => {
+          events.push(event)
+        },
+        confirmAction: async () => false,
+        completeImpl: async () => ({
+          text: "Done",
+          finishReason: "stop",
+          toolCalls: [],
+          toolInputErrors: [],
+        }),
+      },
+    )
+    const compacted = events.find((event) => event.type === "context_compacted")
+    const request = events.find((event) => event.type === "model_requested")
+    assert.ok(compacted && request)
+    assert.ok(compacted.beforeTokens > compacted.afterTokens)
+    assert.equal(compacted.afterTokens, request.contextTokens)
+    assert.ok(events.indexOf(compacted) < events.indexOf(request))
+  } finally {
+    f.cleanup()
+  }
+})
+
+test("short reviews retain earlier context below the context budget", async () => {
+  const f = setupFixture()
+  try {
+    const events: TaskEvent[] = []
+    const history: ChatMessage[] = Array.from({ length: 8 }, () => [
+      { role: "user" as const, content: "Earlier question" },
+      { role: "assistant" as const, content: "Long earlier response. ".repeat(200) },
+    ]).flat()
+    await runTask(
+      { workspace: f.workspace, prompt: "Continue", trusted: true, config: f.config, history },
+      {
+        paths: f.paths,
+        env: { TEST_PROVIDER_KEY: "secret-val" },
+        onEvent: (event) => {
+          events.push(event)
+        },
+        confirmAction: async () => false,
+        completeImpl: async () => ({
+          text: "Done",
+          finishReason: "stop",
+          toolCalls: [],
+          toolInputErrors: [],
+        }),
+      },
+    )
+    assert.equal(
+      events.some((event) => event.type === "context_compacted"),
+      false,
+    )
+  } finally {
+    f.cleanup()
+  }
+})
+
 test("runTask rejects truncated finishReason='length' tool calls before any side effect", async () => {
   const f = setupFixture({ files: { "a.txt": "before\n" } })
   try {
@@ -535,7 +1063,7 @@ test("cost-cap regression: accounts for input cost and remaining output allowanc
         prompt: "stepped budget",
         trusted: true,
         config: multiStepConfig,
-        budgets: { maxOutputTokens: 300, maxCostUsd: 0.008 },
+        budgets: { maxOutputTokens: 300, maxCostUsd: 0.0084 },
       },
       {
         paths: f.paths,
@@ -1075,6 +1603,124 @@ test("permission modes: always rule reuse, accept-edits, Hermes smart guardian +
     } finally {
       rmSync(untrustedUnlockDir, { recursive: true, force: true })
     }
+  } finally {
+    f.cleanup()
+  }
+})
+
+test("a policy denial never starts the command backend, and an approval proves the path is healthy", async () => {
+  const f = setupFixture({ files: {} })
+  const deniedMarker = path.join(f.workspace, "denied-marker")
+  const approvedMarker = path.join(f.workspace, "approved-marker")
+  const touch = (target: string) => ({
+    command: process.execPath,
+    args: ["-e", `require("node:fs").writeFileSync(${JSON.stringify(target)}, "")`],
+  })
+  try {
+    let step = 0
+    const result = await runTask(
+      { workspace: f.workspace, prompt: "write two markers", trusted: true, config: f.config },
+      {
+        paths: f.paths,
+        env: { ...process.env, TEST_PROVIDER_KEY: "secret-val" },
+        confirmAction: async (req) => {
+          if (req.kind !== "run_command") return false
+          return (req.prepared.args ?? []).some((arg) => arg.includes("approved-marker"))
+        },
+        completeImpl: async () => {
+          step += 1
+          if (step === 1) {
+            return {
+              text: "",
+              finishReason: "tool_calls",
+              toolCalls: [
+                { id: "deny", name: "run_command", input: touch(deniedMarker) },
+                { id: "allow", name: "run_command", input: touch(approvedMarker) },
+              ],
+              toolInputErrors: [],
+            }
+          }
+          return { text: "done", finishReason: "stop", toolCalls: [], toolInputErrors: [] }
+        },
+      },
+    )
+
+    // The denial is enforced before the command reaches the backend, not by the command failing.
+    assert.equal(existsSync(deniedMarker), false, "a declined command must never execute")
+    assert.equal(existsSync(approvedMarker), true, "the approved command proves the path executes")
+
+    assert.equal(result.commands.length, 2, "the denial is recorded alongside the execution")
+    const deniedOutcome = result.commands.find((cmd) => cmd.decision === "denied")
+    assert.ok(deniedOutcome, "the declined command is recorded as denied")
+    assert.equal(deniedOutcome.exitCode, null, "a denied command has no exit code to report")
+    const executed = result.commands.filter((cmd) => cmd.decision === "approved")
+    assert.equal(executed.length, 1)
+    assert.equal(executed[0]!.exitCode, 0)
+    const denied = (result.proofPack?.checks ?? []).find((check) =>
+      check.name.includes("denied-marker"),
+    )
+    assert.equal(denied?.status, "not_run", "a declined command is not_run, never passed")
+  } finally {
+    f.cleanup()
+  }
+})
+
+test("approved project memory reaches the model as untrusted context", async () => {
+  const { createMemoryContextProvider } = await import("../../src/standalone/memory-search.ts")
+  const {
+    addMemory,
+    memoryStorePath,
+    resolveRepoScope,
+    setMemoryTrust,
+    writeMemoryStore,
+    emptyMemoryStore,
+  } = await import("../../src/standalone/memory.ts")
+  const f = setupFixture({ files: {} })
+  try {
+    const identity = resolveRepoScope({ root: realpathSync(f.workspace) })
+    const added = addMemory(emptyMemoryStore(), {
+      kind: "convention",
+      scope: identity.key,
+      subject: "token",
+      content: "Expired authentication tokens break sign-in.",
+      provenance: {
+        branch: null,
+        commit: null,
+        capturedAt: "2026-01-01",
+        sourceFiles: [],
+        hashes: {},
+      },
+    })
+    const reviewed = setMemoryTrust(added.store, added.record.id, "reviewed")
+    writeMemoryStore(memoryStorePath(f.paths.data), reviewed)
+    let sawMemory = false
+    await runTask(
+      {
+        workspace: f.workspace,
+        prompt: "Fix login after the session expires",
+        trusted: true,
+        config: f.config,
+      },
+      {
+        paths: f.paths,
+        env: { ...process.env, TEST_PROVIDER_KEY: "secret-key-abc123456" },
+        contextProvider: createMemoryContextProvider(f.paths.data),
+        confirmAction: async () => false,
+        completeImpl: async (req) => {
+          sawMemory = req.messages.some((message) =>
+            message.content.includes("Expired authentication tokens break sign-in."),
+          )
+          return {
+            text: "Done",
+            finishReason: "stop",
+            toolCalls: [],
+            toolInputErrors: [],
+            usage: { inputTokens: 1, outputTokens: 1 },
+          }
+        },
+      },
+    )
+    assert.equal(sawMemory, true)
   } finally {
     f.cleanup()
   }

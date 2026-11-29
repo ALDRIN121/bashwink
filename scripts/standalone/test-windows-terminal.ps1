@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Native Windows ConPTY terminal end-to-end test for standalone Bashwink (0.2.0-alpha.2).
+  Native Windows ConPTY terminal end-to-end test for standalone Bashwink (0.2.0-alpha.3).
 .DESCRIPTION
   Uses Win32 CreatePseudoConsole + a local System.Net.HttpListener loopback mock server to test:
     1. Clean tarball install into a temporary npm global prefix
@@ -19,7 +19,7 @@ $ErrorActionPreference = "Stop"
 
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 if ([string]::IsNullOrWhiteSpace($Tarball)) {
-  $Tarball = Join-Path $RepoRoot "build\standalone\bashwink-0.2.0-alpha.2.tgz"
+  $Tarball = Join-Path $RepoRoot "build\standalone\bashwink-0.2.0-alpha.3.tgz"
 }
 if (-not (Test-Path $Tarball)) {
   node (Join-Path $PSScriptRoot "build.mjs")
@@ -343,14 +343,21 @@ try {
   Set-Content -Path (Join-Path $RepoDir "sum.test.js") -Value "import test from 'node:test'; import assert from 'node:assert/strict'; import { sum } from './sum.js'; test('adds', () => assert.equal(sum(2, 3), 5));`n"
 
   # 1. Launch into CLI banner, open /model, cancel setup once (0 requests, no standalone.json), /exit
-  $s1 = New-Object ConPtySession ("`"$BashwinkCmd`""), $RepoDir, 100, 30
+  # Launch node directly: CreateProcessW on the .cmd shim did not attach the child to
+  # the pseudoconsole (its output leaked to the host console and the transcript stayed
+  # empty), so the TUI saw no TTY. The .cmd shim itself is covered by the install and
+  # independence checks; this harness is about the interactive screen.
+  $NodeExe = (Get-Command node).Source
+  $BashwinkJs = Join-Path $Prefix "node_modules\bashwink\bin\bashwink.js"
+  if (-not (Test-Path $BashwinkJs)) { throw "Missing $BashwinkJs" }
+  $BashwinkCmdLine = "`"$NodeExe`" `"$BashwinkJs`""
+  $s1 = New-Object ConPtySession ($BashwinkCmdLine), $RepoDir, 100, 30
   try {
-    $s1.WaitFor("Model    none configured", 15000)
-    $s1.WaitFor("bashwink (no model)> ", 15000)
+    $s1.WaitFor("No model (/model)", 15000)
     $s1.Send("/model`r`n")
     $s1.WaitFor("Select provider [1-48 or id] (or 'cancel'):", 15000)
     $s1.Send("cancel`r`n")
-    $s1.WaitFor("bashwink (no model)> ", 15000)
+    $s1.WaitFor("❯ ", 15000)
     $s1.Send("/exit`r`n")
     $c1 = $s1.WaitForExit(15000)
     if ($c1 -ne 0) { throw "Cancelled setup returned exit $c1" }
@@ -363,9 +370,9 @@ try {
   # 2. Launch -> /model -> custom local preset -> trust -> approve edit + command -> Ctrl+C cancel -> /exit
   $ServerState.Scenario = "fix"
   $ServerState.Turn = 0
-  $s2 = New-Object ConPtySession ("`"$BashwinkCmd`""), $RepoDir, 100, 30
+  $s2 = New-Object ConPtySession ($BashwinkCmdLine), $RepoDir, 100, 30
   try {
-    $s2.WaitFor("bashwink (no model)> ", 15000)
+    $s2.WaitFor("❯ ", 15000)
     $s2.Send("`r`n")
     $s2.WaitFor("Select provider [1-48 or id] (or 'cancel'):", 15000)
     $s2.Send("10`r`n")
@@ -377,12 +384,12 @@ try {
     $s2.Send("win-local-model`r`n")
     $s2.WaitFor("Save and use this model? [y/N]", 15000)
     $s2.Send("y`r`n")
-    $s2.WaitFor("bashwink> ", 15000)
+    $s2.WaitFor("❯ ", 15000)
     if ($ServerState.Count -ne 0) { throw "Outbound requests fired before task submission ($($ServerState.Count))" }
     $s2.Resize(80, 24)
     $s2.Send("/mode manual`r`n")
     $s2.WaitFor("Permission mode set to 'manual'.", 15000)
-    $s2.WaitFor("bashwink> ", 15000)
+    $s2.WaitFor("❯ ", 15000)
     $s2.Send("fix sum`r`n")
     $s2.WaitFor("Trust this workspace for interactive edit/command approvals? [y/N]", 15000)
     $s2.Send("y`r`n")
@@ -391,7 +398,7 @@ try {
     $s2.WaitFor("Run this command? [y/N]", 15000)
     $s2.Send("y`r`n")
     $s2.WaitFor("Outcome   completed", 15000)
-    $s2.WaitFor("bashwink> ", 15000)
+    $s2.WaitFor("❯ ", 15000)
 
     # Cancel a slow command with Ctrl+C (\u0003)
     $ServerState.Scenario = "cancel_cmd"
@@ -402,7 +409,7 @@ try {
     Start-Sleep -Milliseconds 300
     $s2.Send([string][char]3)
     $s2.WaitFor("Outcome   cancelled", 15000)
-    $s2.WaitFor("> ", 15000)
+    $s2.WaitFor("❯ ", 15000)
     $s2.Send("/exit`r`n")
     $c2 = $s2.WaitForExit(15000)
     if ($c2 -ne 0) { throw "Interactive ConPTY session returned exit $c2" }

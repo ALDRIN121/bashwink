@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Packaging, install, upgrade, corrupt-tarball recovery, and uninstall checks
- * against the real standalone tarball (`build/standalone/bashwink-0.2.0-alpha.2.tgz`).
+ * against the real standalone tarball (`build/standalone/bashwink-0.2.0-alpha.3.tgz`).
  */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -35,12 +35,21 @@ function installedBin(prefix) {
     : path.join(prefix, "bin", "bashwink");
 }
 
+function quoteCmdArg(value) {
+  return `"${value.replace(/"/g, '""')}"`;
+}
+
 function runInstalled(binPath, args, env, cwd) {
   if (process.platform === "win32") {
-    return spawnSync(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", binPath, ...args], {
+    // A .cmd shim must run through cmd.exe. Build one quoted command line and pass it
+    // verbatim: Node's default MSVCRT escaping turns the path quotes into `\"`, which
+    // cmd.exe does not unescape, so a prefix containing a space loses its boundary.
+    const inner = [binPath, ...args].map(quoteCmdArg).join(" ");
+    return spawnSync(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", `"${inner}"`], {
       cwd,
       env,
       encoding: "utf8",
+      windowsVerbatimArguments: true,
     });
   }
   return spawnSync(binPath, args, { cwd, env, encoding: "utf8" });
@@ -48,7 +57,7 @@ function runInstalled(binPath, args, env, cwd) {
 
 function main() {
   const built = buildStandalone();
-  assert.equal(built.version, "0.2.0-alpha.2");
+  assert.equal(built.version, "0.2.0-alpha.3");
   assert.ok(existsSync(built.tarballPath));
 
   // Verify SHA256SUMS file matches tarball
@@ -99,6 +108,20 @@ function main() {
     );
     const manifest = JSON.parse(readFileSync(path.join(installedPkgRoot, "STANDALONE_MANIFEST.json"), "utf8"));
     assert.equal(manifest.nodeRequired, ">=22.13.0");
+    const semanticModule = path.join(installedPkgRoot, "semantic", "embed.mjs");
+    const semanticProbe = spawnSync(process.execPath, [
+      "--input-type=module",
+      "-e",
+      `import { pathToFileURL } from "node:url";
+       const { similarityScores } = await import(pathToFileURL(process.argv[1]).href);
+       const scores = await similarityScores("Fix login after the session expires", [
+         "Run database migrations",
+         "Expired authentication tokens break sign-in",
+       ]);
+       if (!(scores[1] > scores[0])) process.exit(1);`,
+      semanticModule,
+    ], { env, cwd: workspace, encoding: "utf8" });
+    assert.equal(semanticProbe.status, 0, `Installed semantic model failed: ${semanticProbe.stderr}`);
     const launcherSrc = readFileSync(path.join(installedPkgRoot, "bin", "bashwink.js"), "utf8");
     assert.match(launcherSrc, /minor < 13/);
     if (process.platform !== "win32") {
@@ -108,7 +131,7 @@ function main() {
     // 2. Installed CLI diagnostics and fail-closed exits
     const ver = runInstalled(bin, ["--version"], env, workspace);
     assert.equal(ver.status, 0, ver.stderr);
-    assert.equal(ver.stdout.trim(), "bashwink 0.2.0-alpha.2");
+    assert.equal(ver.stdout.trim(), "bashwink 0.2.0-alpha.3");
 
     const doc = runInstalled(bin, ["doctor"], env, workspace);
     assert.equal(doc.status, 0, `doctor failed:\n${doc.stderr}\n${doc.stdout}`);
@@ -156,20 +179,20 @@ function main() {
     assert.notEqual(badInst.status, 0, "Expected corrupt tarball install to fail");
     const postBadVer = runInstalled(bin, ["--version"], env, workspace);
     assert.equal(postBadVer.status, 0);
-    assert.equal(postBadVer.stdout.trim(), "bashwink 0.2.0-alpha.2");
+    assert.equal(postBadVer.stdout.trim(), "bashwink 0.2.0-alpha.3");
 
     // 5. Negative controls on staged package auditor
     const badPkgRoot = path.join(root, "bad-stage");
     mkdirSync(path.join(badPkgRoot, "bin"), { recursive: true });
     writeFileSync(
       path.join(badPkgRoot, "package.json"),
-      JSON.stringify({ name: "bashwink", type: "module", version: "0.2.0-alpha.2", dependencies: { "@opencode/plugin": "2.3.2" } }),
+      JSON.stringify({ name: "bashwink", type: "module", version: "0.2.0-alpha.3", dependencies: { "@opencode/plugin": "2.3.2" } }),
     );
     assert.throws(() => auditStagedPackage(badPkgRoot), /zero runtime dependencies/);
 
     writeFileSync(
       path.join(badPkgRoot, "package.json"),
-      JSON.stringify({ name: "bashwink", type: "module", version: "0.2.0-alpha.2", dependencies: {} }),
+      JSON.stringify({ name: "bashwink", type: "module", version: "0.2.0-alpha.3", dependencies: {} }),
     );
     writeFileSync(path.join(badPkgRoot, "bin", "bashwink.js"), 'import { x } from "bun"; console.log(x);\n');
     assert.throws(() => auditStagedPackage(badPkgRoot), /Forbidden non-node external import 'bun'/);

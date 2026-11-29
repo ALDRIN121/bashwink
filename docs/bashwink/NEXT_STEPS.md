@@ -1,5 +1,29 @@
 # Bashwink next steps
 
+The requested local semantic memory prototype is integrated in the Phase 3 worktree.
+BW-052 remains in progress pending its independent retrieval benchmark and opt-in behavior.
+BW-025/BW-070 stale-memory detection and the broader Phase 3 gate remain open.
+
+**Phase 2 Mac gate re-verified 2026-11-29 at candidate `16a6980` (`codex/macos-phase-2-3`).**
+All nine local checks exited 0 (`test:standalone:e2e` 12/12). Ledger:
+[reports/PHASE2_PROGRESS.md](reports/PHASE2_PROGRESS.md). Phase 3 awaits explicit authorization;
+cross-platform and live-provider qualification stay open, and the Windows-only CI failures at
+`675df01` are deferred as observed.
+
+Exercise task-specific verification, blocker reporting and the evidence assessment with an authorized live provider, including an end-to-end application flow. See [test evidence](TEST_EVIDENCE.md).
+
+Verify approval purpose text with a live provider during Phase 2 qualification. See [test evidence](TEST_EVIDENCE.md).
+
+Replay the incremental findings workflow with an authorized live provider during Phase 2 qualification. See [test evidence](TEST_EVIDENCE.md).
+
+Model context targets use 60% of discovered or configured context windows, with a 256K fallback when unknown. Verify provider-reported windows during live qualification. The running composer scroll viewport remains open.
+
+The running composer follow-up is partially complete. Implement an application-controlled transcript viewport that retains the composer while scrolling and confines history to the Bashwink session, then verify it in a real terminal. See [test evidence](TEST_EVIDENCE.md).
+
+The 29 November review workflow follow-up is recorded in [test evidence](TEST_EVIDENCE.md). Cross-platform and live-provider Phase 2 qualification remain the next gate actions.
+
+The Git baseline follow-up is installed locally and its mock-provider PTY suite passes. A live coding or review session remains open; the live connection and tool-capability check passed.
+
 **Current mission:** standalone Node 22+ coding alpha (`v0.2.0-alpha.2`, [ADR-015](ADR-015-STANDALONE-CODING-ALPHA.md)). The older fork baseline (`0.1.0-alpha.1`, `e4d6751`) is preserved as the rollback pin.
 
 ## Standalone alpha (`v0.2.0-alpha.2`) — Phase 2 implemented & evaluated on `darwin-arm64`; cross-platform & live-provider gate items open
@@ -16,6 +40,17 @@ Remaining actions before external distribution or starting Phase 3:
 1. Run `npm run test:standalone`, `npm run test:standalone:install`, `npm run test:standalone:independence` (and `test:standalone:e2e` on Linux/macOS Intel + Windows native ConPTY) on `linux-x64`, `linux-arm64`, `darwin-x64`, and `win32-x64`.
 2. Run a bounded authorized live-provider interactive session against the Phase 2 standalone build and record real endpoint evidence.
 3. Explicitly authorize if/when to start Phase 3 (Execution isolation & review/verify stack) or publish packages (`do not publish or push` without explicit approval).
+
+The [28 November TUI retest](reports/TUI_UX_AUDIT_2026-11-28.md#retest-of-the-current-build) confirms the composer stays visible in the tested paste and clear scenarios. Diagnostic cancellation, draft retention, narrow setup rendering, and a model-only switcher are open UX follow-ups. The Phase 2 qualification items above remain open.
+
+The standalone TUI refresh bounds the composer and updates the transcript and footer. Draft
+retention across overlays, diagnostic cancellation, and a model-only switcher remain eligible UX
+follow-ups. [Refresh evidence](TEST_EVIDENCE.md#2026-11-28--standalone-tui-refresh).
+
+The result-card follow-up is verified locally with Node TAP. Cross-platform and live-provider
+qualification remain the next Phase 2 gate checks.
+
+The startup welcome screen is implemented for empty interactive sessions.
 
 ---
 

@@ -4,7 +4,7 @@ An evidence-first coding agent: it records what it actually did — commands, ex
 outputs, hash-chained and independently verifiable — instead of reporting what it claims to
 have done.
 
-**Status:** Standalone alpha **`v0.2.0-alpha.2`** ([ADR-015](docs/bashwink/ADR-015-STANDALONE-CODING-ALPHA.md)) runs purely on Node.js 22+ and npm without OpenCode, Hermes, Pi, or Bun. Phase 0 and Phase 1 are gate-passed for the historical OpenCode substrate; the Phase 2 gate remains open. See [implementation status](docs/bashwink/IMPLEMENTATION_STATUS.md), [supported platforms](docs/bashwink/SUPPORTED_PLATFORMS.md), and [next steps](docs/bashwink/NEXT_STEPS.md).
+**Status:** Standalone alpha **`v0.2.0-alpha.3`** ([ADR-015](docs/bashwink/ADR-015-STANDALONE-CODING-ALPHA.md)) runs purely on Node.js 22+ and npm without OpenCode, Hermes, Pi, or Bun. Phase 0 and Phase 1 are gate-passed for the historical OpenCode substrate; Phase 2 has a local Apple Silicon pass. Cross-platform and live-provider qualification remain open. See [implementation status](docs/bashwink/IMPLEMENTATION_STATUS.md), [supported platforms](docs/bashwink/SUPPORTED_PLATFORMS.md), and [next steps](docs/bashwink/NEXT_STEPS.md).
 
 ## Set up Bashwink with an AI agent
 
@@ -16,7 +16,7 @@ Read the "Set up Bashwink with an AI agent" section of https://github.com/ALDRIN
 ```
 
 Everything the assistant needs is below. You can follow it yourself too; the
-[manual quick start](#v020-alpha2-quick-start-standalone-checkout-install) is the
+[manual quick start](#v020-alpha3-quick-start-standalone-checkout-install) is the
 shorter path if Git and Node.js are already installed.
 
 ### Instructions for the assistant
@@ -33,8 +33,8 @@ confirms it.
 - Use only https://github.com/ALDRIN121/bashwink as the Bashwink source.
 - Before installing or upgrading anything, show what will change and wait for
   approval. Keep tools that already meet the requirements.
-- Do not run anything with elevated privileges except the distro package-manager
-  install in step 2, and ask first.
+- Do not run anything with elevated privileges except the package-manager installs
+  in step 2, and ask first.
 - Do not change security settings, and do not edit PATH permanently as a workaround.
 
 **1. Identify the platform**
@@ -45,8 +45,8 @@ detected before continuing.
 **2. Check the prerequisites**
 
 Run `git --version`, `node --version`, and `npm --version` (`npm.cmd` in
-PowerShell). Bashwink needs Git, Node.js >= 22.13.0, and npm >= 10. Install only
-what is missing or too old, after approval:
+PowerShell). This setup needs Git to clone the repository, plus Node.js >= 22.13.0
+and npm >= 10. Install only what is missing or too old, after approval:
 
 - **Windows, Git:** `winget install --id Git.Git -e --source winget` if WinGet is
   available, otherwise https://git-scm.com/install/windows.
@@ -88,8 +88,10 @@ In PowerShell use `npm.cmd run install:local`. Use the checkout installer, not a
 package from the registry.
 
 On Linux or macOS, if the global install fails with a permission error, do not fall
-back to sudo: set a user-level prefix with `npm config set prefix ~/.npm-global`,
-add `~/.npm-global/bin` to PATH, and retry.
+back to sudo: set a user-level prefix with `npm config set prefix ~/.npm-global` and
+re-run the same command. npm expands `~` in that setting, and it moves the global
+install location for every npm package, not just Bashwink. If the build reports that
+the install directory is not on PATH, use the full launcher path from step 5.
 
 **5. Verify**
 
@@ -106,9 +108,11 @@ expected at this point.
 
 **6. Hand off first-time setup**
 
-Start `bashwink setup` in the user's terminal, or tell them to run it. They choose
-the provider, model, and credential reference themselves. Do not ask for API keys in
-chat, and do not grant workspace trust on their behalf.
+Tell the user to run `bashwink setup` in their own terminal. Start it yourself only
+if your terminal is the user's own interactive terminal — the wizard needs a TTY and
+will hang otherwise. They choose the provider, model, and credential reference
+themselves. Do not ask for API keys in chat, and do not grant workspace trust on
+their behalf.
 
 **Report**
 
@@ -117,7 +121,7 @@ setup separately as complete, pending, or not verified. If a command fails, stop
 that step and show the command, exit code, and relevant error without exposing
 secrets.
 
-## v0.2.0-alpha.2 quick start (standalone checkout install)
+## v0.2.0-alpha.3 quick start (standalone checkout install)
 
 ### 1. Prerequisites
 
@@ -136,7 +140,7 @@ From the repository root (same command on macOS, Linux, and Windows PowerShell):
 npm run install:local
 ```
 
-This transpiles the zero-dependency standalone bundle using Node.js >=22.13.0, audits the tarball (verifying zero third-party or upstream runtime dependencies), builds `build/standalone/bashwink-0.2.0-alpha.2.tgz`, and installs `bashwink` globally via `npm install -g`.
+This transpiles the standalone bundle using Node.js >=22.13.0, audits the tarball, including the bundled local semantic model, builds `build/standalone/bashwink-0.2.0-alpha.3.tgz`, and installs `bashwink` globally via `npm install -g`.
 
 Verify the installation:
 
@@ -160,6 +164,18 @@ Zero outbound network requests are sent during install, startup, or setup. Cance
 ### 4. Complete your first coding task
 
 After accepting workspace trust (`y` to permit edits/commands; `N` for read-only mode), type a prompt such as `fix the failing test`. Bashwink exposes four built-in tools (`list_files`, `read_file`, `edit_file`, `run_command`), previews diffs before edits, asks before running commands (warning that approved commands run with host access, not an OS sandbox), records a hash-chained evidence log (`bashwink evidence verify`), and reports changed files and actual command exit codes.
+
+### Memory Engine
+
+Memory Engine stores reviewed notes for each project and retrieves relevant notes
+for coding tasks using keyword and local semantic search. Manage notes with
+`bashwink memory`. The bundled embedding model runs locally and loads on demand.
+Stale-memory detection and automatic candidate creation are still in progress.
+
+For integrations, create a Memory Engine with `createMemoryEngine({ dataDir })`
+from `packages/bw-cli/src/standalone/memory-engine.ts` and pass the returned
+provider as `contextProvider` to `runTask`. An optional `semanticRanker` lets
+an integration supply another ranker while retaining project and approval filtering.
 
 ### 5. Uninstall
 
@@ -189,13 +205,13 @@ bashwink/
                                    Reused workspace trust, XDG/`BASHWINK_HOME` path resolution, test-path detection
   packages/bw-evidence/src/        Hash-chained evidence recorder (`recorder.ts`) and physical path boundary (`scope.ts`)
   scripts/standalone/              Pure-Node build, audit, install, PTY/ConPTY E2E, and physical-absence checks
-  release/npm/                     Standalone npm package metadata, notices, and tester docs (`0.2.0-alpha.2`)
+  release/npm/                     Standalone npm package metadata, notices, and tester docs (`0.2.0-alpha.3`)
   docs/bashwink/                   ADRs, dependency inventory, phase plan, status and test registers
   .github/workflows/               CI (`verify.yml`, including `standalone` Node 22.13.0 / 22 matrix)
   vendor/engine/                   Historical v0.1.0-alpha.1 OpenCode fork tree (excluded from standalone builds)
 ```
 
-## Standalone CLI commands (`v0.2.0-alpha.2`)
+## Standalone CLI commands (`v0.2.0-alpha.3`)
 
 | Command | Purpose |
 | --- | --- |
@@ -218,6 +234,8 @@ Interactive commands inside `bashwink`: `/setup`, `/trust`, `/help`, `/exit` (`C
 
 ## Development and local verification
 
+Contributing? Read [CONTRIBUTING.md](CONTRIBUTING.md) first — claim the issue, then code.
+
 ```sh
 npm run test:standalone               # Unit, provider, scope, and cost-cap regression tests
 npm run test:standalone:install       # Tarball build, audit, space prefix, upgrade, corrupt tarball, uninstall
@@ -235,11 +253,11 @@ python3 scripts/verify_bashwink_docs.py --check-manifest
 
 ## Known limitations
 
-- **Not an OS sandbox:** Workspace trust, diff previews, command confirmations, symlink/`.git`/protected-root checks reduce accidents, but approved shell commands execute with your OS user permissions. `bashwink --sandbox` is not shipped in standalone `0.2.0-alpha.1` and fails closed with exit `3`.
+- **Not an OS sandbox:** Workspace trust, diff previews, command confirmations, symlink/`.git`/protected-root checks reduce accidents, but approved shell commands execute with your OS user permissions. `bashwink --sandbox` is not shipped in standalone `0.2.0-alpha.3` and fails closed with exit `3`.
 - **OpenAI-compatible endpoint scope:** Talks HTTPS (hosted) or loopback HTTP/HTTPS (local) Chat Completions; multi-agent workers and MCP servers remain out of scope for this foreground single-task alpha.
 - **Platform verification status:** Qualified locally on macOS Apple Silicon (`darwin-arm64`) on both Node `v22.13.0` and `v22.23.2`. Windows x64 (`win32-x64`), macOS Intel (`darwin-x64`), Linux x64/ARM64 (glibc & musl) remain **UNVERIFIED** until run on those hosts/runners; see [supported platforms](docs/bashwink/SUPPORTED_PLATFORMS.md).
 - **Historical fork baseline:** Legacy `v0.1.0-alpha.1` scripts and `vendor/engine/` are retained only as the documented rollback baseline ([ADR-015](docs/bashwink/ADR-015-STANDALONE-CODING-ALPHA.md), `e4d675111fc93906803dd638af4d36eaf6ad91f0`). Do not use `scripts/build_npm_package.py` on `main`; use `npm run install:local`.
 
 ## License
 
-MIT. See [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.txt](release/npm/THIRD_PARTY_NOTICES.txt) (zero third-party runtime dependencies; attributed MIT ports from OpenCode `c0ad18b` and Pi `b882d08`).
+MIT. See [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.txt](release/npm/THIRD_PARTY_NOTICES.txt) (includes attributed ONNX Runtime, tokenizers, model assets, and MIT ports from OpenCode `c0ad18b` and Pi `b882d08`).

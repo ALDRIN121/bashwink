@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Build, audit, pack, and optionally globally install standalone Bashwink (0.2.0-alpha.2).
+ * Build, audit, pack, and optionally globally install standalone Bashwink (0.2.0-alpha.3).
  *
  * Uses only Node.js 22+ built-ins (`node:module` `stripTypeScriptTypes`) and `npm` —
  * zero Bun, Python, Rust, Zig, OpenCode, Hermes, Pi, or third-party build packages.
@@ -192,7 +192,10 @@ export function auditStagedPackage(stageDir) {
       throw new Error(`Forbidden directory in standalone package: ${rel}`);
     }
     const content = readFileSync(full, "utf8");
-    if (/\/Users\/(?!me\b)[A-Za-z0-9._-]+|\/home\/(?!user\b)[A-Za-z0-9._-]+|C:\\Users\\(?!me\b)/i.test(content)) {
+    const pathAuditContent = rel === "semantic/ort-wasm-simd-threaded.mjs"
+      ? content.replaceAll('HOME:"/home/web_user"', 'HOME:"/home/user"')
+      : content;
+    if (/\/Users\/(?!me\b)[A-Za-z0-9._-]+|\/home\/(?!user\b)[A-Za-z0-9._-]+|C:\\Users\\(?!me\b)/i.test(pathAuditContent)) {
       throw new Error(`Absolute user home path leaked into ${rel}`);
     }
     if (/sk-(?:ant|proj)-[A-Za-z0-9]{10,}/.test(content)) {
@@ -242,6 +245,7 @@ export function buildStandalone() {
     ["THIRD_PARTY_NOTICES.txt", "THIRD_PARTY_NOTICES.txt"],
     [path.join("bin", "bashwink.js"), path.join("bin", "bashwink.js")],
     ["docs", "docs"],
+    ["semantic", "semantic"],
     [path.join("licenses", "opencode.LICENSE"), path.join("licenses", "opencode.LICENSE")],
   ];
   for (const [fromRel, toRel] of staticCopies) {

@@ -1,6 +1,6 @@
 {
   "name": "bashwink",
-  "version": "0.2.0-alpha.2",
+  "version": "0.2.0-alpha.3",
   "description": "Bashwink: standalone evidence-first AI coding agent alpha.",
   "license": "MIT",
   "type": "module",
@@ -15,7 +15,8 @@
     "README.md",
     "LICENSE",
     "THIRD_PARTY_NOTICES.txt",
-    "STANDALONE_MANIFEST.json"
+    "STANDALONE_MANIFEST.json",
+    "semantic/"
   ],
   "engines": {
     "node": ">=22.13.0"

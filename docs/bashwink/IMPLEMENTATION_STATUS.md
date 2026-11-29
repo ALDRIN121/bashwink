@@ -1,5 +1,17 @@
 # Bashwink — Implementation Status
 
+Task answers request suitable checks and blocker disclosure. The terminal displays observed command results and an evidence assessment; the loop requests verification once after an edit with no command attempt. Live-provider behavior remains unverified. See [test evidence](TEST_EVIDENCE.md).
+
+Approval prompts show a model-supplied purpose for each edit or command, with an explicit fallback when omitted. Live-provider behavior remains unverified. See [test evidence](TEST_EVIDENCE.md).
+
+The standalone task prompt requests incremental findings and a complete final answer. The event sequence is covered by a scripted provider test; live-model behavior remains unverified. See [test evidence](TEST_EVIDENCE.md).
+
+Model context targets use 60% of a known window and a 256K fallback when no window is available. The window can be supplied by model discovery or `BASHWINK_CONTEXT_WINDOW_TOKENS`. See [test evidence](TEST_EVIDENCE.md).
+
+Running composer follow-up is partial. Live permission switching, status visibility and the 150-request default are tested. Session-bounded scrolling with a fixed composer remains open. See [test evidence](TEST_EVIDENCE.md).
+
+The 29 November review workflow follow-up narrows Bun command approvals, delays automatic compaction until the context threshold, and repairs formatting. See [test evidence](TEST_EVIDENCE.md). Task statuses and the Phase 2 qualification gate remain unchanged.
+
 **Snapshot:** 2026-11-23, Phase 0 **complete and gate-passed** with real CI evidence;
 Phase 1 **complete and gate-passed** — 10/10 tasks, 11/11 CI jobs green on `ubuntu-latest`
 and `macos-15` at `ad9d44e` ([run 45129207277](https://github.com/ALDRIN121/bashwink/actions/runs/45129207277)),
@@ -21,14 +33,25 @@ it. `--check` fails if it drifts from the register.
 | P0 | 9 | 9 | 0 | 0 | 0 |
 | P1 | 10 | 10 | 0 | 0 | 0 |
 | P2 | 16 | 16 | 0 | 0 | 0 |
-| P3 | 19 | 0 | 1 | 0 | 18 |
+| P3 | 19 | 6 | 0 | 0 | 13 |
 | P4 | 13 | 0 | 2 | 0 | 11 |
 | P5 | 8 | 0 | 0 | 0 | 8 |
 | P6 | 9 | 0 | 0 | 0 | 9 |
-| P7 | 7 | 0 | 0 | 0 | 7 |
-| **Total** | **91** | **35** | **3** | **0** | **53** |
+| P7 | 7 | 0 | 1 | 0 | 6 |
+| **Total** | **91** | **41** | **3** | **0** | **47** |
 
 <!-- END GENERATED:status -->
+
+The 28 November standalone TUI refresh updates the Phase 2 coding transcript and footer with
+live tool activity, command timing, unified diff previews, and ProofPack chain status. The
+composer reserves a bounded viewport for multiline drafts. [Verification](TEST_EVIDENCE.md#2026-11-28--standalone-tui-refresh).
+
+The transcript also shows timed file reads, Node TAP result cards, compact summaries for larger
+applied edits, and estimated token savings from automatic context compaction.
+[Verification](TEST_EVIDENCE.md#2026-11-28--standalone-tui-result-cards).
+
+New interactive sessions show a welcome screen with workspace, model, trust and starter prompts.
+[Verification](TEST_EVIDENCE.md#2026-11-28--standalone-tui-welcome-screen).
 
 The standard npm builder now supports a single source build and install command. When the pinned
 Bun version is unavailable, the installer offers a temporary build copy from the native npm

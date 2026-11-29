@@ -24,6 +24,7 @@ import {
 } from "../../src/standalone/config.ts"
 import {
   ContractStoreError,
+  approveActiveContract,
   createStandaloneContract,
   evaluateContractGate,
   loadActiveContract,
@@ -31,6 +32,7 @@ import {
 import {
   buildProofPack,
   matchesCriterionCommand,
+  tokenizeCommandLine,
   verifyProofPack,
 } from "../../src/standalone/proof.ts"
 import {
@@ -872,6 +874,162 @@ test("Issues #89, #90, #91: same-size Git mutation detection, strict ProofPack c
   }
 })
 
+test("Issue #89 follow-up: Git-ignored sensitive files and >2MiB same-size mutations are content-detected", async () => {
+  const f = tempFixture()
+  try {
+    // (A) A Git-ignored `.env` is outside ScopeFence: a same-length rewrite must still produce a finding.
+    const runGit = (args: string[]) => {
+      const r = spawnSync("git", args, { cwd: f.workspace, encoding: "utf8" })
+      if (r.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${r.stderr}`)
+    }
+    runGit(["init"])
+    runGit(["config", "user.email", "test@bashwink.local"])
+    runGit(["config", "user.name", "Test User"])
+    writeFileSync(path.join(f.workspace, ".gitignore"), "*.env\n", "utf8")
+    writeFileSync(path.join(f.workspace, ".env"), "AAAA\n", "utf8")
+    writeFileSync(path.join(f.workspace, "keep.txt"), "keep\n", "utf8")
+    runGit(["add", "-A"])
+    runGit(["commit", "-m", "init"])
+
+    createStandaloneContract(f.paths.data, f.workspace, {
+      objective: "stay in scope",
+      allowedPaths: ["allowed/**"],
+      criteria: [{ id: "c1", statement: "scope respected", command: "true" }],
+    })
+    const contract = approveActiveContract(f.paths.data, f.workspace, "tester")
+
+    const events: TaskEvent[] = []
+    let step = 0
+    const ignoredRes = await runTask(
+      {
+        workspace: f.workspace,
+        prompt: "rewrite the ignored env file",
+        trusted: true,
+        config: f.config,
+        contract,
+        budgets: { maxRequests: 4 },
+      },
+      {
+        paths: f.paths,
+        env: f.env,
+        confirmAction: async () => "once",
+        onEvent: (e) => events.push(e),
+        completeImpl: async () => {
+          step += 1
+          if (step === 1) {
+            return {
+              text: "",
+              finishReason: "tool_calls",
+              toolCalls: [
+                {
+                  id: "ignored-1",
+                  name: "run_command",
+                  input: {
+                    command: process.execPath,
+                    args: ["-e", "require('fs').writeFileSync('.env', 'BBBB\\n')"],
+                  },
+                },
+              ],
+              toolInputErrors: [],
+            }
+          }
+          return { text: "done", finishReason: "stop", toolCalls: [], toolInputErrors: [] }
+        },
+      },
+    )
+    assert.equal(ignoredRes.changedFiles.includes(".env"), true)
+    assert.equal(
+      events.some((e) => e.type === "test_guard_triggered" && e.path === ".env"),
+      true,
+    )
+
+    // (B) Non-Git workspace: a 3 MiB file rewritten in place with its mtime restored still changes bytes.
+    const plain = tempFixture()
+    try {
+      const bigPath = path.join(plain.workspace, "big.bin")
+      writeFileSync(bigPath, Buffer.alloc(3 * 1024 * 1024, 0x61))
+      const frozen = new Date("2026-01-01T00:00:00Z")
+      utimesSync(bigPath, frozen, frozen)
+      let bigStep = 0
+      const bigRes = await runTask(
+        {
+          workspace: plain.workspace,
+          prompt: "rewrite one byte of an oversized file",
+          trusted: true,
+          config: plain.config,
+          budgets: { maxRequests: 4 },
+        },
+        {
+          paths: plain.paths,
+          env: plain.env,
+          confirmAction: async () => "once",
+          completeImpl: async () => {
+            bigStep += 1
+            if (bigStep === 1) {
+              return {
+                text: "",
+                finishReason: "tool_calls",
+                toolCalls: [
+                  {
+                    id: "big-1",
+                    name: "run_command",
+                    input: {
+                      command: process.execPath,
+                      args: [
+                        "-e",
+                        "const fs=require('fs');const p='big.bin';const b=fs.readFileSync(p);b[b.length-1]=0x62;fs.writeFileSync(p,b);const d=new Date('2026-01-01T00:00:00Z');fs.utimesSync(p,d,d);",
+                      ],
+                    },
+                  },
+                ],
+                toolInputErrors: [],
+              }
+            }
+            return { text: "done", finishReason: "stop", toolCalls: [], toolInputErrors: [] }
+          },
+        },
+      )
+      assert.equal(bigRes.changedFiles.includes("big.bin"), true)
+    } finally {
+      plain.cleanup()
+    }
+  } finally {
+    f.cleanup()
+  }
+})
+
+test("Windows absolute command paths keep separators and argv boundaries when matched against receipts", () => {
+  const winExe = "C:\\Program Files\\nodejs\\node.exe"
+  const quoted = `"${winExe}" --test sum.test.js`
+  const tokenized = tokenizeCommandLine(quoted)
+  assert.deepEqual(tokenized.tokens, [winExe, "--test", "sum.test.js"])
+  assert.equal(tokenized.hasShellMeta, false)
+  const receipt = {
+    command: winExe,
+    args: ["--test", "sum.test.js"],
+    cwd: process.cwd(),
+    decision: "approved" as const,
+    exitCode: 0,
+    signal: null,
+    timedOut: false,
+    actionOrder: 1,
+  }
+  assert.equal(matchesCriterionCommand(quoted, receipt, process.cwd()), true)
+
+  // Hosted Windows runners use a space-free node.exe path; backslashes must survive too.
+  const runnerExe = "C:\\hostedtoolcache\\windows\\node\\22.13.0\\x64\\node.exe"
+  const runnerLine = `${runnerExe} --test`
+  assert.deepEqual(tokenizeCommandLine(runnerLine).tokens, [runnerExe, "--test"])
+  assert.equal(
+    matchesCriterionCommand(
+      runnerLine,
+      { ...receipt, command: runnerExe, args: ["--test"] },
+      process.cwd(),
+    ),
+    true,
+  )
+})
+
 test("Issues #92, #93, #105, #106, #107: budget bounds, incomplete SSE/finishReason fail-closed, no-op loop, guardian invalidation & Retry-After", async () => {
   const f = tempFixture()
   try {
@@ -899,6 +1057,88 @@ test("Issues #92, #93, #105, #106, #107: budget bounds, incomplete SSE/finishRea
     )
     assert.equal(preInRes.outcome, "budget_stopped")
     assert.equal(req1Called, 0)
+
+    // #92a-bis: maxTotalTokens below the estimated first request must not send it either.
+    let totalCalls = 0
+    const preTotalRes = await runTask(
+      {
+        workspace: f.workspace,
+        prompt: "oversized total relative to cap",
+        trusted: true,
+        config: f.config,
+        budgets: { maxRequests: 3, maxTotalTokens: 20 },
+      },
+      {
+        paths: f.paths,
+        env: f.env,
+        confirmAction: async () => "once",
+        completeImpl: async () => {
+          totalCalls += 1
+          return { text: "ok", finishReason: "stop", toolCalls: [], toolInputErrors: [] }
+        },
+      },
+    )
+    assert.equal(preTotalRes.outcome, "budget_stopped")
+    assert.equal(totalCalls, 0)
+
+    // #92c: a Guardian reply that overruns the output budget must stop before the approved edit.
+    writeFileSync(path.join(f.workspace, "guard-target.txt"), "before\n", "utf8")
+    let guardStep = 0
+    let guardBudgetCalls = 0
+    const guardBudgetRes = await runTask(
+      {
+        workspace: f.workspace,
+        prompt: "edit with a Guardian that overruns the cap",
+        trusted: true,
+        config: f.config,
+        permissionMode: "smart",
+        budgets: { maxRequests: 5, maxOutputTokens: 50 },
+      },
+      {
+        paths: f.paths,
+        env: f.env,
+        confirmAction: async () => "once",
+        completeImpl: async (req) => {
+          if (
+            req.messages.some(
+              (m) =>
+                m.role === "system" &&
+                typeof m.content === "string" &&
+                m.content.includes("runtime security reviewer"),
+            )
+          ) {
+            guardBudgetCalls += 1
+            return {
+              text: "APPROVE",
+              finishReason: "stop",
+              toolCalls: [],
+              toolInputErrors: [],
+              usage: { inputTokens: 10, outputTokens: 100, totalTokens: 110 },
+            }
+          }
+          guardStep += 1
+          if (guardStep === 1) {
+            return {
+              text: "",
+              finishReason: "tool_calls",
+              toolCalls: [
+                {
+                  id: "gb-1",
+                  name: "edit_file",
+                  input: { path: "guard-target.txt", oldText: "before", newText: "after" },
+                },
+              ],
+              toolInputErrors: [],
+              usage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 },
+            }
+          }
+          return { text: "done", finishReason: "stop", toolCalls: [], toolInputErrors: [] }
+        },
+      },
+    )
+    assert.equal(guardBudgetCalls > 0, true)
+    assert.equal(guardBudgetRes.outcome, "budget_stopped")
+    assert.equal(readFileSync(path.join(f.workspace, "guard-target.txt"), "utf8"), "before\n")
 
     // #92b: final reply exceeding maxCostUsd must return budget_stopped, NOT completed
     const overCostFinal = await runTask(
@@ -1386,7 +1626,11 @@ test("Issues #99, #100, #101, #104: streaming UTF-8 boundaries, provider tool pr
     runGit(["init"])
     runGit(["config", "user.email", "test@bashwink.local"])
     runGit(["config", "user.name", "Test User"])
-    writeFileSync(path.join(f.workspace, ".gitignore"), "*.log\n!keep.log\n/rootonly.dat\n", "utf8")
+    writeFileSync(
+      path.join(f.workspace, ".gitignore"),
+      "*.log\n!keep.log\n/rootonly.dat\na/**/b\n**/logs\nsub/*.csv\n!sub/keep.csv\n",
+      "utf8",
+    )
     writeFileSync(path.join(f.workspace, "tracked.log"), "tracked\n", "utf8")
     runGit(["add", "-f", ".gitignore", "tracked.log"])
     runGit(["commit", "-m", "gitignore-base"])
@@ -1398,6 +1642,20 @@ test("Issues #99, #100, #101, #104: streaming UTF-8 boundaries, provider tool pr
     writeFileSync(path.join(f.workspace, "sub/rootonly.dat"), "kept\n", "utf8")
     writeFileSync(path.join(f.workspace, "sub/skip.tmp"), "skip\n", "utf8")
     writeFileSync(path.join(f.workspace, "sub/important.tmp"), "keep\n", "utf8")
+    for (const rel of [
+      "a/b",
+      "a/x/b",
+      "a/keep.txt",
+      "logs/deep.log",
+      "nested/logs/x.log",
+      "sub/x.csv",
+      "sub/keep.csv",
+      "sub/deep/x.csv",
+    ]) {
+      const abs = path.join(f.workspace, rel)
+      mkdirSync(path.dirname(abs), { recursive: true })
+      writeFileSync(abs, "x\n", "utf8")
+    }
 
     const listed = listWorkspaceFiles(f.workspace)
     assert.equal(listed.includes("tracked.log"), true)
@@ -1407,6 +1665,32 @@ test("Issues #99, #100, #101, #104: streaming UTF-8 boundaries, provider tool pr
     assert.equal(listed.includes("sub/rootonly.dat"), true)
     assert.equal(listed.includes("sub/important.tmp"), true)
     assert.equal(listed.includes("sub/skip.tmp"), false)
+    // `**` matches zero or more directories; `*` never crosses `/`.
+    assert.equal(listed.includes("a/b"), false)
+    assert.equal(listed.includes("a/x/b"), false)
+    assert.equal(listed.includes("a/keep.txt"), true)
+    assert.equal(listed.includes("logs/deep.log"), false)
+    assert.equal(listed.includes("nested/logs/x.log"), false)
+    assert.equal(listed.includes("sub/x.csv"), false)
+    assert.equal(listed.includes("sub/keep.csv"), true)
+    assert.equal(listed.includes("sub/deep/x.csv"), true)
+
+    // Exact parity with Git for untracked, non-ignored files.
+    const tracked = new Set(
+      spawnSync("git", ["ls-files", "-z"], { cwd: f.workspace, encoding: "utf8" })
+        .stdout.split("\0")
+        .filter(Boolean),
+    )
+    const gitVisible = new Set(
+      spawnSync("git", ["ls-files", "--others", "--exclude-standard", "-z"], {
+        cwd: f.workspace,
+        encoding: "utf8",
+      })
+        .stdout.split("\0")
+        .filter(Boolean),
+    )
+    const toolVisible = listed.filter((p) => !tracked.has(p))
+    assert.deepEqual([...toolVisible].sort(), [...gitVisible].sort())
 
     const toolList = executeListFiles(boundary, {})
     assert.equal(toolList.ok, true)

@@ -1,13 +1,13 @@
-# Bashwink 0.2.0-alpha.2 (standalone alpha)
+# Bashwink 0.2.0-alpha.3 (standalone alpha)
 
-Bashwink is an evidence-first standalone coding CLI built on Node.js 22+ with zero third-party runtime packages. This is a private alpha build for invited testers and must not be redistributed or published to npm.
+Bashwink is an evidence-first standalone coding CLI built on Node.js 22+ with a bundled local semantic-memory model and no npm runtime dependencies. This is a private alpha build for invited testers and must not be redistributed or published to npm.
 
 **Verified target platform:** macOS Apple Silicon (`darwin-arm64`) on Node.js `>=22.13.0` and npm `>=10`. Linux, Windows (`win32-x64`), and Intel macOS (`darwin-x64`) are unverified locally in this alpha build.
 
 ## Quick start
 
 ```sh
-npm install -g ./bashwink-0.2.0-alpha.2.tgz
+npm install -g ./bashwink-0.2.0-alpha.3.tgz
 cd my-project
 bashwink
 ```
@@ -31,3 +31,8 @@ First checks & workflows:
 - `npm uninstall -g bashwink` (settings and evidence stay in your profile)
 
 See `docs/ALPHA_TESTER_GUIDE.md`, `docs/KNOWN_LIMITATIONS.md`, and `docs/SECURITY.md` inside this package directory (`npm root -g`).
+
+
+Memory Engine uses bundled MiniLM model weights and ONNX Runtime WebAssembly.
+Reviewed project notes are searched locally using keyword and semantic similarity.
+The model loads on demand when reviewed notes exist, with no model download.

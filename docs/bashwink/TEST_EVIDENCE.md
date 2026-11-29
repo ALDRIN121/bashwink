@@ -1,5 +1,118 @@
 # Bashwink — Test Evidence Register
 
+## 2026-11-29 — Memory Engine integration
+
+The standalone CLI now connects the named Memory Engine through
+`createMemoryEngine`, which exposes the existing task-loop context-provider
+interface and allows a semantic ranker to be supplied by an integration.
+`bashwink --help` and `bashwink memory` identify the feature.
+
+On macOS arm64, typecheck, lint, format, documentation audit and status
+summary checks exited 0. The standalone suite exited 0 (135/135), the installed
+package lifecycle exited 0, and installed-terminal E2E exited 0 (12/12). The
+focused engine test covers injection of a replacement ranker and reviewed
+project memory returned as untrusted context.
+
+## 2026-11-29 — Local semantic memory prototype
+
+On macOS arm64 with Node 22.23.2, the bundled ONNX WebAssembly runtime and
+quantized MiniLM model ran locally. The package tarball was approximately 19 MiB.
+Five hand-selected paraphrase fixtures returned the expected note first for 5/5
+semantic searches and 0/5 FTS searches. The 0.2 cutoff was tuned on this fixture,
+so these results do not establish general retrieval quality.
+
+`npm run test:standalone` exited 0 (134/134), `npm run test:standalone:e2e`
+exited 0 (12/12), and `npm run test:standalone:install` exited 0 including a
+model inference from the installed package. Typecheck, lint and format exited 0.
+The clean-copy independence check exited 0. Node 22.23.2 and Bun focused memory tests passed.
+Node 22.13.0 initially failed because its SQLite lacks FTS5; after adding a keyword
+fallback, all six focused search and semantic tests exited 0 on Node 22.13.0.
+The full scoped Bun suite exited 0 (731/731). The task-loop test passed with a
+related memory whose text shares no query terms, proving semantic retrieval reaches
+the model. The model runs only on reviewed, current-repository notes, with keyword
+fallback if inference fails. Semantic vectors are cached only for the process lifetime.
+
+## 2026-11-29 — BW-024 keyword memory recall
+
+On macOS arm64, Node v22.23.2, the working tree based on `c0674fb` adds a bounded
+in-memory SQLite FTS5 index for reviewed project memories and connects it to interactive
+task context. Node focused search tests exited 0 (3/3), task-loop tests exited 0 (21/21),
+and Bun focused tests exited 0 (24/24). `npm run test:standalone` exited 0 (131/131).
+Typecheck, lint, format, standalone install, independence, and installed E2E (12/12)
+each exited 0. The index is rebuilt from the store for each search. Staleness checks and
+automatic candidate creation during a coding session remain Phase 3 follow-ups.
+
+## 2026-11-29 — Standalone v0.2.0-alpha.3 Mac tag checks
+
+Source revision `9989a6e`, macOS 27.0.1 arm64, Node `v22.23.2`, Bun `1.4.4`.
+The installed-package fixtures ran against a loopback mock provider.
+
+| Command | Exit | Result |
+| --- | ---: | --- |
+| `npm run typecheck` | 0 | CLI and evidence type checks passed. |
+| `npm run lint` | 0 | Lint passed. |
+| `npm run format` | 0 | All 124 files formatted. |
+| `npm run test:standalone` | 0 | 89/89 passed. |
+| `npm run test:standalone:install` | 0 | The alpha.3 tarball passed install, upgrade, and uninstall checks. |
+| `npm run test:standalone:independence` | 0 | Clean-copy install, unit tests, and coding fixture passed. |
+| `npm run test:standalone:e2e` | 0 | 12/12 installed real-PTY scenarios passed. |
+| `npm run verify:docs` | 0 | Audit passed. |
+| `python3 scripts/generate_status_summary.py --check` | 0 | Generated status matches the task register. |
+| `bun test ./packages/bw-cli ./packages/bw-evidence` | 0 | 686/686 first-party tests passed. |
+
+The Phase 2 Mac gate passed. Cross-platform and live-provider workflow qualification,
+the transcript viewport, and native Node spec-reporter support remain open.
+
+## 2026-11-29 — Phase 2 Mac qualification re-run (candidate `16a6980`)
+
+Baseline `675df01` was red locally and in CI. Repairs are test-side only: the installed E2E waited
+on the summary labels `675df01` renamed (`Outcome` -> `Status`, `Claim` -> `Evidence`); the new
+exploratory-failure fixture ran `--test` through `process.execPath`, which is `bun` under `bun test`
+and exits 1; and `node --test` emits the spec reporter on Node 26, so the TAP card never rendered
+locally. The E2E now forces `--test-reporter=tap` and the fixture names a node runtime. The
+setup-cancel scenario proves behaviour: it types a unique token after cancelling setup, waits for
+the composer to echo it, clears it and exits.
+
+On `darwin-arm64` (macOS `27.0.1`, Node `v26.7.0`, bun `1.4.4`), every command below exited 0:
+`npm run typecheck`, `npm run lint`, `npm run format`, `npm run test:standalone` (89/89),
+`npm run test:standalone:install`, `npm run test:standalone:independence`,
+`npm run test:standalone:e2e` (12/12), `npm run verify:docs`, and
+`python3 scripts/generate_status_summary.py --check`. Full ledger:
+[reports/PHASE2_PROGRESS.md](reports/PHASE2_PROGRESS.md).
+
+Cross-platform qualification and a live coding/review workflow remain unverified. The Windows-only
+CI failures at the baseline are recorded as deferred; they cannot be reproduced on this host.
+
+## 2026-11-29 — Task verification and evidence assessment
+
+The model is instructed to identify expected outcomes, run task-appropriate checks and disclose blockers. After an edit with no command attempt, the loop makes one bounded request to attempt verification or explain the blocker. The proof pack leaves runs with no successful command unverified and requires a recognized passing suite for changed files. A root `git status` exit 128 in a non-Git workspace is retained as an exploratory failure. The terminal displays evidence status and recorded command results. `npm run test:standalone` exited 0 (89/89) using loopback access. Live-provider behavior and full application user-flow verification remain unverified. The follow-up is model-guided, and command exit codes alone do not establish task correctness.
+
+## 2026-11-29 — Approval purpose
+
+Edit and command tool calls accept an optional short purpose displayed at approval, including the workspace trust edit prompt. Missing purposes are disclosed, and displayed text is sanitized and bounded. `node --disable-warning=ExperimentalWarning --experimental-strip-types --test packages/bw-cli/test/standalone/task-loop.test.ts` exited 0 (16/16), `npm run test:standalone` exited 0 (86/86 with loopback access), and `bun run --cwd packages/bw-cli typecheck` exited 0. The task-loop test checks distinct edit and command purposes; live model compliance and terminal rendering with a live provider remain unverified. The cost-budget fixture was adjusted to account for the larger tool schemas while retaining its reduced-output-cap assertions.
+
+## 2026-11-29 — Investigation progress
+
+The task prompt asks the model to share findings grounded in tool results and provide a complete final answer. The existing progress event carries intermediate text and the conversation retains it. `node --disable-warning=ExperimentalWarning --experimental-strip-types --test packages/bw-cli/test/standalone/task-loop.test.ts` exited 0 (15/15). `npm run test:standalone` exited 0 (85/85) with local loopback access, and `bun run --cwd packages/bw-cli typecheck` exited 0. The first sandboxed full-suite run exited 1 because loopback binds returned EPERM. No live-model replay was performed, so adherence to the prompt remains unverified.
+
+## 2026-11-29 — Model context targets
+
+On macOS, the standalone suite exited 0 (84/84), the installed-package E2E suite exited 0 (12/12), and typecheck, lint and format checks exited 0. Tests exercise 60% targets for 26K and 1M windows, the 256K fallback, an environment override, model-discovery persistence, model switching, and stopping before an oversized estimated request. Model-window discovery depends on the provider returning a recognized context-window field during explicit discovery. No live provider context metadata was verified in this run.
+
+## 2026-11-29 — Running composer follow-up
+
+On macOS, the standalone suite exited 0 with 81/81 tests, and the installed-package end-to-end suite exited 0 with 12/12 scenarios. Typecheck, lint, format and documentation audit exited 0. Shift+Tab updates permissions for subsequent tool calls, the status row remains visible while running, and the default request limit is 150. Native terminal scrollback still moves the composer with the terminal screen; an application-controlled transcript viewport remains open.
+
+## 2026-11-29 — Review workflow follow-up
+
+On macOS, `npm run test:standalone` exited 0 with 79/79 tests passing when local loopback was available. In the restricted environment it exited 1 with 13 failures caused by `listen EPERM` on 127.0.0.1. `bun run typecheck`, `bun run lint`, `bun run format`, and `python3 scripts/verify_bashwink_docs.py` each exited 0. Phase 2 cross-platform and live-provider qualification remain open.
+
+The standalone package built successfully with a temporary npm cache. Earlier `npm run test:standalone:e2e` runs exited 1, exposing terminal synchronization failures.
+
+Follow-up: after correcting additional PTY waits, `npm run test:standalone:e2e` exited 0 with 12/12 scenarios passing on macOS using loopback access. After explicit user authorization, `node build/standalone/package/bin/bashwink.js test` exited 0 against the configured CommandCode endpoint and `deepseek/deepseek-v4.1-flash`: connection verified, tool support reported supported, 105 models visible, and 47 tokens reported. This connection check did not exercise a live coding or review session.
+
+Git baseline follow-up: the focused task-loop suite exited 0 (11/11); `bun run typecheck`, `bun run lint`, `bun run format`, documentation audit, and `npm run test:standalone:e2e` (12/12) exited 0. The built package was installed into the existing local Node prefix, and `bashwink --version` exited 0. Installed code contains the Git baseline guidance. A live review of that guidance remains unverified.
+
 ## v0.2.0-alpha.1 Standalone Coding Alpha (2026-11-25)
 
 Target host: macOS Apple Silicon (`darwin-arm64`), tested on both Node `v22.13.0` (lowest advertised minimum) and Node `v22.23.2`, zero Bun/OpenCode/Hermes/Pi runtime dependencies (`ADR-015`). Cross-platform Linux, macOS Intel, and Windows targets remain `UNVERIFIED` until run on those hosts/runners.
@@ -1824,3 +1937,106 @@ Executed locally on Apple Silicon (`darwin-arm64`, `Node v22.23.2`, loopback moc
 | `npm run test:standalone:e2e` | 0 | 12/12 real PTY adversarial + lifecycle scenarios against installed binary (onboarding egress=0, provider isolation, Git red->green + `ProofPack` `verified`, declined edit + exit-9 `ClaimGuard`, `Ctrl+C` + child PID reaping, fake-success downgrade to `done_unverified`, `TestGuard` `.skip` block under `accept-edits`, poisoned `README.md`/workspace configs + non-ASCII `proj ü 用户`, `IntentLock` `ScopeFence`, `--flag=path`/`~/` escapes, canary redaction across terminal/`evidence.jsonl`/`sessions/*.json`/`runs/*.json`, and 3-failure retry stop + `evidence export`/`purge`). |
 | `npm run test:standalone:independence` | 0 | Clean checkout with `vendor/`, `node_modules/`, `build/`, OpenCode, Hermes, Pi, and Bun physically absent passes install, 39/39 unit tests, and Git red->green coding. |
 | `python3 scripts/generate_status_summary.py --check && python3 scripts/verify_bashwink_docs.py` | 0 | Generated status summary and docs verification pass after manifest refresh (`refresh_docs_manifest.py --write`). |
+
+### 2026-11-28 — Standalone TUI usability audit
+
+macOS arm64, Node `v22.23.2`. The installed executable reported `0.2.0-alpha.1`, and the source and temporary test install reported `0.2.0-alpha.2`. With test loopback access, `npm run test:standalone` exited 0 (58/58) and `npm run test:standalone:e2e` exited 0 (12/12). The restricted baseline refused localhost binds with `EPERM`. A separate real-PTY walkthrough reproduced draft displacement in both versions and verified draft loss, diagnostic cancellation, and model setup issues on current source. See the [TUI usability audit](reports/TUI_UX_AUDIT_2026-11-28.md) for steps and results. Live hosted and cross-platform gate criteria remain open.
+
+### 2026-11-28 — Standalone TUI refresh
+
+macOS arm64, Node `v22.23.2`, base `ed4ec28`, with the working-tree TUI changes. Networked
+fixtures used loopback providers. Windows ConPTY, other release hosts, and a live hosted-provider
+session remain unverified. The Phase 2 gate remains a conditional local pass.
+
+| Command | Exit | Observation |
+| --- | ---: | --- |
+| `node --disable-warning=ExperimentalWarning --experimental-strip-types --test packages/bw-cli/test/standalone/composer-redraw.test.ts` | 0 | 4/4. The new 40×8 test reproduced transcript displacement before the fix and passed after it. |
+| `npm run test:standalone` | 0 | 59/59, including real PTY resize, mode cycling, approvals, edit preview, and session overlays. The restricted initial run could not bind a loopback socket. |
+| `npm run test:standalone:e2e` | 0 | 12/12 installed-package PTY scenarios, including intermediate assistant text, measured command time and exit, request count, and verified hash-chain text. |
+| `npm run test:standalone:install` | 0 | Package build and install lifecycle passed using a temporary writable npm cache. |
+| `npm run test:standalone:independence` | 0 | Clean copy passed install, standalone tests, and the red-to-green coding fixture without vendored engines, Bun, or `node_modules`. |
+| `bun test packages/bw-cli/test/contract.test.ts packages/bw-cli/test/contract-cli.test.ts packages/bw-cli/test/usage-guard.test.ts packages/bw-evidence` | 0 | 137/137 shared-module checks with loopback access. |
+| `npm run typecheck && npm run lint && git diff --check` | 0 | Type checks, lint, and patch whitespace passed. |
+| `python3 scripts/generate_status_summary.py --check && python3 scripts/verify_bashwink_docs.py` | 0 | Task register and phase documentation checks passed. |
+
+### 2026-11-28 — Standalone TUI result cards
+
+macOS arm64, Node `v22.23.2`, base `7aca566` with the result-card changes and loopback fixtures.
+
+| Command | Exit | Observation |
+| --- | ---: | --- |
+| `npm run test:standalone` | 0 | 61/61. Covers TAP failures, timings, hidden cases, inconsistent output fallback, narrow cards, compact edit rows, and the before/after context event. |
+| `npm run test:standalone:e2e` | 0 | 12/12 installed PTY scenarios. The red-to-green fixture displays real failing and passing Node TAP cards around its approved edit. |
+| `npm run test:standalone:install` | 0 | Package build, install, upgrade, and uninstall passed. |
+| `npm run test:standalone:independence` | 0 | Clean-copy install, standalone tests, and red-to-green fixture passed. |
+| `npm run typecheck && npm run lint && python3 scripts/generate_status_summary.py --check && python3 scripts/verify_bashwink_docs.py && git diff --check` | 0 | Static, documentation, and patch checks passed. |
+
+The Phase 2 gate remains a conditional macOS arm64 pass. Other release hosts and a live hosted
+provider remain unverified for this update.
+
+### 2026-11-28 — Standalone TUI welcome screen
+
+macOS arm64, Node `v22.23.2`, base `7aca566` with the result-card and welcome-screen changes.
+
+| Command | Exit | Observation |
+| --- | ---: | --- |
+| `npm run test:standalone` | 0 | 62/62, including configured and narrow welcome rendering. |
+| `npm run test:standalone:e2e` | 0 | 12/12. Installed PTY exercised setup without outbound requests, configured startup, `/new`, and `--continue` reopening the conversation. |
+| `npm run test:standalone:install` | 0 | Package and install lifecycle passed. |
+| `npm run test:standalone:independence` | 0 | Clean-copy install, standalone tests, and the red-to-green fixture passed. |
+| `npm run typecheck && npm run lint && python3 scripts/generate_status_summary.py --check && python3 scripts/verify_bashwink_docs.py && git diff --check` | 0 | Static, documentation, and patch checks passed. |
+
+The Phase 2 gate remains a conditional local pass. Cross-platform and live-provider qualification
+remain open.
+
+### 2026-11-28 — Current standalone TUI usability retest
+
+Source `32a59a3`, installed Bashwink `0.2.0-alpha.2`, macOS arm64, Node `v22.23.2`. See the [TUI usability audit](reports/TUI_UX_AUDIT_2026-11-28.md#retest-of-the-current-build) for 13 issue reproductions and the behavior that improved after the original audit.
+
+| Check | Exit | Observation |
+| --- | ---: | --- |
+| `npm run test:standalone` | 0 | 62/62 passed with test loopback access. The initial restricted run exited 1 with 13 localhost bind failures. |
+| `npm run test:standalone:e2e` | 0 | 12/12 installed-package real PTY scenarios with loopback access and a temporary npm cache. |
+| `npm run test:standalone:install` | 0 | Package build, install, upgrade, corrupt tarball handling, and uninstall passed with a temporary npm cache. |
+| `npm run test:standalone:independence` | 0 | Isolated install, tests, and red-to-green coding passed with loopback access. |
+| Targeted real-PTY walkthroughs | 0, 130 | Composer, overlay, setup, and recovery checks used isolated profiles and fixture responses. Idle and task-recovery sessions exited 0. Interrupted `/test`, discovery, and setup sample-test sessions exited 130. |
+| Installed `hi` with delayed provider in real PTY | 0 | At 80×24 and 40×8, the composer disappeared during the wait and accepted a new draft after the reply. Both sessions exited normally. |
+| `python3 scripts/verify_bashwink_docs.py --check-manifest` | 1 | Before audit edits, strict verification found a hash mismatch in `PHASE_GATE_CHECKLIST.md`. |
+
+The Phase 2 cross-platform and hosted-provider gate items remain open.
+
+### 2026-11-28 — TUI usability fixes (TUI-01 .. TUI-13)
+
+Implemented fixes for all thirteen audit issues. Source-only run on macOS arm64, Node `v22.23.2`,
+bun `1.4.4`. No hosted credentials and no outbound network requests were used.
+
+| Check | Exit | Observation |
+| --- | ---: | --- |
+| `npm run test:standalone` | 0 | 78/78 passed: the 62 pre-existing tests plus 16 new `tui-usability.test.ts` cases covering TUI-02..TUI-13. |
+| `bun run typecheck` | 0 | `bw-evidence` and `bw-cli` both clean. |
+| `bun run lint` | 0 | `oxlint --deny-warnings packages` clean. |
+| `bun run format` | 1 | Only four files this change does not touch (`task-loop.ts`, `tui-test-results.ts`, `task-loop.test.ts`, `tui-session.test.ts`) still fail `bun fmt --check`; they fail on `main` as well. Every file changed here is formatted. |
+| `python3 scripts/verify_bashwink_docs.py` | 0 | `Audit: PASS`. |
+| `npm run test:standalone:e2e` | see below | Installed-package PTY suite re-run after the fix set; one scripted setup-cancel step needed explicit pacing because the whole wizard block is repainted. |
+| `npm run test:standalone:install` | not run | Not exercised in this pass. |
+
+Behavior changes, by audit ID:
+
+| ID | Result | Evidence |
+| --- | --- | --- |
+| TUI-01 | Fixed | `/test` runs inside the composer through `runCancellableActivity`: one activity row, live `esc/ctrl+c cancel`, abort propagates to `testProviderConnection`, the session keeps running. |
+| TUI-02 | Fixed | Model discovery and the setup sample test capture their own cancel key; SIGINT during setup no longer ends the session (`guardedSetup`), and cancellation returns to the step with draft settings. |
+| TUI-03 | Fixed | Every dismissal action carries `{draft, cursor}`; the loop feeds them back as `initialDraft`/`initialCursor` (palette, sessions, transcript, timeline, Ctrl+L, mode cycling). A cancelled turn can return `restoreDraft` for the first-prompt/model-setup case. |
+| TUI-04 | Fixed | Fields render label row + value row with horizontal scroll; the choice widget paints the typed value on its own row; the review step has a fixed `t test · y save · b back · esc cancel` bar that fits 40 columns. |
+| TUI-05 | Fixed | `/model` opens `runModelPicker`, which changes only `model` and preserves endpoint, credential and headers. Full setup stays under `/setup` and `/connect`. |
+| TUI-06 | Fixed | `askHybridChoice` filters rows as you type, keeps the highlight, and reports `n of m shown`. |
+| TUI-07 | Fixed | Local presets with `defaultCredentialKind === "none"` start on the no-key option, so Enter accepts it. |
+| TUI-08 | Fixed | Models are labelled `detected` / `suggested`; discovery reports `Found N live model(s) … (N GET /models request sent)` and the review lists how many discovery requests were sent. |
+| TUI-09 | Fixed | `applyConnectionTestResult` persists `connectionStatus`, `lastVerifiedAt` and a new validated `lastTest` record; `/status` reports `Connection`, `Chat` and `Tools` separately. |
+| TUI-10 | Fixed | Backspace/Delete/arrow keys move by grapheme (`Intl.Segmenter` with a fallback); `再😊` + Backspace leaves `再`. |
+| TUI-11 | Fixed | The composer keeps the full match list and scrolls a window over it, reporting `n/m` so every suggestion stays reachable. |
+| TUI-12 | Fixed | The activity row reserves the cancel shortcut before truncating the label, so `esc cancel` survives at 40 and 50 columns. |
+| TUI-13 | Fixed | A submitted prompt runs in place: the prompt box stays bottom-pinned, the activity row shows stage/elapsed/cancel, output is written above the block, input is ignored until the turn ends, and editing resumes with the footer refreshed. |
+
+Not verified in this pass: live hosted providers, Windows/other terminals, and a PTY scenario for
+cancelling model discovery inside the wizard (covered headlessly, not through a real terminal).

@@ -27,12 +27,27 @@ export interface StandaloneConfig {
   readonly wireProtocol?: WireProtocol
   readonly baseURL: string
   readonly model: string
+  readonly contextWindow?: number
   readonly credential: CredentialConfig
   readonly headers?: Readonly<Record<string, string>>
   readonly updatedAt: string
   readonly price?: ModelPrice
   readonly connectionStatus?: "unverified" | "verified" | "failed"
   readonly lastVerifiedAt?: string
+  /** Outcome of the most recent connection test, persisted so `/status` can report it (TUI-09). */
+  readonly lastTest?: ConnectionTestSummary
+}
+
+/**
+ * Chat reachability and tool support are separate observations: a model can answer chat
+ * prompts while failing the tool-call probe, and `/status` must not conflate them.
+ */
+export interface ConnectionTestSummary {
+  readonly at: string
+  readonly ok: boolean
+  readonly chatReachable: boolean
+  readonly toolSupport: "supported" | "unsupported" | "untested"
+  readonly latencyMs?: number
 }
 
 export interface SystemMessage {
@@ -111,6 +126,9 @@ export interface ToolDispatchResult {
   readonly exitCode?: number | null
   readonly signal?: string | null
   readonly changedFile?: string
+  readonly durationMs?: number
+  readonly timedOut?: boolean
+  readonly outputTruncated?: boolean
 }
 
 export type UntrustedTrustZone =
@@ -159,6 +177,7 @@ export interface ProofCheckRecord {
   readonly evidenceSeq?: number
   readonly evidenceHash?: string
   readonly superseded?: boolean
+  readonly exploratory?: boolean
   readonly stale?: boolean
 }
 
@@ -305,7 +324,15 @@ export type TaskEvent =
       readonly step: number
       readonly model: string
       readonly endpoint: string
+      readonly contextTokens: number
+      readonly contextLimit: number
     }
+  | {
+      readonly type: "context_compacted"
+      readonly beforeTokens: number
+      readonly afterTokens: number
+    }
+  | { readonly type: "assistant_progress"; readonly text: string }
   | { readonly type: "model_delta"; readonly text: string }
   | {
       readonly type: "model_retrying"

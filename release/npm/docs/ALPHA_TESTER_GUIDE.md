@@ -1,4 +1,4 @@
-# Alpha tester guide (standalone 0.2.0-alpha.2)
+# Alpha tester guide (standalone 0.2.0-alpha.3)
 
 ## 1. Install and check
 
@@ -13,8 +13,8 @@ npm run install:local
 Or from a verified release tarball:
 
 ```sh
-npm install -g ./bashwink-0.2.0-alpha.2.tgz
-bashwink --version      # bashwink 0.2.0-alpha.2
+npm install -g ./bashwink-0.2.0-alpha.3.tgz
+bashwink --version      # bashwink 0.2.0-alpha.3
 bashwink doctor
 ```
 

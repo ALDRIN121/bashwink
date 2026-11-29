@@ -6,7 +6,18 @@ supported platforms. Gate PASSED — revalidated 2026-11-23 after the silent-plu
 investigation (ADR-010).**
 **Phase 2: 16/16 tasks Done on `darwin-arm64` (standalone Node >=22.13.0 runtime, ADR-018 / ADR-019). Gate CONDITIONAL PASS locally (`darwin-arm64`, real PTY + loopback mock provider); cross-platform (`linux-x64`, `linux-arm64`, `darwin-x64`, `win32-x64`) and live paid-provider runs UNVERIFIED / BLOCKED locally.** Phases 3–7: not started.
 
-Last evaluated 2026-11-26 after local Phase 2 standalone verification (`darwin-arm64`: 39/39 unit/PTY tests, 133/133 Bun shared-module regression tests, `test:standalone:install`, 12/12 `test:standalone:e2e`, `test:standalone:independence`), plus earlier real GitHub Actions runs on Phase 0 and Phase 1.
+Last evaluated 2026-11-29 on `darwin-arm64` for candidate `16a6980`
+(`codex/macos-phase-2-3`): typecheck, lint, format, `test:standalone` (89/89),
+`test:standalone:install`, `test:standalone:independence`, `test:standalone:e2e` (12/12),
+`verify:docs` and `generate_status_summary.py --check` all exited 0.
+[Ledger and commands](reports/PHASE2_PROGRESS.md).
+
+Earlier: 2026-11-26 local Phase 2 standalone verification (`darwin-arm64`: 39/39 unit/PTY tests,
+133/133 Bun shared-module regression tests, `test:standalone:install`, 12/12 `test:standalone:e2e`,
+`test:standalone:independence`), plus real GitHub Actions runs on Phase 0 and Phase 1.
+
+The local Phase 2 criteria were rechecked for the 28 November TUI refresh on `darwin-arm64`.
+[Commands and results](TEST_EVIDENCE.md#2026-11-28--standalone-tui-refresh).
 
 ## Phase 2 — Evidence-first safeguards (Standalone v0.2.0-alpha.2 gate evaluation)
 

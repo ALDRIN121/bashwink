@@ -361,7 +361,11 @@ test("probeModels supports base+/v1 fallback and testProviderConnection verifies
     }
     if (req.url === "/v1/models") {
       res.writeHead(200, { "content-type": "application/json" })
-      res.end(JSON.stringify({ data: [{ id: "test-coder-1" }, { id: "alt-coder" }] }))
+      res.end(
+        JSON.stringify({
+          data: [{ id: "test-coder-1", context_length: 26000 }, { id: "alt-coder" }],
+        }),
+      )
       return
     }
     if (req.url === "/v1/chat/completions") {
@@ -387,6 +391,7 @@ test("probeModels supports base+/v1 fallback and testProviderConnection verifies
     assert.equal(probe.usedFallback, true)
     assert.equal(probe.resolvedBaseURL, `${rootURL}/v1`)
     assert.deepEqual(probe.models, ["test-coder-1", "alt-coder"])
+    assert.equal(probe.contextWindows?.["test-coder-1"], 26000)
 
     const okTest = await testProviderConnection({
       config: makeConfig(srv.baseURL, { kind: "none" }),

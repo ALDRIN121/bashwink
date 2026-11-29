@@ -1,4 +1,4 @@
-# Known limitations: 0.2.0-alpha.2 (standalone Node 22+ alpha)
+# Known limitations: 0.2.0-alpha.3 (standalone Node 22+ alpha)
 
 ## Security model
 

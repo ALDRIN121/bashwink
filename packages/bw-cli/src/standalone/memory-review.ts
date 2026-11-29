@@ -1,0 +1,233 @@
+/**
+ * Memory review queue (BW-023).
+ *
+ * Extracted candidates wait here until a person accepts, edits or rejects them. Nothing in this
+ * module bypasses the review gate: `accept` goes through `commitCandidate`, and `reject` drops the
+ * candidate without ever touching the store, so a rejected item cannot be retrieved afterwards.
+ */
+
+import { createHash } from "node:crypto"
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import path from "node:path"
+import { commitCandidate, type MemoryCandidate } from "./memory-candidates.ts"
+import {
+  scopeMatches,
+  type MemoryProvenance,
+  type MemoryRecord,
+  type MemoryStore,
+  type RepoIdentity,
+} from "./memory.ts"
+
+export const MEMORY_QUEUE_VERSION = 1
+
+export interface QueuedCandidate extends MemoryCandidate {
+  readonly id: string
+  readonly queuedAt: string
+}
+
+export interface MemoryQueue {
+  readonly version: number
+  readonly candidates: readonly QueuedCandidate[]
+}
+
+export type ReviewDecision =
+  | { readonly id: string; readonly action: "accept" }
+  | { readonly id: string; readonly action: "reject" }
+  | {
+      readonly id: string
+      readonly action: "edit"
+      readonly content?: string
+      readonly subject?: string
+    }
+
+export interface ReviewContext {
+  readonly scope: string
+  readonly provenance: MemoryProvenance
+  readonly approvedBy: string
+  readonly evidence: readonly string[]
+  readonly now?: string
+}
+
+export interface BatchResult {
+  readonly queue: MemoryQueue
+  readonly store: MemoryStore
+  readonly accepted: readonly MemoryRecord[]
+  readonly rejected: readonly string[]
+  readonly skipped: readonly { readonly id: string; readonly reason: string }[]
+}
+
+function candidateId(candidate: MemoryCandidate): string {
+  return createHash("sha256")
+    .update(`${candidate.kind}\u0000${candidate.subject}\u0000${candidate.content}`)
+    .digest("hex")
+    .slice(0, 16)
+}
+
+export function emptyQueue(): MemoryQueue {
+  return { version: MEMORY_QUEUE_VERSION, candidates: [] }
+}
+
+export function queuePath(dataDir: string): string {
+  return path.join(dataDir, "memory-candidates.json")
+}
+
+export function readQueue(file: string): MemoryQueue {
+  if (!existsSync(file)) return emptyQueue()
+  const raw = JSON.parse(readFileSync(file, "utf8")) as { version?: unknown; candidates?: unknown }
+  if (raw.version !== MEMORY_QUEUE_VERSION || !Array.isArray(raw.candidates)) {
+    throw new Error(`memory candidate queue is not version ${MEMORY_QUEUE_VERSION}`)
+  }
+  return { version: MEMORY_QUEUE_VERSION, candidates: raw.candidates as QueuedCandidate[] }
+}
+
+export function writeQueue(file: string, queue: MemoryQueue): void {
+  mkdirSync(path.dirname(file), { recursive: true })
+  const temp = `${file}.${process.pid}.tmp`
+  writeFileSync(temp, `${JSON.stringify(queue, null, 2)}\n`, { encoding: "utf8", mode: 0o600 })
+  renameSync(temp, file)
+  chmodSync(file, 0o600)
+}
+
+/** Add extracted candidates. An identical candidate already queued is not duplicated. */
+export function enqueue(
+  queue: MemoryQueue,
+  candidates: readonly MemoryCandidate[],
+  now: string,
+): MemoryQueue {
+  const seen = new Set(queue.candidates.map((candidate) => candidate.id))
+  const added: QueuedCandidate[] = []
+  for (const candidate of candidates) {
+    const id = candidateId(candidate)
+    if (seen.has(id)) continue
+    seen.add(id)
+    added.push({ ...candidate, id, queuedAt: now })
+  }
+  return { version: queue.version, candidates: [...queue.candidates, ...added] }
+}
+
+export function editCandidate(
+  queue: MemoryQueue,
+  id: string,
+  update: { readonly content?: string; readonly subject?: string },
+): MemoryQueue {
+  return {
+    version: queue.version,
+    candidates: queue.candidates.map((candidate) =>
+      candidate.id === id
+        ? {
+            ...candidate,
+            ...(update.content === undefined ? {} : { content: update.content }),
+            ...(update.subject === undefined ? {} : { subject: update.subject }),
+          }
+        : candidate,
+    ),
+  }
+}
+
+/** Applying one decision. Acceptance needs the review context; rejection never touches the store. */
+export function applyDecision(
+  queue: MemoryQueue,
+  store: MemoryStore,
+  decision: ReviewDecision,
+  context: ReviewContext,
+): { queue: MemoryQueue; store: MemoryStore; record?: MemoryRecord; reason?: string } {
+  const candidate = queue.candidates.find((entry) => entry.id === decision.id)
+  if (candidate === undefined) {
+    return { queue, store, reason: `no candidate '${decision.id}' in the review queue` }
+  }
+  if (decision.action === "reject") {
+    return {
+      queue: {
+        version: queue.version,
+        candidates: queue.candidates.filter((e) => e.id !== decision.id),
+      },
+      store,
+    }
+  }
+
+  const edited =
+    decision.action === "edit"
+      ? editCandidate(queue, decision.id, {
+          ...(decision.content === undefined ? {} : { content: decision.content }),
+          ...(decision.subject === undefined ? {} : { subject: decision.subject }),
+        })
+      : queue
+  const effective = edited.candidates.find((entry) => entry.id === decision.id)!
+  if (effective.content.trim() === "" || effective.subject.trim() === "") {
+    return {
+      queue: edited,
+      store,
+      reason: `candidate '${decision.id}' would be empty after editing`,
+    }
+  }
+
+  let committed: ReturnType<typeof commitCandidate>
+  try {
+    committed = commitCandidate(store, effective, {
+      scope: context.scope,
+      provenance: context.provenance,
+      approvedBy: context.approvedBy,
+      evidence: context.evidence,
+      ...(context.now === undefined ? {} : { now: context.now }),
+    })
+  } catch (error) {
+    // A review decision that cannot satisfy the commit gate is reported, not thrown: batch review
+    // must be able to continue past one bad item.
+    return { queue: edited, store, reason: error instanceof Error ? error.message : String(error) }
+  }
+  return {
+    queue: {
+      version: edited.version,
+      candidates: edited.candidates.filter((e) => e.id !== decision.id),
+    },
+    store: committed.store,
+    record: committed.record,
+  }
+}
+
+/** Batch review: apply every decision, reporting rather than throwing on the ones that cannot land. */
+export function reviewBatch(
+  queue: MemoryQueue,
+  store: MemoryStore,
+  decisions: readonly ReviewDecision[],
+  context: ReviewContext,
+): BatchResult {
+  let currentQueue = queue
+  let currentStore = store
+  const accepted: MemoryRecord[] = []
+  const rejected: string[] = []
+  const skipped: { id: string; reason: string }[] = []
+
+  for (const decision of decisions) {
+    const outcome = applyDecision(currentQueue, currentStore, decision, context)
+    currentQueue = outcome.queue
+    currentStore = outcome.store
+    if (outcome.record !== undefined) accepted.push(outcome.record)
+    else if (decision.action === "reject" && outcome.reason === undefined)
+      rejected.push(decision.id)
+    else if (outcome.reason !== undefined) skipped.push({ id: decision.id, reason: outcome.reason })
+  }
+
+  return { queue: currentQueue, store: currentStore, accepted, rejected, skipped }
+}
+
+/** Remove a durable memory. It stops being retrievable immediately. */
+export function deleteMemory(store: MemoryStore, id: string): MemoryStore {
+  return { version: store.version, memories: store.memories.filter((memory) => memory.id !== id) }
+}
+
+/**
+ * What retrieval is allowed to see: reviewed or trusted records for this scope. Unverified
+ * (never reviewed) records and superseded copies never enter a prompt.
+ */
+export function retrievableMemories(
+  store: MemoryStore,
+  identity: RepoIdentity,
+): readonly MemoryRecord[] {
+  return store.memories.filter(
+    (memory) =>
+      scopeMatches(memory.scope, identity) &&
+      memory.superseded !== true &&
+      (memory.trust === "reviewed" || memory.trust === "trusted"),
+  )
+}

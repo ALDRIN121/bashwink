@@ -1682,7 +1682,7 @@ test("approved project memory reaches the model as untrusted context", async () 
       kind: "convention",
       scope: identity.key,
       subject: "token",
-      content: "Run the token refresh test.",
+      content: "Expired authentication tokens break sign-in.",
       provenance: {
         branch: null,
         commit: null,
@@ -1695,7 +1695,12 @@ test("approved project memory reaches the model as untrusted context", async () 
     writeMemoryStore(memoryStorePath(f.paths.data), reviewed)
     let sawMemory = false
     await runTask(
-      { workspace: f.workspace, prompt: "Fix token refresh", trusted: true, config: f.config },
+      {
+        workspace: f.workspace,
+        prompt: "Fix login after the session expires",
+        trusted: true,
+        config: f.config,
+      },
       {
         paths: f.paths,
         env: { ...process.env, TEST_PROVIDER_KEY: "secret-key-abc123456" },
@@ -1703,7 +1708,7 @@ test("approved project memory reaches the model as untrusted context", async () 
         confirmAction: async () => false,
         completeImpl: async (req) => {
           sawMemory = req.messages.some((message) =>
-            message.content.includes("Run the token refresh test."),
+            message.content.includes("Expired authentication tokens break sign-in."),
           )
           return {
             text: "Done",

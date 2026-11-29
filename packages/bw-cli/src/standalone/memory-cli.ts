@@ -109,7 +109,7 @@ function positional(args: readonly string[]): string[] {
 
 function describe(store: MemoryStore, identity: RepoIdentity): string[] {
   const lines = [
-    `Memory store v${store.version} · scope ${identity.key} · ${store.memories.length} record(s)`,
+    `Memory Engine · Memory store v${store.version} · scope ${identity.key} · ${store.memories.length} record(s)`,
   ]
   const retrievable = new Set(retrievableMemories(store, identity).map((memory) => memory.id))
   for (const memory of store.memories) {

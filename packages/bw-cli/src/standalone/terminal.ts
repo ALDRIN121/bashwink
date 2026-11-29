@@ -57,7 +57,7 @@ import {
   verifyEvidenceFile,
 } from "./security.ts"
 import { runMemoryCommand } from "./memory-cli.ts"
-import { createMemoryContextProvider } from "./memory-search.ts"
+import { createMemoryEngine } from "./memory-engine.ts"
 import {
   appendPromptHistory,
   appendTurnToSession,
@@ -531,6 +531,8 @@ export function renderHelp(configDir: string, dataDir: string): string {
     "  bashwink evidence verify Verify the hash-chained evidence.jsonl log",
     "  bashwink evidence export [--run <id>] [--out <file>] [--format json|md]",
     "  bashwink evidence purge --ttl-days <n>",
+    "  bashwink memory [list|edit|accept|accept-all|reject|delete|trust]",
+    "                           Review and manage Memory Engine project notes",
     "  bashwink contract new|show|approve|reject|edit|revise|status",
     "  bashwink proof show [runId] | proof verify [file|runId]",
     "  bashwink --require-contract --max-requests <n> --max-tokens <n> --max-cost-usd <amt> --max-time-ms <ms>",
@@ -3617,7 +3619,7 @@ export async function runStandalone(
                 {
                   paths: resolved,
                   env,
-                  contextProvider: createMemoryContextProvider(resolved.data),
+                  contextProvider: createMemoryEngine({ dataDir: resolved.data }),
                   ...(options.completeImpl ? { completeImpl: options.completeImpl } : {}),
                   onSavePermissionRule: (rule) => {
                     savedRules = saveAlwaysPermissionRule(resolved.config, canonical, rule).rules

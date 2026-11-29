@@ -15,7 +15,8 @@
     "README.md",
     "LICENSE",
     "THIRD_PARTY_NOTICES.txt",
-    "STANDALONE_MANIFEST.json"
+    "STANDALONE_MANIFEST.json",
+    "semantic/"
   ],
   "engines": {
     "node": ">=22.13.0"

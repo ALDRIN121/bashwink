@@ -25,7 +25,7 @@ From the repository root (same command on macOS, Linux, and Windows PowerShell):
 npm run install:local
 ```
 
-This transpiles the zero-dependency standalone bundle using Node.js >=22.13.0, audits the tarball (verifying zero third-party or upstream runtime dependencies), builds `build/standalone/bashwink-0.2.0-alpha.3.tgz`, and installs `bashwink` globally via `npm install -g`.
+This transpiles the standalone bundle using Node.js >=22.13.0, audits the tarball, including the bundled local semantic model, builds `build/standalone/bashwink-0.2.0-alpha.3.tgz`, and installs `bashwink` globally via `npm install -g`.
 
 Verify the installation:
 
@@ -49,6 +49,18 @@ Zero outbound network requests are sent during install, startup, or setup. Cance
 ### 4. Complete your first coding task
 
 After accepting workspace trust (`y` to permit edits/commands; `N` for read-only mode), type a prompt such as `fix the failing test`. Bashwink exposes four built-in tools (`list_files`, `read_file`, `edit_file`, `run_command`), previews diffs before edits, asks before running commands (warning that approved commands run with host access, not an OS sandbox), records a hash-chained evidence log (`bashwink evidence verify`), and reports changed files and actual command exit codes.
+
+### Memory Engine
+
+Memory Engine stores reviewed notes for each project and retrieves relevant notes
+for coding tasks using keyword and local semantic search. Manage notes with
+`bashwink memory`. The bundled embedding model runs locally and loads on demand.
+Stale-memory detection and automatic candidate creation are still in progress.
+
+For integrations, create a Memory Engine with `createMemoryEngine({ dataDir })`
+from `packages/bw-cli/src/standalone/memory-engine.ts` and pass the returned
+provider as `contextProvider` to `runTask`. An optional `semanticRanker` lets
+an integration supply another ranker while retaining project and approval filtering.
 
 ### 5. Uninstall
 
@@ -133,4 +145,4 @@ python3 scripts/verify_bashwink_docs.py --check-manifest
 
 ## License
 
-MIT. See [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.txt](release/npm/THIRD_PARTY_NOTICES.txt) (zero third-party runtime dependencies; attributed MIT ports from OpenCode `c0ad18b` and Pi `b882d08`).
+MIT. See [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.txt](release/npm/THIRD_PARTY_NOTICES.txt) (includes attributed ONNX Runtime, tokenizers, model assets, and MIT ports from OpenCode `c0ad18b` and Pi `b882d08`).

@@ -1,5 +1,37 @@
 # Bashwink — Test Evidence Register
 
+## 2026-11-29 — Memory Engine integration
+
+The standalone CLI now connects the named Memory Engine through
+`createMemoryEngine`, which exposes the existing task-loop context-provider
+interface and allows a semantic ranker to be supplied by an integration.
+`bashwink --help` and `bashwink memory` identify the feature.
+
+On macOS arm64, typecheck, lint, format, documentation audit and status
+summary checks exited 0. The standalone suite exited 0 (135/135), the installed
+package lifecycle exited 0, and installed-terminal E2E exited 0 (12/12). The
+focused engine test covers injection of a replacement ranker and reviewed
+project memory returned as untrusted context.
+
+## 2026-11-29 — Local semantic memory prototype
+
+On macOS arm64 with Node 22.23.2, the bundled ONNX WebAssembly runtime and
+quantized MiniLM model ran locally. The package tarball was approximately 19 MiB.
+Five hand-selected paraphrase fixtures returned the expected note first for 5/5
+semantic searches and 0/5 FTS searches. The 0.2 cutoff was tuned on this fixture,
+so these results do not establish general retrieval quality.
+
+`npm run test:standalone` exited 0 (134/134), `npm run test:standalone:e2e`
+exited 0 (12/12), and `npm run test:standalone:install` exited 0 including a
+model inference from the installed package. Typecheck, lint and format exited 0.
+The clean-copy independence check exited 0. Node 22.23.2 and Bun focused memory tests passed.
+Node 22.13.0 initially failed because its SQLite lacks FTS5; after adding a keyword
+fallback, all six focused search and semantic tests exited 0 on Node 22.13.0.
+The full scoped Bun suite exited 0 (731/731). The task-loop test passed with a
+related memory whose text shares no query terms, proving semantic retrieval reaches
+the model. The model runs only on reviewed, current-repository notes, with keyword
+fallback if inference fails. Semantic vectors are cached only for the process lifetime.
+
 ## 2026-11-29 — BW-024 keyword memory recall
 
 On macOS arm64, Node v22.23.2, the working tree based on `c0674fb` adds a bounded

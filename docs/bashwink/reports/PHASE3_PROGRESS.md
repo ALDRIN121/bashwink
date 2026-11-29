@@ -68,6 +68,15 @@ first-party gate.
 | Unverified memory and skills cannot gain trust automatically | **Partially met.** BW-021 enforces it for memory records (`setMemoryTrust` refuses `trusted` without evidence; parsed stores default to `unverified`). Skills are untouched — BW-027. |
 | ImpactMap reports uncovered dependencies and uncertainty | **Not met.** BW-069 not started. |
 
+## Requested semantic memory follow-up
+
+A bundled, locally executed MiniLM model now augments FTS retrieval for reviewed
+project notes. The implementation, package license notices, Mac tests, and
+five-case exploratory comparison are recorded in `TEST_EVIDENCE.md` and
+`DECISIONS.md`. BW-052 is In progress because its opt-in requirement and
+independent benchmark remain open. Node 22.13's SQLite lacks FTS5 on this Mac,
+so that environment uses a bounded local keyword fallback.
+
 ## Carried-forward Phase 2 items (still open)
 
 - Cross-platform qualification: `linux-x64`, `linux-arm64`, `darwin-x64`, `win32-x64`.

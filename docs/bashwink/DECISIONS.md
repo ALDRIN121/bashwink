@@ -333,3 +333,31 @@ approval prompts show the expanded diff.
 An empty interactive session opens on a width-aware welcome view with workspace, model and trust
 details. Reuse the composer so users can type immediately. The first task replaces the welcome
 view with the transcript, and resuming a session with turns opens on its conversation.
+
+
+## 2026-11-29 — Local semantic memory prototype
+
+The owner requested semantic memory during Phase 3. Hybrid retrieval uses SQLite FTS5
+and locally computed cosine similarity over approved, repository-scoped notes. Quantized
+Xenova/all-MiniLM-L6-v2 (`751bff3`) runs through ONNX Runtime Web 1.31.1's
+single-threaded WebAssembly CPU backend and Hugging Face tokenizers.js 0.2.0.
+The model and runtime ship with the standalone package and inference makes no network
+requests. Vectors are cached in process; SQLite FTS5 is rebuilt in memory at each search.
+Semantic inference loads lazily when reviewed memories exist. Node 22.13's SQLite
+has no FTS5 on the test Mac, so keyword recall uses an in-process token fallback there.
+On inference failure,
+keyword search continues.
+
+On the Mac test host the package was approximately 19 MiB compressed. The model
+file is 22,972,370 bytes (SHA-256 `afdb6f1a0e45b715d0bb9b11772f032c399babd23bfc31fed1c170afc848bdb1`).
+A five-query exploratory comparison selected the expected note first in 5/5 cases
+for semantic search and 0/5 for keyword search. These fixtures were selected to test
+paraphrases, and are not a general benchmark. A same-process comparison on the same Mac using the five fixtures gave MiniLM
+5/5 with 22,972,370 model bytes, 235 ms load and 174 ms for 15 sequential
+inferences. Quantized BGE-small-en-v1.5 (`ea104da`) gave 5/5 with 34,014,426
+model bytes, 146 ms load and 306 ms for 15 inferences using its recommended
+query prefix and CLS pooling. These are single runs, not a broad ranking.
+The 0.2 cosine cutoff was adjusted against these same fixtures and requires
+independent calibration. BW-052 remains
+in progress pending its broader benchmark and opt-in criteria. Freshness detection
+is pending BW-025 and BW-070.

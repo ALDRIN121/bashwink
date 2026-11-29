@@ -108,6 +108,20 @@ function main() {
     );
     const manifest = JSON.parse(readFileSync(path.join(installedPkgRoot, "STANDALONE_MANIFEST.json"), "utf8"));
     assert.equal(manifest.nodeRequired, ">=22.13.0");
+    const semanticModule = path.join(installedPkgRoot, "semantic", "embed.mjs");
+    const semanticProbe = spawnSync(process.execPath, [
+      "--input-type=module",
+      "-e",
+      `import { pathToFileURL } from "node:url";
+       const { similarityScores } = await import(pathToFileURL(process.argv[1]).href);
+       const scores = await similarityScores("Fix login after the session expires", [
+         "Run database migrations",
+         "Expired authentication tokens break sign-in",
+       ]);
+       if (!(scores[1] > scores[0])) process.exit(1);`,
+      semanticModule,
+    ], { env, cwd: workspace, encoding: "utf8" });
+    assert.equal(semanticProbe.status, 0, `Installed semantic model failed: ${semanticProbe.stderr}`);
     const launcherSrc = readFileSync(path.join(installedPkgRoot, "bin", "bashwink.js"), "utf8");
     assert.match(launcherSrc, /minor < 13/);
     if (process.platform !== "win32") {

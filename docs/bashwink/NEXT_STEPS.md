@@ -1,5 +1,9 @@
 # Bashwink next steps
 
+The requested local semantic memory prototype is integrated in the Phase 3 worktree.
+BW-052 remains in progress pending its independent retrieval benchmark and opt-in behavior.
+BW-025/BW-070 stale-memory detection and the broader Phase 3 gate remain open.
+
 **Phase 2 Mac gate re-verified 2026-11-29 at candidate `16a6980` (`codex/macos-phase-2-3`).**
 All nine local checks exited 0 (`test:standalone:e2e` 12/12). Ledger:
 [reports/PHASE2_PROGRESS.md](reports/PHASE2_PROGRESS.md). Phase 3 awaits explicit authorization;

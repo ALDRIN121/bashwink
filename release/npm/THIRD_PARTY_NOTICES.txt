@@ -2,9 +2,14 @@ Bashwink 0.2.0-alpha.3 (standalone Node.js package): third-party notices
 
 Bashwink itself is licensed under the MIT License (see LICENSE).
 
-This standalone alpha tarball ships zero third-party npm runtime dependencies,
-zero Bun binary, zero FFmpeg/OpenTUI native libraries, and zero OpenCode,
-Hermes, or Pi binaries or runtimes.
+This standalone alpha tarball has no npm runtime dependencies and includes local semantic
+retrieval assets. It ships no Bun binary, FFmpeg/OpenTUI native libraries, or
+OpenCode, Hermes, or Pi binaries or runtimes.
+
+Semantic retrieval bundles ONNX Runtime Web 1.31.1 (MIT), Hugging Face
+tokenizers.js 0.2.0 (Apache-2.0), and the quantized Xenova/all-MiniLM-L6-v2
+model (Apache-2.0). See semantic/ONNXRUNTIME-LICENSE.txt,
+semantic/ONNXRUNTIME-THIRD-PARTY.txt and semantic/APACHE-2.0.txt.
 
 Small ported logic units (rewritten in pure TypeScript/Node 22+ built-ins):
 

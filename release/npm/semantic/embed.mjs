@@ -17,7 +17,10 @@ async function setup() {
         JSON.parse(readFileSync(join(directory, "tokenizer_config.json"), "utf8")),
       )
       ort.env.wasm.numThreads = 1
-      ort.env.wasm.wasmPaths = directory + "/"
+      // ONNX Runtime loads its WebAssembly glue with a dynamic import() of this prefix. A bare
+      // path is only a valid specifier on POSIX: on Windows `C:\...` parses as a URL with the
+      // scheme `c:`, which Node's ESM loader rejects. A file:// URL works on every platform.
+      ort.env.wasm.wasmPaths = new URL("./", import.meta.url).href
       const session = await ort.InferenceSession.create(model, { executionProviders: ["wasm"] })
       return { tokenizer, session }
     })()

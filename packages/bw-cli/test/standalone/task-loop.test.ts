@@ -189,7 +189,11 @@ test("a failed git status in a non-git workspace is reported as exploratory", as
       { workspace: f.workspace, prompt: "Check the project", trusted: true, config: f.config },
       {
         paths: f.paths,
-        env: { ...process.env, PATH: process.env.PATH ?? process.env.Path, TEST_PROVIDER_KEY: "secret-val" },
+        env: {
+          ...process.env,
+          PATH: process.env.PATH ?? process.env.Path,
+          TEST_PROVIDER_KEY: "secret-val",
+        },
         confirmAction: async () => true,
         completeImpl: async () => {
           step += 1
@@ -243,7 +247,11 @@ test("approval requests include the proposed action's purpose", async () => {
       },
       {
         paths: f.paths,
-        env: { ...process.env, PATH: process.env.PATH ?? process.env.Path, TEST_PROVIDER_KEY: "secret-val" },
+        env: {
+          ...process.env,
+          PATH: process.env.PATH ?? process.env.Path,
+          TEST_PROVIDER_KEY: "secret-val",
+        },
         confirmAction: async (req) => {
           purposes.push(req.purpose ?? "")
           return false

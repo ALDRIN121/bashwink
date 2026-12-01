@@ -268,7 +268,7 @@ test("the store round-trips on disk with owner-only permissions", () => {
     const loaded = readMemoryStore(file)
     assert.equal(loaded.ok, true)
     if (loaded.ok) assert.deepEqual(loaded.store, store)
-    assert.equal(statSync(file).mode & 0o777, 0o600)
+    if (process.platform !== "win32") assert.equal(statSync(file).mode & 0o777, 0o600)
     assert.match(readFileSync(file, "utf8"), /"version": 1/)
 
     // A missing store is empty, not an error.

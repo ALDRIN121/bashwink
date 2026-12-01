@@ -73,7 +73,7 @@ test("a verifier report is tagged independent and records what it read", () => {
 
     assert.ok(reportPath.startsWith(f.verifierDir))
     assert.ok(existsSync(reportPath))
-    assert.equal(statSync(reportPath).mode & 0o777, 0o600)
+    if (process.platform !== "win32") assert.equal(statSync(reportPath).mode & 0o777, 0o600)
     const written = JSON.parse(readFileSync(reportPath, "utf8")) as { independent?: boolean }
     assert.equal(written.independent, true, "the tag survives the round-trip")
   } finally {

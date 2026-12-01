@@ -228,7 +228,7 @@ Interactive commands inside `bashwink`: `/setup`, `/trust`, `/help`, `/exit` (`C
 
 - **Explicit provider setup (`standalone.json`):** No provider or model is selected automatically from `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `CMD_API_KEY`, or external `~/.opencode` / `~/.hermes` / `~/.pi` files. Zero outbound connections happen during install, launch, setup, or cancellation.
 - **Credentials without key storage:** Config stores either no key (`kind: "none"`), an env variable name (`kind: "env"`), or a key file path (`kind: "file"`). Shell commands run via `shell: false` with provider and secret env vars scrubbed, and literal secrets redacted before hashing into `evidence.jsonl`.
-- **Budgets & loop protection:** Pre-flight checks before each model request enforce `maxRequests`, `maxOutputTokens` remaining allowance (`maxOutputTokens - totalOutput`), and `maxCostUsd` (requiring declared pricing, accounting for estimated input cost + remaining output allowance), plus stopping after 3 consecutive identical tool failures.
+- **Budgets and loop protection.** Bashwink checks request, token, and elapsed-time budgets before sending model requests. It also stops after three consecutive identical tool failures. Configure dollar limits with your provider.
 - **Future integrations cleanly decoupled:** [task-loop.ts](packages/bw-cli/src/standalone/task-loop.ts) emits typed `TaskEvent`s and accepts an optional workspace-scoped `ContextProvider` (filtering foreign workspaces and labeling retrieved context untrusted) independently of [terminal.ts](packages/bw-cli/src/standalone/terminal.ts) and [provider.ts](packages/bw-cli/src/standalone/provider.ts).
 - **Evidence log:** `EvidenceRecorder` appends hash-chained tool and model records to `evidence.jsonl` under `$BASHWINK_HOME/data/evidence` (or your platform data directory). Hash chaining detects in-place corruption or reordering, not tail truncation or rewriting by the same OS user.
 
@@ -237,7 +237,7 @@ Interactive commands inside `bashwink`: `/setup`, `/trust`, `/help`, `/exit` (`C
 Contributing? Read [CONTRIBUTING.md](CONTRIBUTING.md) first — claim the issue, then code.
 
 ```sh
-npm run test:standalone               # Unit, provider, scope, and cost-cap regression tests
+npm run test:standalone               # Unit, provider, scope, and budget regression tests
 npm run test:standalone:install       # Tarball build, audit, space prefix, upgrade, corrupt tarball, uninstall
 npm run test:standalone:e2e           # PTY/ConPTY onboarding, egress probe, Git red->green, decline, exit 9, Ctrl+C
 npm run test:standalone:independence  # Clean clone omitting vendor/, node_modules/, build/, OpenCode, Hermes, Pi, Bun

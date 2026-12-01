@@ -193,23 +193,6 @@ export function parseStandaloneConfig(raw: string): StandaloneConfig {
     throw new StandaloneConfigError("Config credential reference is invalid.")
   }
 
-  let price: StandaloneConfig["price"]
-  if (obj["price"] !== undefined) {
-    if (typeof obj["price"] !== "object" || obj["price"] === null) {
-      throw new StandaloneConfigError("Config price must be an object when present.")
-    }
-    const p = obj["price"] as Record<string, unknown>
-    if (
-      typeof p["inputUsdPer1M"] !== "number" ||
-      typeof p["outputUsdPer1M"] !== "number" ||
-      p["inputUsdPer1M"] < 0 ||
-      p["outputUsdPer1M"] < 0
-    ) {
-      throw new StandaloneConfigError("Config price fields must be non-negative numbers.")
-    }
-    price = { inputUsdPer1M: p["inputUsdPer1M"], outputUsdPer1M: p["outputUsdPer1M"] }
-  }
-
   let providerId: string | undefined
   if (obj["providerId"] !== undefined) {
     if (typeof obj["providerId"] !== "string" || !/^[a-z0-9._-]{1,64}$/i.test(obj["providerId"])) {
@@ -316,7 +299,6 @@ export function parseStandaloneConfig(raw: string): StandaloneConfig {
     credential,
     ...(headers === undefined ? {} : { headers }),
     updatedAt: typeof obj["updatedAt"] === "string" ? obj["updatedAt"] : new Date(0).toISOString(),
-    ...(price === undefined ? {} : { price }),
     ...(connectionStatus === undefined ? {} : { connectionStatus }),
     ...(lastVerifiedAt === undefined ? {} : { lastVerifiedAt }),
     ...(lastTest === undefined ? {} : { lastTest }),
@@ -351,7 +333,6 @@ export function saveStandaloneConfig(configDirectory: string, config: Standalone
     credential: config.credential,
     ...(config.headers === undefined ? {} : { headers: config.headers }),
     updatedAt: config.updatedAt,
-    ...(config.price === undefined ? {} : { price: config.price }),
     ...(config.connectionStatus === undefined ? {} : { connectionStatus: config.connectionStatus }),
     ...(config.lastVerifiedAt === undefined ? {} : { lastVerifiedAt: config.lastVerifiedAt }),
     ...(config.lastTest === undefined ? {} : { lastTest: config.lastTest }),

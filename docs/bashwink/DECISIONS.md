@@ -1,5 +1,14 @@
 # Bashwink — Architecture Decision Log
 
+## 2026-12-01 — Standalone dollar budgets
+
+Keep standalone runtime budgets for request count, tokens, and elapsed time. Use
+provider billing settings to enforce dollar limits. Remove the model pricing
+configuration and estimated dollar totals from new standalone runs. Older
+profiles load without their pricing entry, and existing session and run records
+remain readable. Reject obsolete standalone dollar-limit settings before a
+provider request so a previously capped invocation fails predictably.
+
 ## 2026-11-29 — Model context targets
 
 Use 60% of the active model's reported or explicitly configured context window as the estimated per-request compaction target. When the window is unknown, use a 256,000-token target. Discovery remains user initiated, and the selected model's reported window is stored with its configuration. The per-task input-token budget remains a separate cumulative limit. Token estimates and provider metadata are not verified tokenizer or capacity guarantees.

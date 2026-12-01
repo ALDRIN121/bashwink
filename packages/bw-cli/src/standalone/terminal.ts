@@ -9,7 +9,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { createInterface, type Interface as ReadlineInterface } from "node:readline/promises"
 import { ensurePaths } from "../paths.ts"
-import { LimitConfigError, parseLimits } from "../usage-guard.ts"
+import { LimitConfigError } from "../usage-guard.ts"
 import {
   formatDestination,
   inspectLegacyOpenAiProviders,
@@ -77,7 +77,12 @@ import {
   type FileCheckpoint,
   type SessionRecord,
 } from "./session.ts"
-import { DEFAULT_TASK_BUDGETS, runTask, type ApprovalRequest } from "./task-loop.ts"
+import {
+  DEFAULT_TASK_BUDGETS,
+  parseStandaloneLimits,
+  runTask,
+  type ApprovalRequest,
+} from "./task-loop.ts"
 import { PROVIDER_CATALOG, findProviderPreset, type ProviderPreset } from "./provider-catalog.ts"
 import {
   CURSOR_SHOW,
@@ -535,7 +540,7 @@ export function renderHelp(configDir: string, dataDir: string): string {
     "                           Review and manage Memory Engine project notes",
     "  bashwink contract new|show|approve|reject|edit|revise|status",
     "  bashwink proof show [runId] | proof verify [file|runId]",
-    "  bashwink --require-contract --max-requests <n> --max-tokens <n> --max-cost-usd <amt> --max-time-ms <ms>",
+    "  bashwink --require-contract --max-requests <n> --max-tokens <n> --max-time-ms <ms>",
     "  bashwink --version       Print version",
     "  bashwink --help          Print this help",
     "  BASHWINK_CONTEXT_WINDOW_TOKENS  Override the model context window (compaction target: 60%)",
@@ -1774,7 +1779,6 @@ export async function runModelPicker(
           : {}),
       credential: existing.credential,
       ...(existing.headers === undefined ? {} : { headers: existing.headers }),
-      ...(existing.price === undefined ? {} : { price: existing.price }),
       connectionStatus: "unverified",
       updatedAt: new Date().toISOString(),
     }
@@ -2072,7 +2076,6 @@ function renderTaskOutcome(result: TaskResult, io: TerminalIO): void {
   }
   io.write(
     `  ${style.muted("Usage")}     ${result.requests} request(s), ${result.usage.inputTokens} in / ${result.usage.outputTokens} out tokens` +
-      (result.usage.costUsd !== undefined ? `, est. $${result.usage.costUsd.toFixed(6)}` : "") +
       "\n",
   )
   io.write(`  ${style.dim(`Evidence  ${result.evidenceFile}`)}\n`)
@@ -2425,7 +2428,6 @@ function parseTopLevelRunOptions(
   let maxTotalTokens: number | undefined
   let maxOutputTokens: number | undefined
   let maxInputTokens: number | undefined
-  let maxCostUsd: number | undefined
   let maxTimeMs: number | undefined
   let requireContract = false
 
@@ -2449,7 +2451,7 @@ function parseTopLevelRunOptions(
       const { val, step } = readVal(i, "--max-requests")
       i += step
       envMap["BASHWINK_MAX_REQUESTS"] = val
-      const parsed = parseLimits(envMap)
+      const parsed = parseStandaloneLimits(envMap)
       maxRequests = parsed.requests ?? 1_000_000
       continue
     }
@@ -2457,7 +2459,7 @@ function parseTopLevelRunOptions(
       const { val, step } = readVal(i, "--max-tokens")
       i += step
       envMap["BASHWINK_MAX_TOKENS"] = val
-      maxTotalTokens = parseLimits(envMap).tokens
+      maxTotalTokens = parseStandaloneLimits(envMap).tokens
       continue
     }
     if (a === "--max-total-tokens" || a.startsWith("--max-total-tokens=")) {
@@ -2479,23 +2481,21 @@ function parseTopLevelRunOptions(
       continue
     }
     if (a === "--max-cost-usd" || a.startsWith("--max-cost-usd=")) {
-      const { val, step } = readVal(i, "--max-cost-usd")
-      i += step
-      envMap["BASHWINK_MAX_COST_USD"] = val
-      maxCostUsd = parseLimits(envMap).costUsd
-      continue
+      throw new LimitConfigError(
+        "--max-cost-usd is no longer supported in standalone Bashwink. Use request, token, or time limits.",
+      )
     }
     if (a === "--max-time-ms" || a.startsWith("--max-time-ms=")) {
       const { val, step } = readVal(i, "--max-time-ms")
       i += step
       envMap["BASHWINK_MAX_TIME_MS"] = val
-      maxTimeMs = parseLimits(envMap).timeMs
+      maxTimeMs = parseStandaloneLimits(envMap).timeMs
       continue
     }
     positional.push(a)
   }
 
-  const envLimits = parseLimits(envMap)
+  const envLimits = parseStandaloneLimits(envMap)
   const envOutTok = env["BASHWINK_MAX_OUTPUT_TOKENS"]
     ? parsePositiveIntFlag(env["BASHWINK_MAX_OUTPUT_TOKENS"], "BASHWINK_MAX_OUTPUT_TOKENS")
     : undefined
@@ -2527,11 +2527,6 @@ function parseTopLevelRunOptions(
       ? { maxInputTokens }
       : envInTok !== undefined
         ? { maxInputTokens: envInTok }
-        : {}),
-    ...(maxCostUsd !== undefined
-      ? { maxCostUsd }
-      : env["BASHWINK_MAX_COST_USD"] && envLimits.costUsd !== undefined
-        ? { maxCostUsd: envLimits.costUsd }
         : {}),
     ...(maxTimeMs !== undefined
       ? { maxElapsedMs: maxTimeMs }
@@ -3206,7 +3201,6 @@ export async function runStandalone(
                 : { contextWindow: activeConfig.contextWindow }),
               credential: activeConfig.credential,
               ...(activeConfig.headers === undefined ? {} : { headers: activeConfig.headers }),
-              ...(activeConfig.price === undefined ? {} : { price: activeConfig.price }),
               connectionStatus: outcome.connectionStatus,
               ...(outcome.lastVerifiedAt === undefined
                 ? {}
@@ -3392,7 +3386,6 @@ export async function runStandalone(
             ...(cfg.contextWindow === undefined ? {} : { contextWindow: cfg.contextWindow }),
             credential: cfg.credential,
             ...(cfg.headers === undefined ? {} : { headers: cfg.headers }),
-            ...(cfg.price === undefined ? {} : { price: cfg.price }),
             connectionStatus: outcome.connectionStatus,
             ...(outcome.lastVerifiedAt === undefined
               ? {}

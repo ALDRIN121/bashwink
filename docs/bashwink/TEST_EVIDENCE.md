@@ -1,5 +1,29 @@
 # Bashwink — Test Evidence Register
 
+## 2026-12-01 — Standalone dollar cap removal
+
+The standalone CLI and task loop reject obsolete dollar caps before requesting
+a model. The regression tests reproduced the prior acceptance of the flag and
+programmatic limit and the prior loading of pricing from saved profiles. All
+three cases passed after the removal. The built package returned exit 2 for the
+old flag and environment variable with no task state written. Its help returned
+exit 0 and listed request, token, and time limits.
+
+On Apple Silicon with Node 22.23.2 and Bun 1.4.4:
+
+| Command | Exit | Observed result |
+| --- | ---: | --- |
+| `npm run test:standalone` | 0 | 138 passed, 0 failed, 0 skipped |
+| `npm run test:standalone:install` | 0 | Install lifecycle passed |
+| `npm run test:standalone:independence` | 0 | Standalone install and coding without the vendored engine passed |
+| `npm run test:standalone:e2e` | 0 | 12/12 real PTY scenarios passed |
+| `bun run test:cli` | 0 | 646 passed, 0 failed |
+| `bun run test:evidence` | 0 | 89 passed, 0 failed |
+| `bun run typecheck`, `lint`, `lint:gate`, `format`, `verify:docs` | 0 | Passed, including the six lint-gate checks |
+| `bun run test` | 130 | Stopped after vendored engine dependency errors and test timeouts |
+
+Hosted platform and live-provider qualification remain open.
+
 ## 2026-11-29 — Memory Engine integration
 
 The standalone CLI now connects the named Memory Engine through

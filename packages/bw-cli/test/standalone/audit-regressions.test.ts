@@ -1140,29 +1140,30 @@ test("Issues #92, #93, #105, #106, #107: budget bounds, incomplete SSE/finishRea
     assert.equal(guardBudgetRes.outcome, "budget_stopped")
     assert.equal(readFileSync(path.join(f.workspace, "guard-target.txt"), "utf8"), "before\n")
 
-    // #92b: final reply exceeding maxCostUsd must return budget_stopped, NOT completed
-    const overCostFinal = await runTask(
+    // #92b: a final reply exceeding its output token budget stops the task.
+    const overBudgetFinal = await runTask(
       {
         workspace: f.workspace,
         prompt: "hi",
         trusted: true,
-        config: { ...f.config, price: { inputUsdPer1M: 1000, outputUsdPer1M: 1000 } },
-        budgets: { maxCostUsd: 0.5 },
+        config: f.config,
+        budgets: { maxOutputTokens: 100 },
       },
       {
         paths: f.paths,
         env: f.env,
         confirmAction: async () => "once",
         completeImpl: async () => ({
-          text: "expensive final answer",
+          text: "over-budget final answer",
           finishReason: "stop",
           toolCalls: [],
           toolInputErrors: [],
-          usage: { inputTokens: 400, outputTokens: 200, costUsd: 0.6 },
+          usage: { inputTokens: 400, outputTokens: 200 },
         }),
       },
     )
-    assert.equal(overCostFinal.outcome, "budget_stopped")
+    assert.equal(overBudgetFinal.outcome, "budget_stopped")
+    assert.match(overBudgetFinal.stopReason ?? "", /output token budget/i)
 
     // #93a: finishReason="unknown" with tool call must fail closed before writing file
     const unknownRes = await runTask(

@@ -28,5 +28,5 @@ Historical Phase 0 and Phase 1 checkmarks stay unchanged for the recorded fork s
 | `BW-014` / `BW-015` | OpenCode plugin hooks -> `evidence.jsonl` | Standalone tool loop -> `EvidenceRecorder` (`evidence.jsonl` + per-run record JSON) |
 | `BW-017` | Proof-of-work terminal summary | Rendered changed files, command exits, test status disclosure at task end |
 | `BW-018` / `BW-059` | Plugin `execute.before` scope fence + denials | Pre-execution scope/trust/protected-path/destructive-command checks in `tools.ts` |
-| `BW-075` / `BW-076` | Server SSE ledger (`usage-guard.ts`) | Pre-request request/token/cost budget caps + identical-failure stop inside `task-loop.ts` |
+| `BW-075` / `BW-076` | Server SSE ledger (`usage-guard.ts`) | Pre-request request, token, and elapsed-time limits plus identical-failure stops in `task-loop.ts` |
 | `BW-091` | `opencode.json` translation via `auth add` | Standalone `standalone.json` setup, explicit key-ref resolution, zero secret leaks |

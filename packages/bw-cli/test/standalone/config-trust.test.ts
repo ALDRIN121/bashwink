@@ -27,6 +27,7 @@ import {
 import {
   sanitizeTerminalText,
   runInteractiveSetup,
+  runStandalone,
   type TerminalIO,
 } from "../../src/standalone/terminal.ts"
 import type { StandaloneConfig } from "../../src/standalone/types.ts"
@@ -55,6 +56,48 @@ function scriptedIO(answers: (string | null)[]): {
     stderr: () => err,
   }
 }
+
+test("standalone refuses removed spending caps before a provider request", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "bw-removed-spending-cap-"))
+  try {
+    for (const invocation of [
+      { argv: ["--max-cost-usd", "1"], env: {} },
+      { argv: ["--max-cost-usd=1"], env: {} },
+      { argv: [], env: { BASHWINK_MAX_COST_USD: "1" } },
+    ]) {
+      const terminal = scriptedIO([null])
+      const code = await runStandalone(invocation.argv, {
+        cwd: dir,
+        env: { BASHWINK_HOME: dir, ...invocation.env },
+        io: terminal.io,
+        completeImpl: async () => assert.fail("an obsolete cap must prevent provider requests"),
+      })
+      assert.equal(code, 2)
+      assert.match(terminal.stderr(), /no longer supported/i)
+    }
+    const help = scriptedIO([])
+    assert.equal(await runStandalone(["--help"], { cwd: dir, env: {}, io: help.io }), 0)
+    assert.doesNotMatch(help.stdout(), /--max-cost-usd/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("older standalone profiles load without carrying forward model pricing", () => {
+  const profile = parseStandaloneConfig(
+    JSON.stringify({
+      version: 1,
+      endpointType: "local",
+      baseURL: "http://127.0.0.1:8080/v1",
+      model: "model",
+      credential: { kind: "none" },
+      updatedAt: "2026-12-01T00:00:00.000Z",
+      price: { inputUsdPer1M: 1, outputUsdPer1M: 2 },
+    }),
+  )
+  assert.equal(profile.model, "model")
+  assert.equal("price" in profile, false)
+})
 
 test("normalizeBaseURL enforces HTTPS for hosted endpoints and allows loopback HTTP for local", () => {
   assert.equal(

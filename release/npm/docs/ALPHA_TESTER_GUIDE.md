@@ -47,7 +47,7 @@ Inside any project folder, run `bashwink`. Confirm workspace trust (`y` to enabl
   - `bashwink contract approve --by "<your-name>"`
   - `bashwink contract show` / `bashwink contract revise --reason "..."`
   - Launch with `bashwink --require-contract` to enforce contract approval before any model call.
-- **Pre-request budgets:** `--max-requests <n>`, `--max-tokens <n>`, `--max-cost-usd <amt>`, `--max-time-ms <ms>` (or `BASHWINK_MAX_*` env vars). Stops cleanly before launching a paid call past budget, and stops repeated identical failure/no-progress loops while preserving edits.
+- Set request, token, and time budgets with `--max-requests <n>`, `--max-tokens <n>`, and `--max-time-ms <ms>`, or the corresponding `BASHWINK_MAX_REQUESTS`, `BASHWINK_MAX_TOKENS`, and `BASHWINK_MAX_TIME_MS` environment variables. Bashwink checks these limits before sending model requests and stops repeated failures while preserving edits. Set any dollar limit at your provider.
 - **Proof & Evidence:**
   - `bashwink proof show [runId]` and `bashwink proof verify [runId|file]`
   - `bashwink evidence verify`

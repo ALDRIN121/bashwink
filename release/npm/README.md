@@ -20,7 +20,7 @@ npm run install:local
 
 **Requirements:** Node.js `>=22.13.0` and npm `>=10` on `darwin-arm64`. Zero OpenCode, Hermes, Pi, or Bun installation is needed.
 
-**Security & Proof Model:** Approved edits and commands run with your user permissions (**not an OS sandbox**). Bashwink enforces workspace trust (read-only until approved), diff preview before every edit, `TestGuard` integrity checks (blocking auto-approval / `Always allow` on test deletion, `.skip`, `.only`, or weakened assertions), `ScopeFence` contract boundaries, command confirmation with compound-argument (`--flag=path`, `~/`) credential protection, nonce-escaped `TrustZones`, credential scrubbing across `evidence.jsonl` / `sessions/` / `runs/`, pre-request token/cost/time caps (`BudgetPilot`), `ClaimGuard` (`verified` vs `done_unverified` / `inconclusive`), and hash-chained logs (`bashwink evidence verify`).
+**Security & Proof Model:** Approved edits and commands run with your user permissions (**not an OS sandbox**). Bashwink enforces workspace trust (read-only until approved), diff preview before every edit, `TestGuard` integrity checks (blocking auto-approval / `Always allow` on test deletion, `.skip`, `.only`, or weakened assertions), `ScopeFence` contract boundaries, command confirmation with compound-argument (`--flag=path`, `~/`) credential protection, nonce-escaped `TrustZones`, credential scrubbing across `evidence.jsonl` / `sessions/` / `runs/`, pre-request limits on requests, tokens, and elapsed time (`BudgetPilot`), `ClaimGuard` (`verified` vs `done_unverified` / `inconclusive`), and hash-chained logs (`bashwink evidence verify`).
 
 First checks & workflows:
 - `bashwink --version` & `bashwink doctor`

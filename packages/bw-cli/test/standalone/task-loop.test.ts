@@ -52,7 +52,6 @@ function setupFixture(opts: { trusted?: boolean; files?: Record<string, string> 
     model: "script-model",
     credential: { kind: "env", variable: "TEST_PROVIDER_KEY" },
     updatedAt: "2026-11-25T00:00:00.000Z",
-    price: { inputUsdPer1M: 1, outputUsdPer1M: 2 },
   }
   return {
     root,
@@ -902,7 +901,39 @@ test("declined edit leaves file untouched, untrusted workspace blocks writes/com
   }
 })
 
-test("runTask enforces maxRequests, maxCostUsd (with and without price), and repeated-failure stop", async () => {
+test("runTask rejects obsolete dollar limits before making a request", async () => {
+  const f = setupFixture()
+  try {
+    const legacyBudgets = { maxRequests: 2, maxCostUsd: 1 }
+    for (const invocation of [
+      { budgets: legacyBudgets, env: {} },
+      { budgets: { maxRequests: 2 }, env: { BASHWINK_MAX_COST_USD: "1" } },
+    ]) {
+      const result = await runTask(
+        {
+          workspace: f.workspace,
+          prompt: "Explain the project",
+          trusted: true,
+          config: f.config,
+          budgets: invocation.budgets,
+        },
+        {
+          paths: f.paths,
+          env: { ...process.env, TEST_PROVIDER_KEY: "local-fixture-key", ...invocation.env },
+          confirmAction: async () => false,
+          completeImpl: async () => assert.fail("usage limits must be validated before a request"),
+        },
+      )
+      assert.equal(result.outcome, "budget_stopped")
+      assert.equal(result.requests, 0)
+      assert.match(result.stopReason ?? "", /no longer supported/i)
+    }
+  } finally {
+    f.cleanup()
+  }
+})
+
+test("runTask enforces maxRequests and the repeated-failure stop", async () => {
   const f = setupFixture({ files: { "a.txt": "hello\n" } })
   try {
     // 1. maxRequests stop
@@ -934,63 +965,7 @@ test("runTask enforces maxRequests, maxCostUsd (with and without price), and rep
     assert.equal(reqStop.requests, 2)
     assert.match(reqStop.stopReason ?? "", /request limit/i)
 
-    // 2. maxCostUsd rejected immediately when config has no declared price (0 outbound requests)
-    const { price: _droppedPrice, ...noPriceConfig } = f.config
-    void _droppedPrice
-    let noPriceRequests = 0
-    const noPriceStop = await runTask(
-      {
-        workspace: f.workspace,
-        prompt: "cost",
-        trusted: true,
-        config: noPriceConfig,
-        budgets: { maxCostUsd: 0.01 },
-      },
-      {
-        paths: f.paths,
-        env: { ...process.env, TEST_PROVIDER_KEY: "k" },
-        confirmAction: async () => true,
-        completeImpl: async () => {
-          noPriceRequests += 1
-          return { text: "never", finishReason: "stop", toolCalls: [], toolInputErrors: [] }
-        },
-      },
-    )
-    assert.equal(noPriceStop.outcome, "budget_stopped")
-    assert.equal(noPriceRequests, 0)
-    assert.match(noPriceStop.stopReason ?? "", /declares no price/i)
-
-    // 3. maxCostUsd stops before next request when accumulated cost reaches budget
-    let costCalls = 0
-    const costStop = await runTask(
-      {
-        workspace: f.workspace,
-        prompt: "cost",
-        trusted: true,
-        config: f.config,
-        budgets: { maxCostUsd: 0.005 },
-      },
-      {
-        paths: f.paths,
-        env: { ...process.env, TEST_PROVIDER_KEY: "k" },
-        confirmAction: async () => true,
-        completeImpl: async () => {
-          costCalls += 1
-          return {
-            text: "",
-            finishReason: "tool_calls",
-            toolCalls: [{ id: `c-${costCalls}`, name: "list_files", input: {} }],
-            toolInputErrors: [],
-            usage: { inputTokens: 1000, outputTokens: 2000, costUsd: 0.006 },
-          }
-        },
-      },
-    )
-    assert.equal(costStop.outcome, "budget_stopped")
-    assert.equal(costCalls, 1)
-    assert.match(costStop.stopReason ?? "", /cost budget/i)
-
-    // 4. 3 identical consecutive failures stop the loop
+    // Three identical consecutive failures stop the loop.
     let failStep = 0
     const failStop = await runTask(
       {
@@ -1025,103 +1000,18 @@ test("runTask enforces maxRequests, maxCostUsd (with and without price), and rep
   }
 })
 
-test("cost-cap regression: accounts for input cost and remaining output allowance before every request", async () => {
+test("each request gets only the remaining output token allowance", async () => {
   const f = setupFixture({ files: { "a.txt": "hello\n" } })
   try {
-    // Regression 1: Previously ignored input cost + worst-case output allowance caused overrun before request 1.
-    // Prompt + system + tools ~= 900 tokens; at $10/1M input that's ~$0.009 + 200 * $20/1M ($0.004) = ~$0.013 > $0.010.
-    const highInputConfig: StandaloneConfig = {
-      ...f.config,
-      price: { inputUsdPer1M: 10, outputUsdPer1M: 20 },
-    }
-    let req1Calls = 0
-    const stopBeforeReq1 = await runTask(
-      {
-        workspace: f.workspace,
-        prompt: `inspect this codebase carefully ${"details ".repeat(60)}`,
-        trusted: true,
-        config: highInputConfig,
-        budgets: { maxOutputTokens: 200, maxCostUsd: 0.01 },
-      },
-      {
-        paths: f.paths,
-        env: { ...process.env, TEST_PROVIDER_KEY: "k" },
-        confirmAction: async () => true,
-        completeImpl: async () => {
-          req1Calls += 1
-          return { text: "overran", finishReason: "stop", toolCalls: [], toolInputErrors: [] }
-        },
-      },
-    )
-    assert.equal(stopBeforeReq1.outcome, "budget_stopped")
-    assert.equal(req1Calls, 0)
-    assert.match(stopBeforeReq1.stopReason ?? "", /cost budget/i)
-
-    // Regression 2 (EX-05): Remaining cost after step 1 + step 2 input cost fits a REDUCED output cap (< 80),
-    // so step 2 runs with the affordable cap rather than prematurely aborting; then stops when budget is too small for 1 token.
-    const stepSeenMaxOutput: (number | undefined)[] = []
-    let stepCalls = 0
-    const multiStepConfig: StandaloneConfig = {
-      ...f.config,
-      price: { inputUsdPer1M: 2, outputUsdPer1M: 10 },
-    }
-    const multiStop = await runTask(
-      {
-        workspace: f.workspace,
-        prompt: "stepped budget",
-        trusted: true,
-        config: multiStepConfig,
-        budgets: { maxOutputTokens: 300, maxCostUsd: 0.0084 },
-      },
-      {
-        paths: f.paths,
-        env: { ...process.env, TEST_PROVIDER_KEY: "k" },
-        confirmAction: async () => true,
-        completeImpl: async (req) => {
-          stepCalls += 1
-          stepSeenMaxOutput.push(req.maxOutputTokens)
-          if (stepCalls === 1) {
-            return {
-              text: "",
-              finishReason: "tool_calls",
-              toolCalls: [{ id: `s-${stepCalls}`, name: "list_files", input: {} }],
-              toolInputErrors: [],
-              usage: { inputTokens: 1650, outputTokens: 220, costUsd: 0.0055 },
-            }
-          }
-          return {
-            text: "",
-            finishReason: "tool_calls",
-            toolCalls: [{ id: `s-${stepCalls}`, name: "list_files", input: {} }],
-            toolInputErrors: [],
-            usage: { inputTokens: 1650, outputTokens: 25, costUsd: 0.0025 },
-          }
-        },
-      },
-    )
-    assert.equal(stepCalls, 2)
-    assert.equal(stepSeenMaxOutput[0], 300)
-    assert.ok((stepSeenMaxOutput[1] ?? 999) > 0 && (stepSeenMaxOutput[1] ?? 999) < 80)
-    assert.equal(multiStop.outcome, "budget_stopped")
-
-    // Regression 3: When step 2 DOES fit within maxCostUsd using REMAINING allowance (40 left out of 100),
-    // it receives remaining allowance (40, not 100) rather than over-reserving total 100.
     const shrunkMaxOutput: (number | undefined)[] = []
     let fitStep = 0
-    const fitConfig: StandaloneConfig = {
-      ...f.config,
-      price: { inputUsdPer1M: 1, outputUsdPer1M: 100 },
-    }
-    // 100 * $100/1M = $0.010; with budget $0.012:
-    // step 1: $0.001 input + $0.010 (100 out) = $0.011 <= $0.012 -> runs with maxOutputTokens=100; actual output=60 ($0.0061 spent)
-    // step 2 remaining out = 40 ($0.0040); $0.0061 + ~$0.0011 + $0.0040 = $0.0112 <= $0.012 -> runs with maxOutputTokens=40!
     const fitRes = await runTask(
       {
         workspace: f.workspace,
         prompt: "shrunk remaining allowance",
         trusted: true,
-        config: fitConfig,
-        budgets: { maxOutputTokens: 100, maxCostUsd: 0.012 },
+        config: f.config,
+        budgets: { maxOutputTokens: 100 },
       },
       {
         paths: f.paths,
@@ -1136,7 +1026,7 @@ test("cost-cap regression: accounts for input cost and remaining output allowanc
               finishReason: "tool_calls",
               toolCalls: [{ id: "f1", name: "list_files", input: {} }],
               toolInputErrors: [],
-              usage: { inputTokens: 100, outputTokens: 60, costUsd: 0.0061 },
+              usage: { inputTokens: 100, outputTokens: 60 },
             }
           }
           return {
@@ -1144,7 +1034,7 @@ test("cost-cap regression: accounts for input cost and remaining output allowanc
             finishReason: "stop",
             toolCalls: [],
             toolInputErrors: [],
-            usage: { inputTokens: 150, outputTokens: 20, costUsd: 0.00215 },
+            usage: { inputTokens: 150, outputTokens: 20 },
           }
         },
       },

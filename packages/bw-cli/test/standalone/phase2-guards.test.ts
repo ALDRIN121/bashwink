@@ -68,7 +68,6 @@ function setupWorkspace(
     model: "script-model",
     credential: { kind: "env", variable: "TEST_PROVIDER_KEY" },
     updatedAt: "2026-11-26T00:00:00.000Z",
-    price: { inputUsdPer1M: 1, outputUsdPer1M: 2 },
   }
   return {
     root,
@@ -146,19 +145,15 @@ test("BW-075: pre-request budgets enforce Guardian caps, omitted usage fallback,
     assert.equal(confirmPrompts, 1)
     assert.equal(res1.guardianRequests, 1)
 
-    // 2. Omitted usage still triggers fallback cost estimation & stops before exceeding maxCostUsd on step 2
+    // 2. Missing provider usage is estimated and still counts toward the output token budget.
     let noUsageTurns = 0
-    const expensiveConfig: StandaloneConfig = {
-      ...f.config,
-      price: { inputUsdPer1M: 5000, outputUsdPer1M: 10000 },
-    }
     const res2 = await runTask(
       {
         workspace: f.workspace,
         prompt: "inspect app.js",
         trusted: true,
-        config: expensiveConfig,
-        budgets: { maxOutputTokens: 20, maxCostUsd: 10.0 },
+        config: f.config,
+        budgets: { maxOutputTokens: 20 },
       },
       {
         paths: f.paths,
@@ -176,9 +171,12 @@ test("BW-075: pre-request budgets enforce Guardian caps, omitted usage fallback,
         },
       },
     )
-    assert.equal(res2.usage.costEstimated, true)
-    assert.ok((res2.usage.estimatedCostUsd ?? 0) > 0)
+    assert.equal(noUsageTurns, 1)
+    assert.ok(res2.usage.inputTokens > 0)
+    assert.ok(res2.usage.outputTokens > 20)
+    assert.equal(res2.usage.totalTokens, res2.usage.inputTokens + res2.usage.outputTokens)
     assert.equal(res2.outcome, "budget_stopped")
+    assert.match(res2.stopReason ?? "", /output token budget/i)
 
     // 3. maxElapsedMs stops long task cleanly without running unbounded turns
     const res3 = await runTask(

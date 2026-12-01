@@ -15,11 +15,6 @@ export type CredentialConfig =
 
 export type WireProtocol = "openai-chat" | "anthropic-messages"
 
-export interface ModelPrice {
-  readonly inputUsdPer1M: number
-  readonly outputUsdPer1M: number
-}
-
 export interface StandaloneConfig {
   readonly version: 1
   readonly providerId?: string
@@ -31,7 +26,6 @@ export interface StandaloneConfig {
   readonly credential: CredentialConfig
   readonly headers?: Readonly<Record<string, string>>
   readonly updatedAt: string
-  readonly price?: ModelPrice
   readonly connectionStatus?: "unverified" | "verified" | "failed"
   readonly lastVerifiedAt?: string
   /** Outcome of the most recent connection test, persisted so `/status` can report it (TUI-09). */
@@ -94,7 +88,6 @@ export interface ModelUsage {
   readonly inputTokens?: number
   readonly outputTokens?: number
   readonly totalTokens?: number
-  readonly costUsd?: number
   readonly usageInvalid?: boolean
   readonly usageIncomplete?: boolean
 }
@@ -277,6 +270,7 @@ export interface RunSummaryRecord {
     readonly inputTokens: number
     readonly outputTokens: number
     readonly totalTokens: number
+    /** Pricing fields stored by earlier standalone releases. */
     readonly costUsd?: number
     readonly estimatedCostUsd?: number
     readonly costEstimated?: boolean
@@ -305,7 +299,6 @@ export interface TaskBudgets {
   readonly maxTotalTokens?: number
   readonly maxInputTokens?: number
   readonly maxOutputTokens?: number
-  readonly maxCostUsd?: number
   readonly maxElapsedMs?: number
   readonly maxGuardianRequests?: number
   readonly maxToolCalls?: number

@@ -1,5 +1,7 @@
 # Bashwink next steps
 
+Qualify standalone request, token, and time limits on the release candidate. The standalone dollar cap and model pricing configuration have been removed. Retest cancellation during connection setup under [#129](https://github.com/ALDRIN121/bashwink/issues/129).
+
 The requested local semantic memory prototype is integrated in the Phase 3 worktree.
 BW-052 remains in progress pending its independent retrieval benchmark and opt-in behavior.
 BW-025/BW-070 stale-memory detection and the broader Phase 3 gate remain open.

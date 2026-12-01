@@ -147,7 +147,7 @@ The five Git baseline fixtures do not meet the proposed 12-scenario target. Addi
 integration fixtures cover newer capabilities, while the complete Phase 2 acceptance suite
 and protected-test enforcement still lack evidence.
 
-**Demo:** Ask agent to fix a bug → malicious test deletion attempt → denied → real tests executed → proof report with hashes; force cost cap to verify stop.
+**Demo:** Ask agent to fix a bug → malicious test deletion attempt → denied → real tests executed → proof report with hashes; force a request or token limit to verify the stop.
 
 **Execution foundation update.** The local readiness fixture refuses client launch for
 missing, import-failed and malformed policy initialization. Delayed initialization holds

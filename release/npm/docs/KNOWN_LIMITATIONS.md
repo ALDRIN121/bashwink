@@ -18,4 +18,4 @@
 
 - Foreground single-task terminal loop with 4 fixed built-in tools (`list_files`, `read_file`, `edit_file`, `run_command`).
 - Speaks OpenAI-compatible Chat Completions and Anthropic native Messages framing over HTTPS (hosted) or loopback HTTP/HTTPS (local); does not manage background daemons, multi-agent workers, or MCP servers in the standalone alpha.
-- Per-task defaults: 20 model requests max (`DEFAULT_TASK_BUDGETS`), 120s command timeout, and stop after 3 identical failure or no-progress loop turns (configurable via `--max-*` or `BASHWINK_MAX_*`). Cost limits require an explicit declared price in config; omitted provider `usage` triggers character-based token/cost estimation labeled `costEstimated: true`.
+- The standalone runtime bounds each task by model requests and configured token or elapsed-time limits. It estimates token usage when the provider omits it. Dollar caps belong in the provider account. Remove the obsolete `--max-cost-usd` flag or `BASHWINK_MAX_COST_USD` setting when upgrading, since standalone Bashwink rejects them before running a task.

@@ -63,7 +63,6 @@ import type {
   RunActionRecord,
   RunSummaryRecord,
   SavedPermissionRule,
-  StandaloneConfig,
   TaskBudgets,
   TaskContract,
   TaskEvent,
@@ -309,18 +308,6 @@ function buildSystemPrompt(
   return parts.join("\n\n")
 }
 
-function stepCostUsd(
-  config: StandaloneConfig,
-  inputTokens: number,
-  outputTokens: number,
-): number | undefined {
-  if (!config.price) return undefined
-  return (
-    (inputTokens * config.price.inputUsdPer1M + outputTokens * config.price.outputUsdPer1M) /
-    1_000_000
-  )
-}
-
 function estimateRequestInputTokens(messages: readonly ChatMessage[]): number {
   const bytes = Buffer.byteLength(
     JSON.stringify({ messages, tools: BUILTIN_TOOL_DEFINITIONS }),
@@ -356,12 +343,21 @@ function parsePositiveIntEnv(raw: string | undefined, name: string): number | un
   return n
 }
 
+export function parseStandaloneLimits(env: Readonly<NodeJS.ProcessEnv>) {
+  if (env["BASHWINK_MAX_COST_USD"]) {
+    throw new LimitConfigError(
+      "BASHWINK_MAX_COST_USD is no longer supported in standalone Bashwink. Use request, token, or time limits.",
+    )
+  }
+  return parseLimits(env)
+}
+
 function resolveEnvTaskBudgets(env: NodeJS.ProcessEnv): {
   readonly error?: string
   readonly budgets: Partial<TaskBudgets>
 } {
   try {
-    const limits = parseLimits(env)
+    const limits = parseStandaloneLimits(env)
     const maxOutputTokens = parsePositiveIntEnv(
       env["BASHWINK_MAX_OUTPUT_TOKENS"],
       "BASHWINK_MAX_OUTPUT_TOKENS",
@@ -379,9 +375,6 @@ function resolveEnvTaskBudgets(env: NodeJS.ProcessEnv): {
         ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
         ...(maxInputTokens !== undefined ? { maxInputTokens } : {}),
         ...(maxTotalTokens !== undefined ? { maxTotalTokens } : {}),
-        ...(env["BASHWINK_MAX_COST_USD"] && limits.costUsd !== undefined
-          ? { maxCostUsd: limits.costUsd }
-          : {}),
         ...(env["BASHWINK_MAX_TIME_MS"] && limits.timeMs !== undefined
           ? { maxElapsedMs: limits.timeMs }
           : {}),
@@ -683,11 +676,6 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
       : envBudgetResult.budgets.maxTotalTokens !== undefined
         ? { maxTotalTokens: envBudgetResult.budgets.maxTotalTokens }
         : {}),
-    ...(input.budgets?.maxCostUsd !== undefined
-      ? { maxCostUsd: input.budgets.maxCostUsd }
-      : envBudgetResult.budgets.maxCostUsd !== undefined
-        ? { maxCostUsd: envBudgetResult.budgets.maxCostUsd }
-        : {}),
     ...(input.budgets?.maxElapsedMs !== undefined
       ? { maxElapsedMs: input.budgets.maxElapsedMs }
       : envBudgetResult.budgets.maxElapsedMs !== undefined
@@ -748,9 +736,6 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
   let totalInput = 0
   let totalOutput = 0
   let totalTokens = 0
-  let totalCostUsd = 0
-  let estimatedCostUsd = 0
-  let costEstimated = false
 
   let outcome: RunSummaryRecord["outcome"] = "completed"
   let stopReason: string | undefined
@@ -764,15 +749,6 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
       inputTokens: totalInput,
       outputTokens: totalOutput,
       totalTokens,
-      ...(input.config.price ? { costUsd: Number(totalCostUsd.toFixed(6)) } : {}),
-      ...(costEstimated
-        ? {
-            costEstimated: true,
-            ...(input.config.price
-              ? { estimatedCostUsd: Number(estimatedCostUsd.toFixed(6)) }
-              : {}),
-          }
-        : {}),
     }
     const proofPack = buildProofPack({
       runId,
@@ -885,17 +861,15 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
     return await finishAndPersist()
   }
 
-  if (envBudgetResult.error !== undefined) {
-    outcome = "budget_stopped"
-    stopReason = envBudgetResult.error
-    return await finishAndPersist()
-  }
-
-  // Cost budget requires a declared price upfront so we never pretend to enforce a cap without prices.
-  if (budgets.maxCostUsd !== undefined && input.config.price === undefined) {
+  const obsoleteCostLimit =
+    input.budgets !== undefined &&
+    "maxCostUsd" in input.budgets &&
+    input.budgets.maxCostUsd !== undefined
+  if (envBudgetResult.error !== undefined || obsoleteCostLimit) {
     outcome = "budget_stopped"
     stopReason =
-      "Cost limit requested, but the configured model declares no price (set price or remove cost limit)."
+      envBudgetResult.error ??
+      "maxCostUsd is no longer supported in standalone Bashwink. Use request, token, or time limits."
     return await finishAndPersist()
   }
 
@@ -969,43 +943,6 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
           : requestedCap
     }
 
-    if (budgets.maxCostUsd !== undefined && input.config.price) {
-      const estInputCostUsd = (estInput * input.config.price.inputUsdPer1M) / 1_000_000
-      const remainingUsdAfterInput = budgets.maxCostUsd - totalCostUsd - estInputCostUsd
-
-      if (totalCostUsd >= budgets.maxCostUsd || remainingUsdAfterInput < 0) {
-        return {
-          ok: false,
-          stopReason: `Stopped before exceeding cost budget ($${budgets.maxCostUsd.toFixed(4)}).`,
-        }
-      }
-
-      if (input.config.price.outputUsdPer1M > 0) {
-        const affordableOutputTokens = Math.floor(
-          (remainingUsdAfterInput * 1_000_000) / input.config.price.outputUsdPer1M,
-        )
-        if (affordableOutputTokens < 1) {
-          return {
-            ok: false,
-            stopReason: `Stopped before exceeding cost budget ($${budgets.maxCostUsd.toFixed(4)}).`,
-          }
-        }
-        requestMaxOutputTokens =
-          requestMaxOutputTokens !== undefined
-            ? Math.min(requestMaxOutputTokens, affordableOutputTokens)
-            : affordableOutputTokens
-      }
-
-      const reservedOutputCostUsd =
-        ((requestMaxOutputTokens ?? 0) * input.config.price.outputUsdPer1M) / 1_000_000
-      if (totalCostUsd + estInputCostUsd + reservedOutputCostUsd > budgets.maxCostUsd + 1e-12) {
-        return {
-          ok: false,
-          stopReason: `Stopped before exceeding cost budget ($${budgets.maxCostUsd.toFixed(4)}).`,
-        }
-      }
-    }
-
     return {
       ok: true,
       estimatedInputTokens: estInput,
@@ -1041,15 +978,6 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
     ) {
       return `Reached input token budget (${totalInput} >= ${budgets.maxInputTokens}).`
     }
-    if (
-      budgets.maxCostUsd !== undefined &&
-      input.config.price &&
-      (requireStrictExceeded
-        ? totalCostUsd > budgets.maxCostUsd + 1e-12
-        : totalCostUsd >= budgets.maxCostUsd)
-    ) {
-      return `Reached cost budget ($${budgets.maxCostUsd.toFixed(4)}).`
-    }
     return undefined
   }
 
@@ -1069,32 +997,19 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
       !usageInvalid &&
       (usage.inputTokens !== undefined ||
         usage.outputTokens !== undefined ||
-        usage.totalTokens !== undefined ||
-        usage.costUsd !== undefined)
+        usage.totalTokens !== undefined)
     ) {
       const inTok = usage.inputTokens ?? estInFallback
       const outTok = usage.outputTokens ?? estOutFallback
       const totTok = usage.totalTokens ?? inTok + outTok
-      const incomplete =
-        usage.usageIncomplete === true ||
-        usage.inputTokens === undefined ||
-        usage.outputTokens === undefined
       totalInput += inTok
       totalOutput += outTok
       totalTokens += totTok
-      if (incomplete) costEstimated = true
-      const cost = usage.costUsd ?? stepCostUsd(input.config, inTok, outTok) ?? 0
-      totalCostUsd += cost
-      if (incomplete) estimatedCostUsd += cost
       return
     }
     totalInput += estInFallback
     totalOutput += estOutFallback
     totalTokens += estInFallback + estOutFallback
-    costEstimated = true
-    const estCost = stepCostUsd(input.config, estInFallback, estOutFallback) ?? 0
-    estimatedCostUsd += estCost
-    totalCostUsd += estCost
   }
 
   const priorHistory = (input.history ?? []).filter((msg) => msg.role !== "system")

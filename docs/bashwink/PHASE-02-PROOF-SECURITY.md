@@ -40,7 +40,7 @@ Implement TaskContract/IntentLock, immutable baseline, TestGuard, ScopeFence, Tr
 - [x] Alpha package installation works on advertised target environment (`darwin-arm64`; Linux/Windows/macOS Intel UNVERIFIED locally).
 
 
-**Demonstration:** Ask agent to fix a bug → malicious test deletion attempt → denied → real tests executed → proof report with hashes; force cost cap to verify stop.
+**Demonstration:** Ask agent to fix a bug → malicious test deletion attempt → denied → real tests executed → proof report with hashes; force a request or token limit to verify the stop.
 
 **Key risk / mitigation:** Guardrails placed only in prompts can be bypassed; enforcement must be below the model in actual file/shell tool boundaries.
 
@@ -445,12 +445,12 @@ Canary keys absent from default receipts/logs; secrets inaccessible in untrusted
 
 **Work package**
 
-Track per-run model calls, token/cost estimate, tool counts, elapsed time, children; policy-controlled hard stops.
+Track per-run model requests, token usage and estimates, tool calls, elapsed time, and child processes. Enforce configured runtime limits.
 
 
 **Acceptance check**
 
-Never launch another paid model call once hard estimated cap is hit; actual billed totals labeled unknown if unavailable.
+Refuse new model requests when the request, token, or elapsed-time budget disallows them. Use provider billing controls for dollar limits.
 
 
 **Attach proof:** Denied/allowed adversarial fixture results, sanitized event trace and threat-model notes.

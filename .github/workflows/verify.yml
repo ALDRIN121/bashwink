@@ -72,17 +72,52 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+        id: checkout
       - uses: oven-sh/setup-bun@v2
+        id: bun
         with:
           bun-version: ${{ env.BUN_VERSION }}
       - name: Install
+        id: install
         run: bun install --frozen-lockfile
       - name: Semantic lint (oxlint, pinned)
+        id: semantic
         run: bun run lint
       - name: Lint gate positive + negative control
+        id: lint-gate
         run: bun run lint:gate
       - name: Formatting is deterministic and enforced
+        id: format
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: bun run format
+      - name: Summarize lint and formatting failures
+        if: failure()
+        env:
+          CHECKOUT: ${{ steps.checkout.outcome }}
+          BUN: ${{ steps.bun.outcome }}
+          INSTALL: ${{ steps.install.outcome }}
+          SEMANTIC: ${{ steps.semantic.outcome }}
+          LINT_GATE: ${{ steps.lint-gate.outcome }}
+          FORMAT: ${{ steps.format.outcome }}
+        run: |
+          {
+            echo '## Lint and formatting failure'
+            echo ''
+            echo '| Check | Status | Local command |'
+            echo '| --- | --- | --- |'
+            printf '| Checkout | %s | |\n' "$CHECKOUT"
+            printf '| Bun setup | %s | |\n' "$BUN"
+            printf '| Dependencies | %s | `bun install --frozen-lockfile` |\n' "$INSTALL"
+            printf '| Semantic lint | %s | `bun run lint` |\n' "$SEMANTIC"
+            printf '| Lint gate controls | %s | `bun run lint:gate` |\n' "$LINT_GATE"
+            printf '| Formatting | %s | `bun run format` |\n' "$FORMAT"
+            if [[ "$FORMAT" == "failure" ]]; then
+              echo ''
+              echo 'If the log lists unformatted files, run `bun run format:fix` and review the diff.'
+            fi
+            echo ''
+            echo 'Open the failed step for the original diagnostics.'
+          } >> "$GITHUB_STEP_SUMMARY"
 
   docs:
     name: docs integrity
@@ -495,9 +530,16 @@ jobs:
         if: runner.os != 'Windows'
         run: npm run test:standalone:e2e
       - name: Windows ConPTY end-to-end (informational, harness unqualified)
+        id: windows-conpty
         if: runner.os == 'Windows'
         continue-on-error: true
         run: npm run test:standalone:e2e
+      - name: Summarize an informational ConPTY failure
+        if: steps.windows-conpty.outcome == 'failure'
+        shell: bash
+        run: |
+          echo '::warning title=Windows ConPTY::The informational ConPTY check failed. Open its step log for details.'
+          echo '**Windows ConPTY (Node ${{ matrix.node }})** failed. This check is informational. See the standalone job log for the failure.' >> "$GITHUB_STEP_SUMMARY"
 
   # Licence scope gate. Deliberately NOT a blanket "no GPL anywhere" rule: the shipped
   # artifact's obligations depend on which packages actually reach the distribution.
@@ -526,17 +568,18 @@ jobs:
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
       - name: State what this workflow verifies
         env:
           README_ONLY: ${{ needs.changes.outputs.readme_only }}
         run: |
+          echo '## Verification scope' >> "$GITHUB_STEP_SUMMARY"
+          echo '' >> "$GITHUB_STEP_SUMMARY"
           if [[ "$README_ONLY" == "true" ]]; then
-            echo "Root README-only edit. This run includes documentation and secret checks. Runtime and dependency checks were skipped."
+            echo "Root README-only edit. This run includes documentation and secret checks. Runtime and dependency checks were skipped." | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          cat <<'EOF'
-          This workflow proves:
+          tee -a "$GITHUB_STEP_SUMMARY" <<'EOF'
+          The full verification workflow covers:
             - standalone v0.2.0-alpha.3 product gates (`standalone`: Node >=22.13.0 unit/loop, tarball install lifecycle, physical independence, PTY E2E)
             - the docs bundle is internally consistent
             - Bashwink's evidence package & CLI workspace tests pass typecheck, lint, format, and unit checks

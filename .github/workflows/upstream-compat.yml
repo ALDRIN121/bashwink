@@ -46,13 +46,19 @@ jobs:
           bun-version: ${{ env.BUN_VERSION }}
 
       - name: Check out the pinned upstream
+        id: upstream-checkout
+        env:
+          UPSTREAM_REF: ${{ github.event.inputs.ref || 'v2.3.2' }}
         run: |
           set -euo pipefail
-          ref="${{ github.event.inputs.ref || 'v2.3.2' }}"
           git clone --filter=blob:none --no-checkout \
             https://github.com/anomalyco/opencode.git "$RUNNER_TEMP/opencode"
-          git -C "$RUNNER_TEMP/opencode" checkout "$ref"
-          echo "testing ref: $ref @ $(git -C "$RUNNER_TEMP/opencode" rev-parse HEAD)"
+          if ! revision=$(git -C "$RUNNER_TEMP/opencode" rev-parse --verify --quiet --end-of-options "$UPSTREAM_REF^{commit}"); then
+            revision=$(git -C "$RUNNER_TEMP/opencode" rev-parse --verify --end-of-options "origin/$UPSTREAM_REF^{commit}")
+          fi
+          git -C "$RUNNER_TEMP/opencode" checkout --detach "$revision"
+          printf 'testing ref: %s @ %s\n' "$UPSTREAM_REF" "$revision"
+          printf 'revision=%s\n' "$revision" >> "$GITHUB_OUTPUT"
 
       - name: Identify the upstream Bun lockfile
         id: upstream-lock
@@ -62,6 +68,7 @@ jobs:
           fi
 
       - name: Cache upstream Bun downloads
+        id: bun-cache
         if: steps.upstream-lock.outputs.hash != ''
         uses: actions/cache@v4
         with:
@@ -69,6 +76,7 @@ jobs:
           key: upstream-bun-${{ runner.os }}-${{ runner.arch }}-${{ env.BUN_VERSION }}-${{ steps.upstream-lock.outputs.hash }}
 
       - name: Install upstream dependencies
+        id: install
         run: bun install --frozen-lockfile
         working-directory: ${{ runner.temp }}/opencode
 
@@ -117,19 +125,23 @@ jobs:
           "$HOME/.local/bin/rg" --version | head -1
 
       - name: Upstream core suite
+        id: core
         run: bun run --cwd packages/core test
         working-directory: ${{ runner.temp }}/opencode
 
       - name: Upstream CLI suite
+        id: cli
         run: bun run --cwd packages/cli test
         working-directory: ${{ runner.temp }}/opencode
 
       - name: Upstream SDK suite
+        id: sdk
         run: bun run --cwd packages/sdk test
         working-directory: ${{ runner.temp }}/opencode
 
       # Only now, with a real upstream tree present, can the compatibility report run.
       - name: Upstream compatibility report
+        id: report
         run: |
           set -euo pipefail
           python3 scripts/upstream_sync.py \
@@ -138,15 +150,43 @@ jobs:
         # --offline is deliberate: the report compares against the checked-out ref, and
         # resolving a *further* target would need network access to a different revision.
 
-      - name: Summary
-        if: always()
+      - name: Summarize compatibility and cache results
+        if: ${{ !cancelled() }}
+        env:
+          PLATFORM: ${{ matrix.os }}
+          STATUS: ${{ job.status }}
+          CHECKOUT: ${{ steps.upstream-checkout.outcome }}
+          REVISION: ${{ steps.upstream-checkout.outputs.revision }}
+          CACHE: ${{ steps.bun-cache.outcome }}
+          CACHE_HIT: ${{ steps.bun-cache.outputs.cache-hit }}
+          INSTALL: ${{ steps.install.outcome }}
+          CORE: ${{ steps.core.outcome }}
+          CLI: ${{ steps.cli.outcome }}
+          SDK: ${{ steps.sdk.outcome }}
+          REPORT: ${{ steps.report.outcome }}
         run: |
+          cache_result="$CACHE"
+          if [[ "$CACHE" == "success" ]]; then
+            cache_result=miss
+            if [[ "$CACHE_HIT" == "true" ]]; then
+              cache_result=hit
+            fi
+          fi
           {
-            echo "## Upstream compatibility"
-            echo ""
-            echo "Ref under test: \`${{ github.event.inputs.ref || 'v2.3.2' }}\`"
-            echo "Platform: \`${{ matrix.os }}\`"
-            echo ""
-            echo "This job proves upstream baseline parity on this platform."
-            echo "It does **not** validate Bashwink code — see \`verify.yml\` for that."
+            printf '## Upstream compatibility (%s)\n\n' "$PLATFORM"
+            printf 'Job status: **%s**\n\n' "$STATUS"
+            if [[ -n "$REVISION" ]]; then
+              printf 'OpenCode revision: `%s`\n\n' "$REVISION"
+            fi
+            echo '| Stage | Result |'
+            echo '| --- | --- |'
+            printf '| OpenCode checkout | %s |\n' "$CHECKOUT"
+            printf '| Bun download cache | %s |\n' "$cache_result"
+            printf '| Dependency install | %s |\n' "$INSTALL"
+            printf '| Upstream core tests | %s |\n' "$CORE"
+            printf '| Upstream CLI tests | %s |\n' "$CLI"
+            printf '| Upstream SDK tests | %s |\n' "$SDK"
+            printf '| Compatibility report | %s |\n' "$REPORT"
+            echo ''
+            echo 'For Bashwink checks, see `verify.yml`.'
           } >> "$GITHUB_STEP_SUMMARY"

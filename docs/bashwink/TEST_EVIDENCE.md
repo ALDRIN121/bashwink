@@ -2081,3 +2081,11 @@ skips its jobs for isolated root README edits, and caches Bun downloads for upst
 | `python3 scripts/verify_bashwink_docs.py`, `python3 scripts/test_native_release_gate.py`, and `python3 scripts/test_alpha_release_gate.py` | 0 each | Docs audit passed. All nine release-gate tests passed. |
 
 Hosted run duration and upstream cache hit rates are pending a GitHub Actions run of this revision.
+
+CI logging follow-up on the same branch. Actionlint exited 0 on both workflows. Local
+checks of the actual summary scripts exited 0 for eight scenarios covering lint and
+format failures, skipped checks after setup failure, README routing, cache hits and
+misses, and the informational ConPTY failure. The checkout script resolved a tag,
+a remote branch, and a commit SHA against a local Git fixture. The 12 routing scenarios
+still passed. `bun run lint:gate` passed all six controls and `bun run format` confirmed
+that all 140 files were formatted. GitHub rendering remains unverified.

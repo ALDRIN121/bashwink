@@ -2,13 +2,14 @@
  * Standalone multi-protocol provider transport supporting OpenAI-compatible `/chat/completions`
  * and Anthropic-compatible `/v1/messages` endpoints.
  *
- * Uses Node 22 built-in `fetch` directly against the user-saved endpoint. Redirects are disabled
- * (`redirect: "manual"`) so credentials can never be forwarded to a different host, and secrets
- * are scrubbed from error messages.
+ * Sends requests directly to the user-saved endpoint and refuses redirects.
+ * Completion requests use Node's HTTP transport so aborts reach connection setup.
+ * Secrets are scrubbed from error messages.
  */
 
 import { redact } from "../../../bw-evidence/src/recorder.ts"
 import { resolveCredentialSecret } from "./config.ts"
+import { requestProviderCompletion } from "./provider-http.ts"
 import type {
   ChatMessage,
   CredentialConfig,
@@ -230,11 +231,11 @@ async function readBoundedText(
   try {
     while (true) {
       const { done, value } = await reader.read()
-      if (done) break
       if (signal?.aborted) {
         await reader.cancel().catch(() => undefined)
         throw new ProviderRequestError("cancelled", "Model request was cancelled.")
       }
+      if (done) break
       if (value) {
         received += value.byteLength
         if (received > maxBytes) {
@@ -622,11 +623,11 @@ async function* readSSEEvents(
   try {
     while (true) {
       const { done, value } = await reader.read()
-      if (done) break
       if (signal?.aborted) {
         await reader.cancel().catch(() => undefined)
         throw new ProviderRequestError("cancelled", "Model request was cancelled.")
       }
+      if (done) break
       if (value) {
         received += value.byteLength
         if (received > maxBytes) {
@@ -991,16 +992,17 @@ export async function complete(req: CompleteRequest): Promise<ProviderCompletion
           stream: wantStream,
         })
 
-  const fetchFn = req.fetchImpl ?? fetch
   let response: Response
   try {
-    response = await fetchFn(endpoint, {
-      method: "POST",
-      headers,
-      body,
-      redirect: "manual",
-      signal: controller.signal,
-    })
+    response = req.fetchImpl
+      ? await req.fetchImpl(endpoint, {
+          method: "POST",
+          headers,
+          body,
+          redirect: "manual",
+          signal: controller.signal,
+        })
+      : await requestProviderCompletion(endpoint, headers, body, controller.signal)
   } catch (error) {
     clearTimeout(timer)
     req.signal?.removeEventListener("abort", onParentAbort)
@@ -1115,7 +1117,6 @@ export async function complete(req: CompleteRequest): Promise<ProviderCompletion
       ? parseAnthropicPayload(payload, req.config.baseURL)
       : parseOpenAIPayload(payload, req.config.baseURL)
   } catch (error) {
-    if (error instanceof ProviderRequestError) throw error
     if (req.signal?.aborted) {
       throw new ProviderRequestError("cancelled", "Model request was cancelled.")
     }
@@ -1126,6 +1127,7 @@ export async function complete(req: CompleteRequest): Promise<ProviderCompletion
         { retryable: true },
       )
     }
+    if (error instanceof ProviderRequestError) throw error
     const detail = scrubSecret(error instanceof Error ? error.message : String(error), cred.secret)
     throw new ProviderRequestError(
       "network_error",
@@ -1133,6 +1135,7 @@ export async function complete(req: CompleteRequest): Promise<ProviderCompletion
       { retryable: true },
     )
   } finally {
+    void response.body?.cancel().catch(() => undefined)
     clearTimeout(timer)
     req.signal?.removeEventListener("abort", onParentAbort)
   }

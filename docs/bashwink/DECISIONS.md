@@ -1,5 +1,13 @@
 # Bashwink — Architecture Decision Log
 
+## 2026-12-01 — Abort provider connection setup
+
+Standalone completion requests use Node HTTP and HTTPS with the request abort
+signal. A DNS result arriving after cancellation is discarded before it can
+start a socket connection. The completion path retains redirect refusal,
+compressed response handling, and bounded decoding. The task loop records an
+elapsed-budget stop even when the deadline expires on its only provider attempt.
+
 ## 2026-12-01 — Standalone dollar budgets
 
 Keep standalone runtime budgets for request count, tokens, and elapsed time. Use

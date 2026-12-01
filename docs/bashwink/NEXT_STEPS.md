@@ -1,5 +1,9 @@
 # Bashwink next steps
 
+Recheck [#129](https://github.com/ALDRIN121/bashwink/issues/129) during bounded
+live-provider qualification. Verify that the process makes no new provider
+connection attempts after the elapsed-time stop.
+
 Qualify standalone request, token, and time limits on the release candidate. The standalone dollar cap and model pricing configuration have been removed. Retest cancellation during connection setup under [#129](https://github.com/ALDRIN121/bashwink/issues/129).
 
 The requested local semantic memory prototype is integrated in the Phase 3 worktree.

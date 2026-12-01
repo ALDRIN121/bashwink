@@ -1,5 +1,29 @@
 # Bashwink — Test Evidence Register
 
+## 2026-12-01 — Provider connection cancellation
+
+[#129](https://github.com/ALDRIN121/bashwink/issues/129) reproduced with a delayed
+DNS lookup mapped to a loopback TCP listener. Before the fix, completion rejected
+at its deadline and the listener then accepted a connection when the lookup was
+released. After the fix, the same test observed zero accepted connections after
+either a request timeout or user cancellation. A separate regression test
+confirmed an elapsed-budget stop when the only provider attempt timed out.
+Compressed response decoding, decoded byte limits and timeout after response
+headers also passed.
+
+On Apple Silicon:
+
+| Command | Exit | Observed result |
+| --- | ---: | --- |
+| `bun run test:standalone` under Node 22.23.2 | 0 | 141 passed, 0 failed |
+| Standalone test command under Node 22.13.0 | 0 | 141 passed, 0 failed |
+| `bun run test:standalone:install` and `test:standalone:independence` | 0 | Both passed |
+| `bun run test:standalone:e2e` | 0 | 12/12 real PTY scenarios passed |
+| `bun run test:cli` and `test:evidence` | 0 | 649 and 89 passed |
+| `bun run typecheck`, `lint`, `lint:gate`, `format`, `verify:docs` | 0 | All passed |
+
+A bounded live-provider retest and hosted qualification remain pending.
+
 ## 2026-12-01 — Standalone dollar cap removal
 
 The standalone CLI and task loop reject obsolete dollar caps before requesting

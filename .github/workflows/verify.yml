@@ -27,7 +27,39 @@ env:
   BUN_VERSION: "1.4.4"
 
 jobs:
+  changes:
+    name: change scope
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      readme_only: ${{ steps.diff.outputs.readme_only }}
+    steps:
+      - name: Check for a root README-only edit
+        id: diff
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+          FORCED_PUSH: ${{ github.event.forced }}
+        run: |
+          readme_only=false
+          if [[ ( "$GITHUB_EVENT_NAME" == "push" || "$GITHUB_EVENT_NAME" == "pull_request" ) &&
+                "$FORCED_PUSH" != "true" &&
+                "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ &&
+                "$BASE_SHA" != "0000000000000000000000000000000000000000" ]]; then
+            # Compare the exact revisions under test. A missing or uncertain diff runs full CI.
+            readme_only=$(gh api "repos/$GITHUB_REPOSITORY/compare/$BASE_SHA...$HEAD_SHA?per_page=1" --jq '
+              .status == "ahead" and
+              (.files | length) == 1 and
+              .files[0].filename == "README.md" and
+              .files[0].status == "modified"
+            ') || readme_only=false
+          fi
+          echo "readme_only=$readme_only" >> "$GITHUB_OUTPUT"
+
   lint:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.readme_only != 'true' }}
     # BW-006 acceptance names "deterministic lint". Two distinct gates, deliberately separate:
     #   - semantic lint  (`oxlint`, correctness rules as errors, warnings denied)
     #   - formatting     (`bun fmt --check`, the pinned runtime's own formatter)
@@ -68,6 +100,8 @@ jobs:
           python3 scripts/test_alpha_release_gate.py
 
   evidence:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.readme_only != 'true' }}
     name: evidence (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -81,16 +115,14 @@ jobs:
           bun-version: ${{ env.BUN_VERSION }}
       - name: Install
         run: bun install --frozen-lockfile
-      - name: Unit tests
-        run: bun run test:evidence
-      - name: Typecheck
-        run: bun run typecheck
-      # The evidence recorder is Bashwink's security-critical component. Run its suite
-      # against the exact lockfile-pinned toolchain, not whatever the runner default is.
-      - name: Evidence suite under the pinned Bun
-        run: bun --version && bun test packages/bw-evidence/test/recorder.test.ts
+      - name: Evidence unit tests under the pinned Bun
+        run: bun --version && bun run test:evidence
+      - name: Typecheck the evidence package
+        run: bun run --cwd packages/bw-evidence typecheck
 
   cli:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.readme_only != 'true' }}
     # BW-008…BW-019. Runs on both platforms because the CLI is where platform assumptions
     # surface: `bun:sqlite`, symlinked plugin staging and git subprocesses all behave
     # differently on Linux.
@@ -161,6 +193,8 @@ jobs:
         run: ./fixtures/tool-lifecycle/run.sh
 
   runtime-health:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.readme_only != 'true' }}
     # The silent-failure defect existed precisely because the only real-runtime fixture was
     # skipped in CI: a green pipeline never loaded the plugin. This job installs the pinned
     # runtime and makes the guarantee enforceable. It is the one place where a 225 MB install
@@ -203,6 +237,8 @@ jobs:
         run: ./fixtures/tool-lifecycle/run.sh
 
   fixtures:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.readme_only != 'true' }}
     name: fixtures (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -415,6 +451,8 @@ jobs:
   # Informational only, and labelled so: the full CLI suite was written on macOS and Linux. Its first Windows run
   # establishes the baseline of what still assumes a POSIX host; until that list is triaged it cannot gate.
   windows-full-suite:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.readme_only != 'true' }}
     name: full CLI suite on Windows (informational, not a gate)
     runs-on: windows-latest
     continue-on-error: true
@@ -429,6 +467,8 @@ jobs:
         run: bun run test:cli
 
   standalone:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.readme_only != 'true' }}
     name: standalone (${{ matrix.os }}, node ${{ matrix.node }})
     strategy:
       fail-fast: false
@@ -464,6 +504,8 @@ jobs:
   # This job enforces what is checkable in-tree and fails loudly on anything with no
   # recorded decision.
   license-scope:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.readme_only != 'true' }}
     name: license scope
     runs-on: ubuntu-latest
     steps:
@@ -480,11 +522,19 @@ jobs:
   # periodic compatibility job rather than being silently implied here.
   scope:
     name: scope statement
+    needs: changes
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - name: State what this workflow does and does not prove
+      - name: State what this workflow verifies
+        env:
+          README_ONLY: ${{ needs.changes.outputs.readme_only }}
         run: |
+          if [[ "$README_ONLY" == "true" ]]; then
+            echo "Root README-only edit. This run includes documentation and secret checks. Runtime and dependency checks were skipped."
+            exit 0
+          fi
           cat <<'EOF'
           This workflow proves:
             - standalone v0.2.0-alpha.3 product gates (`standalone`: Node >=22.13.0 unit/loop, tarball install lifecycle, physical independence, PTY E2E)

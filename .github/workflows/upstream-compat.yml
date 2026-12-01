@@ -54,6 +54,20 @@ jobs:
           git -C "$RUNNER_TEMP/opencode" checkout "$ref"
           echo "testing ref: $ref @ $(git -C "$RUNNER_TEMP/opencode" rev-parse HEAD)"
 
+      - name: Identify the upstream Bun lockfile
+        id: upstream-lock
+        run: |
+          if lock=$(git -C "$RUNNER_TEMP/opencode" rev-parse --verify HEAD:bun.lock 2>/dev/null); then
+            echo "hash=$lock" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Cache upstream Bun downloads
+        if: steps.upstream-lock.outputs.hash != ''
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: upstream-bun-${{ runner.os }}-${{ runner.arch }}-${{ env.BUN_VERSION }}-${{ steps.upstream-lock.outputs.hash }}
+
       - name: Install upstream dependencies
         run: bun install --frozen-lockfile
         working-directory: ${{ runner.temp }}/opencode

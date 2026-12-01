@@ -154,7 +154,9 @@ Push your branch and open the PR against `main`. Fill in every section of the te
 
 ### What CI will run
 
-`.github/workflows/verify.yml` runs on every PR:
+`.github/workflows/verify.yml` runs on every PR. A change limited to editing the root
+`README.md` runs the documentation and secret checks. The full checks below run for
+PRs with other changes.
 
 | Job | What it proves |
 | --- | --- |

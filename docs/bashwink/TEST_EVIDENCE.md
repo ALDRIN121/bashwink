@@ -2064,3 +2064,20 @@ Behavior changes, by audit ID:
 
 Not verified in this pass: live hosted providers, Windows/other terminals, and a PTY scenario for
 cancelling model discovery inside the wizard (covered headlessly, not through a real terminal).
+
+## 2026-12-01 GitHub Actions CI runtime
+
+In [baseline run 46636768089](https://github.com/ALDRIN121/bashwink/actions/runs/46636768089),
+the lint and macOS CLI dependency installs took one and three seconds respectively. The macOS
+CLI job started five minutes after lint. The change keeps the test matrix for code changes,
+skips its jobs for isolated root README edits, and caches Bun downloads for upstream compatibility.
+
+| Check | Exit | Observation |
+| --- | ---: | --- |
+| `actionlint .github/workflows/verify.yml .github/workflows/upstream-compat.yml` | 0 | Both workflows passed static validation with Actionlint 1.7.12. |
+| Local workflow routing harness | 0 | All 12 cases passed, including mixed changes, force pushes, failed comparisons, and manual dispatch. Docs and secret scan stayed independent of the routing job. |
+| GitHub Compare API against the README-only change in PR #110 | 0 | With `per_page=1`, the response reported one modified file, `README.md`, and an ahead comparison. |
+| `bun run test:evidence` and `bun run --cwd packages/bw-evidence typecheck` | 0 each | All 89 evidence tests passed, including the recorder suite, and the evidence package typechecked. |
+| `python3 scripts/verify_bashwink_docs.py`, `python3 scripts/test_native_release_gate.py`, and `python3 scripts/test_alpha_release_gate.py` | 0 each | Docs audit passed. All nine release-gate tests passed. |
+
+Hosted run duration and upstream cache hit rates are pending a GitHub Actions run of this revision.

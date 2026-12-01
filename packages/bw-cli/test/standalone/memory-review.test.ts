@@ -76,7 +76,7 @@ test("the queue round-trips on disk with owner-only permissions", () => {
     const queue = seededQueue()
     writeQueue(file, queue)
     assert.deepEqual(readQueue(file), queue)
-    assert.equal(statSync(file).mode & 0o777, 0o600)
+    if (process.platform !== "win32") assert.equal(statSync(file).mode & 0o777, 0o600)
     assert.equal(readQueue(path.join(root, "absent.json")).candidates.length, 0)
   } finally {
     rmSync(root, { recursive: true, force: true })

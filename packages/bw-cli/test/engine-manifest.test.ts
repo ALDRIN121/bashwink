@@ -18,6 +18,7 @@ import path from "node:path"
 
 import {
   EngineManifestError,
+  expectedOpencodeTarget,
   loadEngineManifest,
   resolveEngineFromManifest,
   type EngineManifest,
@@ -48,7 +49,11 @@ function manifestFor(binary: string, overrides: Partial<EngineManifest> = {}): E
   return {
     schemaVersion: 1,
     target: hostTarget,
-    opencodeTarget: hostTarget,
+    // Not the same vocabulary as `target`: the builder spells Windows as `windows-*` (see
+    // expectedOpencodeTarget in ../src/engine-manifest). A fixture that copies `target` here
+    // builds a manifest no real build ever emits, and on win32 that fails the platform gate
+    // before any check under test is reached.
+    opencodeTarget: expectedOpencodeTarget(hostTarget),
     platform: { os: process.platform, arch: hostArch },
     sourcePins: { engine: "c0ad18b402eb2827fc1ee71c171b1177b3fc02d1", ptyHelper: "03d848f" },
     engine: {
@@ -132,7 +137,7 @@ describe("refusals — every one must fail closed", () => {
       process.platform === "linux" ? { os: "darwin", arch: "arm64" } : { os: "linux", arch: "x64" }
     const manifest = manifestFor(binary, {
       target: otherTarget,
-      opencodeTarget: otherTarget,
+      opencodeTarget: expectedOpencodeTarget(otherTarget),
       platform: otherPlatform,
     })
     const manifestPath = writeManifest(manifest)

@@ -77,7 +77,13 @@ beforeAll(() => {
       {
         schemaVersion: 1,
         target: `${process.platform}-${process.arch}`,
-        opencodeTarget: `${process.platform}-${process.arch}`,
+        // The builder's spelling, not the manifest target: opencode uses `windows-*` on win32.
+        // Copying the target here made this fixture refuse on Windows before the wiring under
+        // test was ever reached.
+        opencodeTarget:
+          process.platform === "win32"
+            ? `windows-${process.arch}`
+            : `${process.platform}-${process.arch}`,
         platform: { os: process.platform, arch: process.arch },
         sourcePins: { engine: "c0ad18b", ptyHelper: "03d848f" },
         engine: {

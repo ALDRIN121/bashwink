@@ -14,7 +14,15 @@
  * the standard native path, the one the npm launcher and source install use.
  */
 import { expect, test } from "bun:test"
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -35,27 +43,45 @@ interface Probe {
  * the engine's environment is finalized at the serve launch. It advertises a non-loopback-free
  * endpoint on purpose: the run cannot get past readiness with a fake server, and that is fine —
  * the environment has already been recorded by then, which is the only thing under test here.
+ *
+ * Windows gets a real batch launcher rather than the POSIX script: the product spawns the engine
+ * without a shell, and CreateProcess cannot execute a `#!` file, so a shebang fixture would fail
+ * to start before the environment was ever handed over. `opencode.cmd` is genuinely spawnable
+ * through `cmd.exe`'s PATHEXT resolution, which is how a real Windows install runs it.
  */
 function envSeenByEngine(extraEnv: Record<string, string> = {}): Probe {
   const root = mkdtempSync(path.join(tmpdir(), "bw-engine-env-"))
   const home = path.join(root, "home")
   const workspace = path.join(root, "workspace")
   const dump = path.join(root, "engine-env.txt")
-  const fake = path.join(root, "opencode")
-  Bun.spawnSync(["mkdir", "-p", home, workspace])
+  const fake = path.join(root, process.platform === "win32" ? "opencode.cmd" : "opencode")
+  mkdirSync(home, { recursive: true })
+  mkdirSync(workspace, { recursive: true })
   writeFileSync(
     fake,
-    [
-      "#!/bin/sh",
-      'for a in "$@"; do [ "$a" = "--version" ] && { echo 2.3.2; exit 0; }; done',
-      'case " $* " in',
-      `  *" serve "*) env > ${JSON.stringify(dump)}; echo "server listening on http://127.0.0.1:47999"; sleep 5; exit 0 ;;`,
-      "esac",
-      'echo "unsupported: $*" >&2',
-      "exit 1",
-    ].join("\n"),
+    process.platform === "win32"
+      ? [
+          "@echo off",
+          'if not "%~1"=="" if "%~1"=="--version" ( echo 2.3.2 & exit /b 0 )',
+          'echo %* | findstr /C:"serve" >nul && (',
+          `  set > ${JSON.stringify(dump)}`,
+          "  echo server listening on http://127.0.0.1:47999",
+          "  exit /b 0",
+          ")",
+          "echo unsupported: %* 1>&2",
+          "exit /b 1",
+        ].join("\r\n")
+      : [
+          "#!/bin/sh",
+          'for a in "$@"; do [ "$a" = "--version" ] && { echo 2.3.2; exit 0; }; done',
+          'case " $* " in',
+          `  *" serve "*) env > ${JSON.stringify(dump)}; echo "server listening on http://127.0.0.1:47999"; sleep 5; exit 0 ;;`,
+          "esac",
+          'echo "unsupported: $*" >&2',
+          "exit 1",
+        ].join("\n"),
   )
-  chmodSync(fake, 0o755)
+  if (process.platform !== "win32") chmodSync(fake, 0o755)
   const result = Bun.spawnSync([process.execPath, cli, "run", "--standalone", "--auto", "say OK"], {
     cwd: workspace,
     env: {

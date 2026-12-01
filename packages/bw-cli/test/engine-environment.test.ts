@@ -96,7 +96,9 @@ function envSeenByEngine(extraEnv: Record<string, string> = {}): Probe {
   let env: Record<string, string> | undefined
   if (existsSync(dump)) {
     env = {}
-    for (const line of readFileSync(dump, "utf8").split("\n")) {
+    // `set` on Windows writes CRLF, and a dump taken from the batch launcher inherits it, so a
+    // bare split("\n") leaves a trailing \r on every value and `"1\r" !== "1"`.
+    for (const line of readFileSync(dump, "utf8").split(/\r?\n/)) {
       const at = line.indexOf("=")
       if (at > 0) env[line.slice(0, at)] = line.slice(at + 1)
     }

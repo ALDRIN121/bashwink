@@ -35,6 +35,7 @@ using System.Threading;
 using Microsoft.Win32.SafeHandles;
 
 public sealed class ConPtySession : IDisposable {
+  private const int STARTF_USESTDHANDLES = 0x00000100;
   private const uint EXTENDED_STARTUPINFO_PRESENT = 0x00080000;
   private const int PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE = 0x00020016;
   private const uint INFINITE = 0xFFFFFFFF;
@@ -177,6 +178,8 @@ public sealed class ConPtySession : IDisposable {
 
       STARTUPINFOEX si = new STARTUPINFOEX();
       si.StartupInfo.cb = Marshal.SizeOf(typeof(STARTUPINFOEX));
+      // Keep redirected handles from the runner out of the ConPTY child.
+      si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
       si.lpAttributeList = attrList;
 
       if (!CreateProcessW(null, commandLine, IntPtr.Zero, IntPtr.Zero, false, EXTENDED_STARTUPINFO_PRESENT, IntPtr.Zero, workingDirectory, ref si, out procInfo)) {
@@ -351,14 +354,16 @@ try {
   $BashwinkJs = Join-Path $Prefix "node_modules\bashwink\bin\bashwink.js"
   if (-not (Test-Path $BashwinkJs)) { throw "Missing $BashwinkJs" }
   $BashwinkCmdLine = "`"$NodeExe`" `"$BashwinkJs`""
+  # Construct the glyph at runtime so Windows PowerShell 5.1 can read this ASCII script.
+  $ComposerPrompt = ([string][char]0x276F) + " "
   $s1 = New-Object ConPtySession ($BashwinkCmdLine), $RepoDir, 100, 30
   try {
     $s1.WaitFor("No model (/model)", 15000)
-    $s1.Send("/model`r`n")
+    $s1.Send("/model`n")
     $s1.WaitFor("Select provider [1-48 or id] (or 'cancel'):", 15000)
-    $s1.Send("cancel`r`n")
-    $s1.WaitFor("❯ ", 15000)
-    $s1.Send("/exit`r`n")
+    $s1.Send("cancel`n")
+    $s1.WaitFor("Press Enter to set up a model", 15000)
+    $s1.Send("/exit`n")
     $c1 = $s1.WaitForExit(15000)
     if ($c1 -ne 0) { throw "Cancelled setup returned exit $c1" }
   } finally {
@@ -372,45 +377,45 @@ try {
   $ServerState.Turn = 0
   $s2 = New-Object ConPtySession ($BashwinkCmdLine), $RepoDir, 100, 30
   try {
-    $s2.WaitFor("❯ ", 15000)
-    $s2.Send("`r`n")
+    $s2.WaitFor($ComposerPrompt, 15000)
+    $s2.Send("`n")
     $s2.WaitFor("Select provider [1-48 or id] (or 'cancel'):", 15000)
-    $s2.Send("10`r`n")
+    $s2.Send("10`n")
     $s2.WaitFor("Endpoint URL", 15000)
-    $s2.Send("http://127.0.0.1:$Port/v1`r`n")
+    $s2.Send("http://127.0.0.1:$Port/v1`n")
     $s2.WaitFor("Choose [1/2/3/4] (or 'cancel'):", 15000)
-    $s2.Send("3`r`n")
+    $s2.Send("3`n")
     $s2.WaitFor("Model ID", 15000)
-    $s2.Send("win-local-model`r`n")
+    $s2.Send("win-local-model`n")
     $s2.WaitFor("Save and use this model? [y/N]", 15000)
-    $s2.Send("y`r`n")
-    $s2.WaitFor("❯ ", 15000)
+    $s2.Send("y`n")
+    $s2.WaitFor($ComposerPrompt, 15000)
     if ($ServerState.Count -ne 0) { throw "Outbound requests fired before task submission ($($ServerState.Count))" }
     $s2.Resize(80, 24)
-    $s2.Send("/mode manual`r`n")
+    $s2.Send("/mode manual`n")
     $s2.WaitFor("Permission mode set to 'manual'.", 15000)
-    $s2.WaitFor("❯ ", 15000)
-    $s2.Send("fix sum`r`n")
+    $s2.WaitFor($ComposerPrompt, 15000)
+    $s2.Send("fix sum`n")
     $s2.WaitFor("Trust this workspace for interactive edit/command approvals? [y/N]", 15000)
-    $s2.Send("y`r`n")
+    $s2.Send("y`n")
     $s2.WaitFor("Apply this change? [y/N]", 15000)
-    $s2.Send("y`r`n")
+    $s2.Send("y`n")
     $s2.WaitFor("Run this command? [y/N]", 15000)
-    $s2.Send("y`r`n")
-    $s2.WaitFor("Outcome   completed", 15000)
-    $s2.WaitFor("❯ ", 15000)
+    $s2.Send("y`n")
+    $s2.WaitFor("Status    completed", 15000)
+    $s2.WaitFor($ComposerPrompt, 15000)
 
     # Cancel a slow command with Ctrl+C (\u0003)
     $ServerState.Scenario = "cancel_cmd"
     $ServerState.Turn = 0
-    $s2.Send("run slow command`r`n")
+    $s2.Send("run slow command`n")
     $s2.WaitFor("Run this command? [y/N]", 15000)
-    $s2.Send("y`r`n")
+    $s2.Send("y`n")
     Start-Sleep -Milliseconds 300
     $s2.Send([string][char]3)
-    $s2.WaitFor("Outcome   cancelled", 15000)
-    $s2.WaitFor("❯ ", 15000)
-    $s2.Send("/exit`r`n")
+    $s2.WaitFor("Status    cancelled", 15000)
+    $s2.WaitFor($ComposerPrompt, 15000)
+    $s2.Send("/exit`n")
     $c2 = $s2.WaitForExit(15000)
     if ($c2 -ne 0) { throw "Interactive ConPTY session returned exit $c2" }
   } finally {

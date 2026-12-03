@@ -1,10 +1,13 @@
 import assert from "node:assert/strict"
+import dns from "node:dns"
 import { once } from "node:events"
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
 import { mkdtempSync, rmSync, writeFileSync, chmodSync } from "node:fs"
+import { createServer as createTcpServer } from "node:net"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import test from "node:test"
+import { gzipSync } from "node:zlib"
 import {
   complete,
   probeModels,
@@ -54,6 +57,59 @@ function makeConfig(
     updatedAt: "2026-11-25T00:00:00.000Z",
   }
 }
+
+test("provider aborts a pending lookup before it can start a connection", async () => {
+  let connections = 0
+  const server = createTcpServer((socket) => {
+    connections += 1
+    socket.destroy()
+  })
+  server.listen(0, "127.0.0.1")
+  await once(server, "listening")
+  const address = server.address() as { port: number }
+  const originalLookup = dns.lookup
+  try {
+    for (const cause of ["timeout", "cancelled"] as const) {
+      const hostname = `bashwink-delayed-${cause}.invalid`
+      const lookupStarted = Promise.withResolvers<() => void>()
+      dns.lookup = ((
+        host: string,
+        options: dns.LookupOptions,
+        callback: (error: null, address: string | dns.LookupAddress[], family?: number) => void,
+      ) => {
+        if (host !== hostname) return Reflect.apply(originalLookup, dns, [host, options, callback])
+        lookupStarted.resolve(() => {
+          if (options.all) callback(null, [{ address: "127.0.0.1", family: 4 }])
+          else callback(null, "127.0.0.1", 4)
+        })
+      }) as typeof dns.lookup
+
+      const controller = new AbortController()
+      const stopped = assert.rejects(
+        complete({
+          config: makeConfig(`http://${hostname}:${address.port}/v1`),
+          messages: [{ role: "user", content: "hello" }],
+          tools: [],
+          timeoutMs: cause === "timeout" ? 250 : 1000,
+          signal: controller.signal,
+        }),
+        (error: unknown) => error instanceof ProviderRequestError && error.kind === cause,
+      )
+      const releaseLookup = await Promise.race([
+        lookupStarted.promise,
+        stopped.then(() => assert.fail("transport did not reach the injected DNS lookup")),
+      ])
+      if (cause === "cancelled") controller.abort()
+      await stopped
+      releaseLookup()
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      assert.equal(connections, 0, `a socket connected after ${cause}`)
+    }
+  } finally {
+    dns.lookup = originalLookup
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+  }
+})
 
 test("provider sends exact chat-completions framing and tool schemas to configured endpoint", async () => {
   const srv = await startFakeServer((_req, _body, res) => {
@@ -271,6 +327,48 @@ test("provider handles 302 redirect, 429 rate limit, malformed JSON, timeout, ov
     assert.equal(badTool.toolCalls.length, 0)
     assert.equal(badTool.toolInputErrors.length, 1)
     assert.equal(badTool.toolInputErrors[0]!.name, "read_file")
+  } finally {
+    await srv.close()
+  }
+})
+
+test("provider bounds decoded response data and times out after response headers", async () => {
+  const srv = await startFakeServer((_request, body, response) => {
+    const slow = body.includes("slow body")
+    if (slow) {
+      response.writeHead(200, { "content-type": "application/json" })
+      response.write('{"choices":[')
+      return
+    }
+    const payload = JSON.stringify({
+      choices: [{ message: { role: "assistant", content: "decoded" }, finish_reason: "stop" }],
+    })
+    response.writeHead(200, { "content-encoding": "gzip" })
+    response.end(gzipSync(payload))
+  })
+  const req = {
+    config: makeConfig(srv.baseURL),
+    messages: [{ role: "user" as const, content: "compressed" }],
+    tools: [],
+  }
+  try {
+    assert.equal((await complete(req)).text, "decoded")
+    await assert.rejects(
+      complete({ ...req, maxResponseBytes: 32 }),
+      (error: unknown) =>
+        error instanceof ProviderRequestError && error.kind === "response_too_large",
+    )
+    await assert.rejects(
+      complete({
+        ...req,
+        messages: [{ role: "user", content: "slow body" }],
+        timeoutMs: 100,
+      }),
+      (error: unknown) =>
+        error instanceof ProviderRequestError &&
+        error.kind === "timeout" &&
+        error.message.includes("Model response"),
+    )
   } finally {
     await srv.close()
   }

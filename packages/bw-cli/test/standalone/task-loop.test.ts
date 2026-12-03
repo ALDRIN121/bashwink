@@ -14,6 +14,7 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import test from "node:test"
 import { paths } from "../../src/paths.ts"
+import { ProviderRequestError } from "../../src/standalone/provider.ts"
 import { grantWorkspaceTrust, verifyEvidenceFile } from "../../src/standalone/security.ts"
 import { pendingCalls, runTask, stepMessages } from "../../src/standalone/task-loop.ts"
 import type {
@@ -898,6 +899,38 @@ test("declined edit leaves file untouched, untrusted workspace blocks writes/com
   } finally {
     f.cleanup()
     rmSync(outside, { recursive: true, force: true })
+  }
+})
+
+test("a task deadline during its only provider attempt records a budget stop", async () => {
+  const f = setupFixture()
+  try {
+    const result = await runTask(
+      {
+        workspace: f.workspace,
+        prompt: "Inspect the project",
+        trusted: true,
+        config: f.config,
+        budgets: { maxElapsedMs: 750, maxTransientRetries: 0 },
+      },
+      {
+        paths: f.paths,
+        env: { ...process.env, TEST_PROVIDER_KEY: "fixture-key" },
+        confirmAction: async () => false,
+        completeImpl: async ({ timeoutMs }) => {
+          assert.ok(timeoutMs !== undefined && timeoutMs <= 750)
+          await new Promise((resolve) => setTimeout(resolve, timeoutMs + 10))
+          throw new ProviderRequestError("timeout", "fixture provider deadline", {
+            retryable: true,
+          })
+        },
+      },
+    )
+    assert.equal(result.requests, 1)
+    assert.equal(result.outcome, "budget_stopped")
+    assert.match(result.stopReason ?? "", /elapsed time budget/i)
+  } finally {
+    f.cleanup()
   }
 })
 

@@ -1,5 +1,11 @@
 # Bashwink — Implementation Status
 
+The standalone provider aborts connection setup when an in-flight model
+request is cancelled or times out. Local regression tests verify that a delayed
+DNS result cannot start a connection after the abort. Hosted and bounded
+live-provider requalification for [#129](https://github.com/ALDRIN121/bashwink/issues/129)
+is pending.
+
 Task answers request suitable checks and blocker disclosure. The terminal displays observed command results and an evidence assessment; the loop requests verification once after an edit with no command attempt. Live-provider behavior remains unverified. See [test evidence](TEST_EVIDENCE.md).
 
 Approval prompts show a model-supplied purpose for each edit or command, with an explicit fallback when omitted. Live-provider behavior remains unverified. See [test evidence](TEST_EVIDENCE.md).

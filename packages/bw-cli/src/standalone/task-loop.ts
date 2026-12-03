@@ -1110,7 +1110,7 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
     }
     const timeoutMs =
       budgets.maxElapsedMs !== undefined
-        ? Math.min(25_000, Math.max(100, budgets.maxElapsedMs - (Date.now() - runStartedMs)))
+        ? Math.min(25_000, Math.max(1, budgets.maxElapsedMs - (Date.now() - runStartedMs)))
         : 25_000
     guardianRequests += 1
     try {
@@ -1335,7 +1335,7 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
         requests += 1
         const remainingElapsed =
           budgets.maxElapsedMs !== undefined
-            ? Math.max(100, budgets.maxElapsedMs - (Date.now() - runStartedMs))
+            ? Math.max(1, budgets.maxElapsedMs - (Date.now() - runStartedMs))
             : undefined
         const reqCap = budgets.requestTimeoutMs ?? 60_000
         const mainTimeoutMs =
@@ -1363,6 +1363,16 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
             requestFailed = true
             break
           }
+          const retryMsLeft =
+            budgets.maxElapsedMs !== undefined
+              ? budgets.maxElapsedMs - (Date.now() - runStartedMs)
+              : 120_000
+          if (retryMsLeft <= 0) {
+            outcome = "budget_stopped"
+            stopReason = `Reached elapsed time budget (${budgets.maxElapsedMs}ms) while waiting for provider response.`
+            requestFailed = true
+            break
+          }
           const isRetryable = error instanceof ProviderRequestError && error.retryable
           if (!isRetryable || attempt >= maxTransientRetries) {
             outcome = "failed"
@@ -1370,16 +1380,6 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
               error instanceof Error ? error.message : String(error),
               activeSecret,
             )
-            requestFailed = true
-            break
-          }
-          const retryMsLeft =
-            budgets.maxElapsedMs !== undefined
-              ? budgets.maxElapsedMs - (Date.now() - runStartedMs)
-              : 120_000
-          if (retryMsLeft <= 0) {
-            outcome = "budget_stopped"
-            stopReason = `Reached elapsed time budget (${budgets.maxElapsedMs}ms) before retry.`
             requestFailed = true
             break
           }

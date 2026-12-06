@@ -77,11 +77,19 @@ export async function runProofTask(options: ProofTaskOptions) {
     )
   const root = path.dirname(workspace)
   const profile = path.join(root, "profile")
-  const expected = paths({ BASHWINK_HOME: profile })
+  // The caller may reach the workspace through a link (macOS: /var -> /private/var). Accept the
+  // sibling profile under either spelling, but only when both name the same real directory.
+  const callerRoot = path.dirname(path.resolve(options.workspace))
+  const sameRoot = realpathSync(callerRoot) === root
+  const allowed = [root, ...(sameRoot && callerRoot !== root ? [callerRoot] : [])].map((dir) =>
+    paths({ BASHWINK_HOME: path.join(dir, "profile") }),
+  )
   if (
     !path.basename(root).startsWith("bw-siwc-") ||
     existsSync(profile) ||
-    Object.entries(expected).some(([key, value]) => options.paths[key as keyof Paths] !== value)
+    !allowed.some((expected) =>
+      Object.entries(expected).every(([key, value]) => options.paths[key as keyof Paths] === value),
+    )
   )
     throw new Error(
       "Proof requires a new isolated sibling profile; never use an existing Bashwink profile",

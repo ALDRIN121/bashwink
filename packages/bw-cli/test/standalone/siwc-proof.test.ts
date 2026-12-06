@@ -3,7 +3,16 @@ import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto"
 import { spawnSync } from "node:child_process"
 import { listenForRegistration } from "../../src/standalone/siwc-listener.ts"
 import { createServer } from "node:http"
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import test from "node:test"
@@ -599,6 +608,91 @@ for (const approved of [true, false]) {
     }
   })
 }
+
+test("a foreign or already-existing profile is refused before credentials or network", async () => {
+  const root = mkdtempSync(path.join(process.env["TMPDIR"] ?? tmpdir(), "bw-siwc-isolation-"))
+  const other = mkdtempSync(path.join(process.env["TMPDIR"] ?? tmpdir(), "bw-siwc-other-"))
+  const workspace = path.join(root, "workspace")
+  mkdirSync(workspace)
+  writeFileSync(path.join(workspace, "proof.txt"), "before\n")
+  let touched = false
+  const attempt = (home: string) =>
+    runProofTask({
+      workspace,
+      paths: paths({ BASHWINK_HOME: home }),
+      model: "fixture-model",
+      getAccessToken: () => {
+        touched = true
+        return "unused"
+      },
+      acceptNoHardOutputCap: true,
+      env: {},
+      fetchImpl: async () => {
+        throw new Error("must not reach network")
+      },
+      confirmAction: async () => true,
+    })
+  try {
+    await assert.rejects(attempt(path.join(other, "profile")), /isolated sibling profile/)
+    mkdirSync(path.join(root, "profile"))
+    await assert.rejects(attempt(path.join(root, "profile")), /isolated sibling profile/)
+    assert.equal(touched, false)
+    assert.equal(readFileSync(path.join(workspace, "proof.txt"), "utf8"), "before\n")
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+    rmSync(other, { recursive: true, force: true })
+  }
+})
+
+test("a workspace reached through a directory link still gets its own sibling profile", async () => {
+  // macOS keeps the temp directory behind a symlink (/var -> /private/var). A caller that builds
+  // the workspace and profile from the linked path must not be refused as a foreign profile.
+  const f = await fixture()
+  const base = realpathSync(process.env["TMPDIR"] ?? tmpdir())
+  const real = mkdtempSync(path.join(base, "bw-siwc-real-"))
+  const link = path.join(base, `bw-siwc-link-${randomUUID()}`)
+  symlinkSync(real, link, "junction")
+  const workspace = path.join(link, "workspace")
+  mkdirSync(workspace)
+  writeFileSync(path.join(workspace, "proof.txt"), "before\n")
+  let responses = 0
+  const fetchImpl: NonNullable<
+    import("../../src/standalone/siwc-http.ts").ProofHTTPOptions["fetchImpl"]
+  > = (url, init) => {
+    if (String(url).endsWith("/responses") && responses++ > 0)
+      f.setStream(
+        sse([
+          completed([
+            {
+              type: "message",
+              status: "completed",
+              role: "assistant",
+              content: [{ type: "output_text", text: "No checks were run; unverified." }],
+            },
+          ]),
+        ]),
+      )
+    return f.fetchImpl(url, init)
+  }
+  try {
+    const result = await runProofTask({
+      workspace,
+      paths: paths({ BASHWINK_HOME: path.join(link, "profile") }),
+      model: "fixture-model",
+      getAccessToken: () => f.token,
+      acceptNoHardOutputCap: true,
+      env: {},
+      fetchImpl,
+      confirmAction: async () => true,
+    })
+    assert.equal(result.claimStatus, "done_unverified")
+    assert.equal(readFileSync(path.join(real, "workspace", "proof.txt"), "utf8"), "after\n")
+  } finally {
+    await f.close()
+    unlinkSync(link)
+    rmSync(real, { recursive: true, force: true })
+  }
+})
 
 test("proof respects requested maxRequests rather than broadening it", async () => {
   const f = await fixture()

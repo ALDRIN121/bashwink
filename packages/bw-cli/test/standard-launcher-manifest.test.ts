@@ -24,6 +24,7 @@ import {
 import { createHash } from "node:crypto"
 import { tmpdir } from "node:os"
 import path from "node:path"
+import { expectedOpencodeTarget, hostTarget } from "../src/engine-manifest"
 
 const REPO = path.resolve(import.meta.dir, "../../..")
 
@@ -71,13 +72,14 @@ beforeAll(() => {
   const digest = createHash("sha256").update(readFileSync(enginePath)).digest("hex")
 
   manifestPath = path.join(pkg, "engine-manifest.json")
+  const target = hostTarget()
   writeFileSync(
     manifestPath,
     JSON.stringify(
       {
         schemaVersion: 1,
-        target: `${process.platform}-${process.arch}`,
-        opencodeTarget: `${process.platform}-${process.arch}`,
+        target,
+        opencodeTarget: expectedOpencodeTarget(target),
         platform: { os: process.platform, arch: process.arch },
         sourcePins: { engine: "c0ad18b", ptyHelper: "03d848f" },
         engine: {

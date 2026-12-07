@@ -4,7 +4,7 @@ This source-only experiment follows [the approved scope on #134](https://github.
 
 ## What it exercises
 
-- Bashwink's own initial dynamic registration (`dynamic_agent_client`, actual name `Bashwink`, a host ID stable for one process), user-controlled browser authorization, a bound HTTP `127.0.0.1:<port>/auth/callback` listener, state/nonce/PKCE S256, and exchange with the **issued** client ID. The listener starts before the authorization URL is displayed and closes on success, rejection, timeout or cancellation. No browser is opened automatically.
+- Bashwink's own initial dynamic registration (`dynamic_agent_client`, actual name `Bashwink`, a host ID stable for one process), user-controlled browser authorization, a bound HTTP `127.0.0.1:<port>/auth/callback` listener, state/nonce/PKCE S256, and exchange with the **issued** client ID. The listener starts before browser handoff and closes on success, rejection, timeout or cancellation.
 - Fixed OpenAI auth/token/JWKS origins. Native RS256 verification checks the signing key, issuer, issued-client audience, authorized party when applicable, expiration, nonce and subject. Token response scopes—not callback scopes—must authorize `resource.invoke` and `chatgpt.tokens.use.direct` as well as `openid`.
 - Account-specific `https://api.openai.com/v1/models`: `models[]`, `visibility: "list"`, server ordering, display name and selected `slug`.
 - `POST https://api.openai.com/v1/responses`, always `stream: true`, `store: false`, array input, system context translated to `instructions`, a `bashwink` function namespace, and explicit tool-call/result history. No backend-api route, API-key credentials, billing fallback, server conversation state or provider retries.
@@ -37,7 +37,7 @@ node --disable-warning=ExperimentalWarning --experimental-strip-types scripts/st
 
 Consent-only performs registration and validates identity/plan permission, then disposes the session; it does not list models or infer. The proof variant asks for an explicit model choice, no-hard-cap acknowledgement, and normal scoped edit approval. The driver creates its synthetic workspace, profile and evidence under the system temp directory and intentionally does not delete them, so the evidence can be inspected afterwards. It never uses the current directory as the model's workspace.
 
-Do not share tokens or callback URLs. The authorization URL is displayed for the human to open in their own browser; the program never logs the token response or callback request.
+Press Enter to open the default browser, then review and approve the request there. If the launcher fails, the proof prints a link for the same attempt. If the launcher reports success but no browser appears, cancel and rerun with `--no-browser` for a manual link. Ctrl+C cancels in the terminal. Do not share authorization or callback URLs. The program never logs the token response or callback request.
 
 ## Deliberate limits / NOT_RUN
 

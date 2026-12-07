@@ -8,16 +8,20 @@ import { nonempty, object, requestProofText, type ProofHTTPOptions } from "./siw
 interface AdapterOptions extends ProofHTTPOptions {
   readonly acceptNoHardOutputCap?: boolean
 }
+
+// Construct only with local literals. Never attach provider messages, fields, or parse errors.
+class ProofStreamError extends Error {}
+
 function rejectDecodedCredential(value: unknown, token: string): void {
   // JSON escaping must not bypass the raw-wire echo check before data reaches evidence/UI.
   const pending: unknown[] = [value]
   while (pending.length) {
     const item = pending.pop()
-    if (typeof item === "string" && item.includes(token)) throw new Error("Credential echo")
+    if (typeof item === "string" && item.includes(token)) throw new ProofStreamError("Credential echo")
     if (Array.isArray(item)) pending.push(...item)
     else if (item && typeof item === "object") {
       for (const [key, entry] of Object.entries(item)) {
-        if (key.includes(token)) throw new Error("Credential echo")
+        if (key.includes(token)) throw new ProofStreamError("Credential echo")
         pending.push(entry)
       }
     }
@@ -70,7 +74,7 @@ function parseCompletedSSE(text: string): ProviderCompletion {
   // Parse frames only after consuming the entire bounded stream. Never dispatch a delta or
   // output_item.done, including when an error/truncated frame follows response.completed.
   const normalized = text.replace(/\r\n/g, "\n")
-  if (!normalized.endsWith("\n\n")) throw new Error("Unterminated SSE frame")
+  if (!normalized.endsWith("\n\n")) throw new ProofStreamError("Unterminated SSE frame")
   let completed: Record<string, unknown> | undefined
   for (const frame of normalized.split("\n\n")) {
     if (!frame.trim()) continue
@@ -81,17 +85,17 @@ function parseCompletedSSE(text: string): ProviderCompletion {
       if (line.startsWith("data:")) data.push(line.slice(5).replace(/^ /, ""))
       else if (line.startsWith("event:")) eventName = line.slice(6).trim()
       else if (!line.startsWith("id:") && !line.startsWith("retry:"))
-        throw new Error("Invalid SSE line")
+        throw new ProofStreamError("Invalid SSE line")
     }
     if (!data.length) continue
     const event = object(JSON.parse(data.join("\n")))
     const type = nonempty(event["type"])
-    if (eventName && eventName !== type) throw new Error("SSE event mismatch")
+    if (eventName && eventName !== type) throw new ProofStreamError("SSE event mismatch")
     if (["error", "response.failed", "response.incomplete", "response.cancelled"].includes(type))
-      throw new Error("Inference did not complete")
-    if (completed) throw new Error("Unexpected data after completion")
+      throw new ProofStreamError("Inference did not complete")
+    if (completed) throw new ProofStreamError("Unexpected data after completion")
     if (type === "response.completed") completed = object(event["response"])
-    else if (!type.startsWith("response.")) throw new Error("Unexpected SSE event")
+    else if (!type.startsWith("response.")) throw new ProofStreamError("Unexpected SSE event")
   }
   if (
     !completed ||
@@ -100,7 +104,7 @@ function parseCompletedSSE(text: string): ProviderCompletion {
     completed["incomplete_details"] != null ||
     !Array.isArray(completed["output"])
   )
-    throw new Error("No authoritative completed response")
+    throw new ProofStreamError("No authoritative completed response")
   const toolCalls: ToolCall[] = []
   const texts: string[] = []
   for (const raw of completed["output"]) {
@@ -112,7 +116,7 @@ function parseCompletedSSE(text: string): ProviderCompletion {
         item["name"] !== "edit_file" ||
         (item["caller"] !== undefined && object(item["caller"])["type"] !== "direct")
       )
-        throw new Error("Unexpected proof tool")
+        throw new ProofStreamError("Unexpected proof tool")
       const args = nonempty(item["arguments"])
       const input = object(JSON.parse(args))
       // This is a disposable one-edit proof, not a general-purpose editing provider.
@@ -122,7 +126,7 @@ function parseCompletedSSE(text: string): ProviderCompletion {
         input["oldText"] !== "before\n" ||
         input["newText"] !== "after\n"
       )
-        throw new Error("Tool exceeds proof scope")
+        throw new ProofStreamError("Tool exceeds proof scope")
       toolCalls.push({
         id: nonempty(item["call_id"]),
         name: "edit_file",
@@ -135,22 +139,22 @@ function parseCompletedSSE(text: string): ProviderCompletion {
         item["role"] !== "assistant" ||
         !Array.isArray(item["content"])
       )
-        throw new Error("Invalid assistant message")
+        throw new ProofStreamError("Invalid assistant message")
       for (const rawContent of item["content"]) {
         const content = object(rawContent)
         if (content["type"] !== "output_text" || typeof content["text"] !== "string")
-          throw new Error("Unsupported assistant content")
+          throw new ProofStreamError("Unsupported assistant content")
         texts.push(content["text"])
       }
     } else if (item["type"] === "reasoning") {
       // Reasoning is not executable. This proof replays tool/text history only; live model
       // compatibility without encrypted reasoning continuation remains NOT_RUN.
       if (item["status"] !== undefined && item["status"] !== "completed")
-        throw new Error("Incomplete reasoning")
-    } else throw new Error("Unsupported response output")
+        throw new ProofStreamError("Incomplete reasoning")
+    } else throw new ProofStreamError("Unsupported response output")
   }
   if (toolCalls.length > 1 || (!toolCalls.length && texts.join("").trim() === ""))
-    throw new Error("Unexpected proof output")
+    throw new ProofStreamError("Unexpected proof output")
   const rawUsage = completed["usage"]
   let usage: ProviderCompletion["usage"]
   if (rawUsage !== undefined && rawUsage !== null) {
@@ -160,7 +164,7 @@ function parseCompletedSSE(text: string): ProviderCompletion {
       !values.every((n) => typeof n === "number" && Number.isSafeInteger(n) && n >= 0) ||
       (values[2] as number) < (values[0] as number) + (values[1] as number)
     )
-      throw new Error("Invalid response usage")
+      throw new ProofStreamError("Invalid response usage")
     usage = {
       inputTokens: values[0] as number,
       outputTokens: values[1] as number,
@@ -226,19 +230,21 @@ export function createResponsesAdapter(getAccessToken: () => string, options: Ad
       },
     )
     try {
-      if (!/^text\/event-stream(?:;|$)/i.test(result.contentType) || result.text.includes(token))
-        throw new Error("Unexpected or credential-echo response")
+      if (result.text.includes(token)) throw new ProofStreamError("Credential echo")
+      if (!/^text\/event-stream(?:;|$)/i.test(result.contentType))
+        throw new ProofStreamError("Expected an event-stream content type")
       const completion = parseCompletedSSE(result.text)
       rejectDecodedCredential(completion, token)
       if (completion.toolCalls.length) {
-        if (editReturned) throw new Error("Only one proof edit is allowed")
+        if (editReturned) throw new ProofStreamError("Only one proof edit is allowed")
         editReturned = true
       }
       return completion
-    } catch {
+    } catch (error) {
+      const reason = error instanceof ProofStreamError ? error.message : "Invalid JSON or response fields"
       throw new ProviderRequestError(
         "malformed_response",
-        "Proof rejected non-completed, malformed, unsafe or unsupported Responses stream; no tools dispatched",
+        `Proof rejected Responses stream: ${reason}; no tools dispatched`,
       )
     }
   }

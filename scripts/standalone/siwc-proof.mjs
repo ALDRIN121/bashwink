@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Deliberately separate from the installed CLI and its saved profiles.
+import { execFile } from "node:child_process"
 import { randomUUID } from "node:crypto"
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { createInterface } from "node:readline/promises"
@@ -13,13 +14,56 @@ import {
   validateProofPolicy,
 } from "../../packages/bw-cli/src/standalone/siwc-proof.ts"
 
-const args = process.argv.slice(2)
-if (args.length === 0 || (args.length === 1 && args[0] === "--help")) {
+function handOffToBrowser(url, noBrowser, signal) {
+  const manual = () => console.log(`Open this URL to authorize Bashwink in your browser:\n${url}`)
+  if (noBrowser) return manual()
+
+  let command
+  let args = [url]
+  let env = process.env
+  if (process.platform === "win32" && process.env.SystemRoot) {
+    command = path.join(
+      process.env.SystemRoot,
+      "System32",
+      "WindowsPowerShell",
+      "v1.0",
+      "powershell.exe",
+    )
+    // Keep the URL out of PowerShell code: characters such as '&' are URL data, not operators.
+    args = [
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      "Start-Process -FilePath $env:BASHWINK_SIWC_OPEN_URL -ErrorAction Stop",
+    ]
+    env = { ...env, BASHWINK_SIWC_OPEN_URL: url }
+  } else if (process.platform === "darwin") command = "/usr/bin/open"
+  else if (process.platform === "linux") command = "xdg-open"
+
+  const failed = () => {
+    console.log("Could not confirm the browser opened automatically.")
+    manual()
+  }
+  if (!command) return failed()
+  execFile(command, args, { env, shell: false, windowsHide: true, timeout: 5000, signal }, (err) => {
+    if (signal.aborted) return
+    if (err) failed()
+    else
+      console.log(
+        "Opened your default browser. If it didn't appear, rerun with --no-browser for the link.",
+      )
+  })
+}
+
+const rawArgs = process.argv.slice(2)
+const noBrowser = rawArgs.includes("--no-browser")
+const args = noBrowser ? rawArgs.toSpliced(rawArgs.indexOf("--no-browser"), 1) : rawArgs
+if (rawArgs.length === 0 || (rawArgs.length === 1 && rawArgs[0] === "--help")) {
   console.log(
     "#134 source-only proof (live service NOT_RUN until you explicitly consent).\n" +
       "Consent/registration only: --consent-only\n" +
       "Disposable one-edit proof: --proof --accept-no-hard-output-cap\n" +
-      "This command does not open a browser. You choose whether to open its authorization URL.\n" +
+      "After you press Enter, the proof opens your browser for consent. Add --no-browser to print the link instead.\n" +
       "No token import, API billing fallback, credential persistence, refresh, headless flow or production workspace.\n" +
       "The proof cannot enforce a hard output-token cap; request/time/abort limits remain.\n" +
       "No Windows OS-level process isolation is claimed.\n" +
@@ -47,22 +91,20 @@ if (args.length === 0 || (args.length === 1 && args[0] === "--help")) {
       if (!process.stdin.isTTY || !process.stdout.isTTY)
         throw new Error("Interactive terminal required; headless sign-in is not supported")
       rl = createInterface({ input: process.stdin, output: process.stdout })
+      rl.once("SIGINT", abort)
       const answer = await rl.question(
-        "Continue with ChatGPT: register Bashwink and request ChatGPT plan use in your browser? Type CONTINUE to proceed: ",
+        "Press Enter to continue to ChatGPT sign-in, or Ctrl+C to cancel: ",
         { signal: ac.signal },
       )
-      if (answer !== "CONTINUE") throw new Error("No consent; stopped without sign-in")
+      if (answer !== "") throw new Error("No consent; stopped without sign-in")
       // This host ID is stable only for this single proof process. Nothing is saved for reuse.
       const hostId = `urn:uuid:${randomUUID()}`
       session = await listenForRegistration({
         hostId,
         signal: ac.signal,
         onAuthorization: (url) => {
-          console.log(
-            "Open this URL yourself only if you approve registration and the browser's permissions:\n" +
-              url,
-          )
-          console.log("Waiting up to five minutes. No credentials will be printed or saved.")
+          console.log("Waiting up to five minutes for browser approval. Press Ctrl+C to cancel.")
+          handOffToBrowser(url, noBrowser, ac.signal)
         },
       })
       console.log("Bashwink registration, identity and ChatGPT plan permission validated.")
@@ -87,13 +129,16 @@ if (args.length === 0 || (args.length === 1 && args[0] === "--help")) {
           throw new Error("No no-cap policy acceptance; inference refused")
         const root = mkdtempSync(path.join(process.env.TMPDIR ?? tmpdir(), "bw-siwc-proof-"))
         const workspace = path.join(root, "workspace")
+        const proofFile = path.join(workspace, "proof.txt")
+        const model = models[Number(selected) - 1].slug
         mkdirSync(workspace)
-        writeFileSync(path.join(workspace, "proof.txt"), "before\n")
+        writeFileSync(proofFile, "before\n")
         const p = paths({ BASHWINK_HOME: path.join(root, "profile") })
+        console.log(`Running the one-edit test with ${safe(model)}…`)
         const result = await runProofTask({
           workspace,
           paths: p,
-          model: models[Number(selected) - 1].slug,
+          model,
           getAccessToken: session.getAccessToken,
           acceptNoHardOutputCap: true,
           signal: ac.signal,
@@ -115,8 +160,11 @@ if (args.length === 0 || (args.length === 1 && args[0] === "--help")) {
             {
               outcome: result.outcome,
               claimStatus: result.claimStatus,
+              model: safe(model),
               requests: result.requests,
               commands: result.commands.length,
+              stopReason: result.stopReason,
+              proofFileChanged: readFileSync(proofFile, "utf8") === "after\n",
               workspace,
               evidence: path.join(p.evidence, "evidence.jsonl"),
             },
@@ -128,10 +176,15 @@ if (args.length === 0 || (args.length === 1 && args[0] === "--help")) {
       }
     } catch {
       // Do not expose provider, callback, token, or environment-derived exception text.
-      console.error(
-        "Proof stopped or refused; no credentials recorded. Check scope, budget policy, consent and network; no fallback was attempted.",
-      )
-      process.exitCode = 1
+      if (ac.signal.aborted) {
+        console.log("\nCancelled.")
+        process.exitCode = 130
+      } else {
+        console.error(
+          "Proof stopped or refused; no credentials recorded. Check scope, budget policy, consent and network; no fallback was attempted.",
+        )
+        process.exitCode = 1
+      }
     } finally {
       session?.dispose()
       ac.abort()

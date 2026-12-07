@@ -525,6 +525,27 @@ for (const [index, stream] of badStreams.entries()) {
   })
 }
 
+test("proof distinguishes a provider failure event from a scoped tool rejection without echoing provider text", async () => {
+  const f = await fixture()
+  try {
+    const adapter = createResponsesAdapter(() => f.token, {
+      fetchImpl: f.fetchImpl,
+      acceptNoHardOutputCap: true,
+    })
+    for (const [stream, reason] of [
+      [sse([{ type: "error", message: "REMOTE_ERROR_CANARY" }]), "Inference did not complete"],
+      [sse([completed([{ ...edit, name: "REMOTE_TOOL_CANARY" }])]), "Unexpected proof tool"],
+    ] as const) {
+      f.setStream(stream)
+      await assert.rejects(adapter(request), {
+        message: `Proof rejected Responses stream: ${reason}; no tools dispatched`,
+      })
+    }
+  } finally {
+    await f.close()
+  }
+})
+
 test("abort and deadline stop pending inference without retries or fallback", async () => {
   const f = await fixture()
   try {

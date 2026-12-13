@@ -86,6 +86,13 @@ export interface VerificationComparison {
 export interface VerificationPlanInput {
   /** Workspace-relative test file path, identical in both trees. */
   readonly testPath: string
+  /**
+   * Recheck c0551da: ALL test files the command exercises. Every one is
+   * pinned by digest and must be byte-identical across trees; changing any
+   * earlier file in a multi-file command invalidates the comparison.
+   * Defaults to [testPath].
+   */
+  readonly testPaths?: readonly string[]
   /** The exact command tokens to run in each tree (no shell). */
   readonly command: readonly string[]
   readonly baseDir: string
@@ -138,27 +145,45 @@ const SETUP_PATTERNS: readonly RegExp[] = [
   /ERR cannot find/i,
 ]
 
-/** Extract stable failing case identities from TAP output. */
-export function failingCaseIdentities(output: string): readonly string[] {
+/**
+ * Stable case identities: `<file-subtest>#<tap-number>:<title>`.
+ *
+ * Duplicate titles are distinguished by TAP number within their file subtest,
+ * so a skipped `#1 required example` can never be "recovered" by a passing
+ * duplicate `#2 required example` (recheck c0551da). Indented case lines under
+ * `# Subtest: <file>` headers are attributed to that file.
+ */
+export function caseIdentities(output: string, kind: "pass" | "fail"): readonly string[] {
   const names = new Set<string>()
-  for (const match of output.matchAll(/^not ok\s+\d+\s+-\s*(.+?)\s*$/gm)) {
-    const name = caseNameOf(match[1]!)
-    if (name !== "") names.add(name)
+  let currentFile = ""
+  for (const line of output.split("\n")) {
+    const subtest = /^# Subtest:\s*(.+?)\s*$/.exec(line)
+    if (subtest !== null) {
+      currentFile = subtest[1]!
+      continue
+    }
+    const match = /^\s*(not\s+ok|ok)\s+(\d+)\s+-\s*(.+?)\s*$/.exec(line)
+    if (match === null) continue
+    const isOk = match[1] === "ok"
+    if (kind === "pass" && !isOk) continue
+    if (kind === "fail" && isOk) continue
+    // Skipped/TODO cases print `ok` with a directive — they did not pass.
+    if (isOk && /#\s*(?:SKIP|TODO)\b/i.test(match[3]!)) continue
+    const name = caseNameOf(match[3]!)
+    if (name === "") continue
+    names.add(`${currentFile}#${match[2]}:${name}`)
   }
   return [...names].sort()
 }
 
+/** Extract stable failing case identities from TAP output. */
+export function failingCaseIdentities(output: string): readonly string[] {
+  return caseIdentities(output, "fail")
+}
+
 /** Extract stable PASSING case identities from TAP output (recheck2). */
 export function passingCaseIdentities(output: string): readonly string[] {
-  const names = new Set<string>()
-  for (const match of output.matchAll(/^ok\s+\d+\s+-\s*(.+?)\s*$/gm)) {
-    // A skipped/TODO case prints `ok` with a `# SKIP`/`# TODO` directive — it did
-    // not pass, and must never count as recovering a base failure.
-    if (/#\s*(?:SKIP|TODO)\b/i.test(match[1]!)) continue
-    const name = caseNameOf(match[1]!)
-    if (name !== "") names.add(name)
-  }
-  return [...names].sort()
+  return caseIdentities(output, "pass")
 }
 
 function caseNameOf(raw: string): string {
@@ -263,7 +288,11 @@ async function runOnce(
     backend,
     preparedPrep.prepared,
     {
-      authorize: async () => true,
+      authorize: async () =>
+        // Restricted: only explicitly authorized (or already-trusted) trees may
+        // dispatch, and only the exact declared command tokens (exe is
+        // closed over from input.command at runOnce entry; args never mutate).
+        trusted && exe !== undefined && exe !== "",
       timeoutMs,
       ...(input.signal !== undefined ? { signal: input.signal } : {}),
     },
@@ -344,16 +373,32 @@ export async function compareVerificationTrees(
 ): Promise<VerificationComparison> {
   if (input.command.length === 0) throw new Error("Verification command must not be empty")
   const reasons: string[] = []
-  const baseTest = path.join(input.baseDir, input.testPath)
-  const candidateTest = path.join(input.candidateDir, input.testPath)
-
-  // Pre-dispatch identity: identical test bytes in both trees, checked BEFORE
-  // any execution so drift can never be misread as a red/green transition.
-  const baseBytes = existsSync(baseTest) ? readFileSync(baseTest) : undefined
-  const candidateBytes = existsSync(candidateTest) ? readFileSync(candidateTest) : undefined
-  const baseDigest = baseBytes ? digestOf(baseBytes) : undefined
-  const candidateDigest = candidateBytes ? digestOf(candidateBytes) : undefined
-  const testBytesDigest = candidateDigest ?? baseDigest ?? ""
+  // Recheck c0551da: pin EVERY test file the command exercises, not just one.
+  const pinnedPaths =
+    input.testPaths !== undefined && input.testPaths.length > 0
+      ? [...input.testPaths]
+      : [input.testPath]
+  const readPinned = (treeDir: string): { digests: Map<string, string>; missing: string[] } => {
+    const digests = new Map<string, string>()
+    const missing: string[] = []
+    for (const rel of pinnedPaths) {
+      const full = path.join(treeDir, rel)
+      if (!existsSync(full)) missing.push(rel)
+      else digests.set(rel, digestOf(readFileSync(full)))
+    }
+    return { digests, missing }
+  }
+  const basePinned = readPinned(input.baseDir)
+  const candidatePinned = readPinned(input.candidateDir)
+  const combinedDigest = (digests: Map<string, string>): string =>
+    digestOf(
+      Buffer.from(pinnedPaths.map((p) => `${p}:${digests.get(p) ?? "<missing>"}`).join("\n")),
+    )
+  const baseDigest = combinedDigest(basePinned.digests)
+  const candidateDigest = combinedDigest(candidatePinned.digests)
+  const testBytesDigest = candidateDigest
+  const baseBytes = basePinned.missing.length === 0 ? Buffer.from("present") : undefined
+  const candidateBytes = candidatePinned.missing.length === 0 ? Buffer.from("present") : undefined
 
   if (baseBytes === undefined || candidateBytes === undefined) {
     const missing = (tree: "base" | "candidate", digest?: string): TreeRunObservation => ({
@@ -380,13 +425,16 @@ export async function compareVerificationTrees(
       candidate: missing("candidate", candidateDigest),
       reasons: [
         baseBytes === undefined
-          ? `test file ${input.testPath} is absent in the base tree`
-          : `test file ${input.testPath} is absent in the candidate tree`,
+          ? `test file(s) absent in the base tree: ${basePinned.missing.join(", ")}`
+          : `test file(s) absent in the candidate tree: ${candidatePinned.missing.join(", ")}`,
       ],
     }
   }
 
   if (baseDigest !== candidateDigest) {
+    const drifted = pinnedPaths.filter(
+      (p) => basePinned.digests.get(p) !== candidatePinned.digests.get(p),
+    )
     const drift = (tree: "base" | "candidate", digest: string): TreeRunObservation => ({
       tree,
       label: tree,
@@ -407,10 +455,10 @@ export async function compareVerificationTrees(
       testPath: input.testPath,
       testBytesDigest,
       command: input.command.join(" "),
-      base: drift("base", baseDigest!),
-      candidate: drift("candidate", candidateDigest!),
+      base: drift("base", baseDigest),
+      candidate: drift("candidate", candidateDigest),
       reasons: [
-        "test bytes differ between base and candidate trees; comparison cannot attribute the outcome",
+        `test bytes differ between base and candidate trees for: ${drifted.join(", ")}; comparison cannot attribute the outcome`,
       ],
     }
   }

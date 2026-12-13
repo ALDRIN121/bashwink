@@ -1,5 +1,6 @@
+import { createHash } from "node:crypto"
 import assert from "node:assert/strict"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, existsSync, readFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import test from "node:test"
@@ -44,14 +45,21 @@ function fixture(testBody: string, extra: Record<string, string> = {}) {
     { status: "completed" },
   )
   const evidenceFile = path.join(evidenceDir, "evidence.jsonl")
+  const baseDir = mk("base", { "a.test.cjs": testBody, ...extra })
   const baselineFile = path.join(root, "baseline.json")
-  writeFileSync(baselineFile, "{}\n")
+  const frozen: Record<string, string> = {}
+  for (const rel of ["a.test.cjs", "value.cjs"]) {
+    const full = path.join(baseDir, rel)
+    if (existsSync(full))
+      frozen[rel] = createHash("sha256").update(readFileSync(full)).digest("hex")
+  }
+  writeFileSync(baselineFile, JSON.stringify({ files: frozen }) + "\n")
   return {
     root,
     evidenceFile,
     baselineFile,
     verifierDir: path.join(root, "verifier"),
-    baseDir: mk("base", { "a.test.cjs": testBody, ...extra }),
+    baseDir,
     candDir: mk("candidate", { "a.test.cjs": testBody, ...extra }),
     cleanup: () => rmSync(root, { recursive: true, force: true }),
   }

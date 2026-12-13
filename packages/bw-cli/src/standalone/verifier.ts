@@ -88,6 +88,8 @@ export interface IndependentCheckInput {
   }[]
   /** Recheck2: required criterion ids that MUST each have a comparison. */
   readonly requiredCriterionIds?: readonly string[]
+  /** Recheck c0551da: preflight failures that force `unverified` regardless. */
+  readonly preflightFindings?: readonly string[]
 }
 
 function digestOf(file: string): string {
@@ -165,13 +167,16 @@ export function runIndependentCheck(input: IndependentCheckInput): {
     findings.push(`evidence chain is not verifiable: ${evidenceReason}`)
   if (baseline === null) findings.push("no protected baseline artifact was supplied")
   if (evidence.entries === 0) findings.push("evidence contains no entries")
+  if (input.preflightFindings !== undefined) findings.push(...input.preflightFindings)
 
   // Audit BW-062: the verdict is derived from structured conditions, never from
   // finding prefixes. A valid log alone cannot establish that requirements passed.
   let verdict: VerifierReport["verdict"] =
     evidenceReason !== undefined
       ? "fail"
-      : baseline === null || evidence.entries === 0
+      : baseline === null ||
+          evidence.entries === 0 ||
+          (input.preflightFindings !== undefined && input.preflightFindings.length > 0)
         ? "unverified"
         : "pass"
   if (verdict === "pass" && input.comparisons !== undefined) {
@@ -268,6 +273,7 @@ export function planCriterionComparisons(
 ): readonly {
   readonly criterionId: string
   readonly testPath: string
+  readonly testPaths: readonly string[]
   readonly command: readonly string[]
   readonly baseDir: string
   readonly candidateDir: string
@@ -275,6 +281,7 @@ export function planCriterionComparisons(
   const plans: {
     criterionId: string
     testPath: string
+    testPaths: readonly string[]
     command: readonly string[]
     baseDir: string
     candidateDir: string
@@ -282,13 +289,15 @@ export function planCriterionComparisons(
   for (const criterion of contract.criteria) {
     if (criterion.status === "dropped" || criterion.command === undefined) continue
     const tokens = criterion.command.trim().split(/\s+/).filter(Boolean)
-    const testToken = [...tokens]
-      .reverse()
-      .find((t) => /\.(?:test|spec)\.[cm]?[jt]sx?$/.test(t) || t.endsWith(".test.cjs"))
-    if (testToken === undefined) continue
+    // Recheck c0551da: pin EVERY test file named in the command, in order.
+    const testTokens = tokens.filter(
+      (t) => /\.(?:test|spec)\.[cm]?[jt]sx?$/.test(t) || t.endsWith(".test.cjs"),
+    )
+    if (testTokens.length === 0) continue
     plans.push({
       criterionId: criterion.id,
-      testPath: testToken,
+      testPath: testTokens[testTokens.length - 1]!,
+      testPaths: testTokens,
       command: tokens,
       baseDir,
       candidateDir,
@@ -331,28 +340,75 @@ export interface IndependentVerificationInput {
 export async function runIndependentVerification(
   input: IndependentVerificationInput,
 ): Promise<{ readonly report: VerifierReport; readonly reportPath: string }> {
-  // Recheck2: a draft (unapproved) contract can never authorize verification
-  // execution. Refuse BEFORE any dispatch or permission change; the report is
-  // still written with verdict unverified so the refusal is auditable.
-  if (input.contract.approval !== "approved") {
-    return runIndependentCheck({
+  const requiredCriterionIds = input.contract.criteria
+    .filter((c) => c.required !== false && c.status !== "dropped")
+    .map((c) => c.id)
+  const unverifiedReport = (findings: readonly string[]) =>
+    runIndependentCheck({
       evidenceFile: input.evidenceFile,
       ...(input.baselineFile !== undefined ? { baselineFile: input.baselineFile } : {}),
       verifierDir: input.verifierDir,
       scope: input.scope,
       ...(input.now !== undefined ? { now: input.now } : {}),
       comparisons: [],
-      requiredCriterionIds: input.contract.criteria
-        .filter((c) => c.required !== false && c.status !== "dropped")
-        .map((c) => c.id),
+      requiredCriterionIds,
+      preflightFindings: findings,
     })
+  // Recheck c0551da: a draft (unapproved) contract can never authorize
+  // verification execution. Refuse BEFORE any dispatch or permission change.
+  if (input.contract.approval !== "approved") {
+    return unverifiedReport([
+      `contract ${input.contract.id} r${input.contract.revision} is ${input.contract.approval}, not approved`,
+    ])
   }
+  // Preflight BEFORE dispatch (recheck c0551da): baseline must exist, parse,
+  // and freeze the pinned test files with digests matching the BASE tree;
+  // evidence must verify and be non-empty. Any failure = zero spawns.
+  const preflight: string[] = []
+  const plansAll = planCriterionComparisons(input.contract, input.baseDir, input.candidateDir)
+  if (input.baselineFile === undefined || !existsSync(input.baselineFile)) {
+    preflight.push("no protected baseline artifact was supplied")
+  } else {
+    try {
+      const parsed = JSON.parse(readFileSync(input.baselineFile, "utf8")) as {
+        files?: Record<string, string>
+      }
+      if (parsed.files === undefined || Object.keys(parsed.files).length === 0) {
+        preflight.push(
+          "baseline artifact does not freeze any files (expected a {files:{path:sha256}} snapshot)",
+        )
+      } else {
+        for (const plan of plansAll) {
+          for (const rel of plan.testPaths) {
+            const frozen = parsed.files[rel]
+            if (frozen === undefined) {
+              preflight.push(`baseline does not freeze pinned test file '${rel}'`)
+              continue
+            }
+            const baseFile = path.join(input.baseDir, rel)
+            if (!existsSync(baseFile)) {
+              preflight.push(`pinned test file '${rel}' is absent in the base tree`)
+              continue
+            }
+            const actual = createHash("sha256").update(readFileSync(baseFile)).digest("hex")
+            if (actual !== frozen) {
+              preflight.push(`baseline digest for '${rel}' does not match the base tree`)
+            }
+          }
+        }
+      }
+    } catch {
+      preflight.push("baseline artifact is not valid JSON")
+    }
+  }
+  const evidenceCheck = verifyEvidenceFile(input.evidenceFile)
+  if (!evidenceCheck.ok) preflight.push(`evidence chain is not verifiable: ${evidenceCheck.reason}`)
+  else if (evidenceCheck.entries === 0) preflight.push("evidence contains no entries")
+  if (preflight.length > 0) return unverifiedReport(preflight)
+
   const maxComparisons = input.maxComparisons ?? 16
-  const allPlans = planCriterionComparisons(input.contract, input.baseDir, input.candidateDir)
+  const allPlans = plansAll
   const plans = allPlans.slice(0, maxComparisons)
-  const requiredCriterionIds = input.contract.criteria
-    .filter((c) => c.required !== false && c.status !== "dropped")
-    .map((c) => c.id)
   const comparisonResults: {
     criterionId: string
     classification: ComparisonClassification
@@ -361,6 +417,7 @@ export async function runIndependentVerification(
   for (const plan of plans) {
     const cmp = await compareVerificationTrees({
       testPath: plan.testPath,
+      testPaths: plan.testPaths,
       command: plan.command,
       baseDir: plan.baseDir,
       candidateDir: plan.candidateDir,

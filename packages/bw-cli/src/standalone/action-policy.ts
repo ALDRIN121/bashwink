@@ -170,8 +170,35 @@ function commandRisk(executable: string, argv: readonly string[]): RiskLevel {
     "echo",
   ])
   if (READ_ONLY.has(base) && !argv.some((a) => a.includes(".."))) return "low"
-  // Test/build runners execute project code: medium, never low.
-  return "medium"
+  // Known test/build runners execute project code under a recognized shape: medium.
+  // Audit BW-094: anything else is an UNKNOWN effect. Unknown executables are never
+  // presumed safe — classify high so they always need a fresh explicit decision
+  // and can never ride an automatic mode.
+  const TEST_RUNNERS = new Set([
+    "npm",
+    "pnpm",
+    "yarn",
+    "bun",
+    "bunx",
+    "npx",
+    "jest",
+    "vitest",
+    "mocha",
+    "ava",
+    "tap",
+    "pytest",
+    "py.test",
+    "go",
+    "cargo",
+    "mvn",
+    "gradle",
+    "make",
+    "just",
+    "deno",
+  ])
+  if (TEST_RUNNERS.has(base)) return "medium"
+  if (base === "node" || base === "python" || base === "python3") return "medium"
+  return "high"
 }
 
 export function assessAction(action: PreparedAction, context: PolicyContext): Assessment {

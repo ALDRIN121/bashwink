@@ -906,7 +906,10 @@ test("real PTY bottom-pinned composer, Shift+Tab mode cycling, Always allow pers
       { wait: "❯ ", send: "update both files\r" },
       { wait: "Apply this change? [y/N]" },
       { wait: "Always allow (a)" },
-      { send: "a\r" }, // Save Always allow for edit_file -> second edit auto-approves without prompting!
+      { send: "a\r" }, // Save Always allow for edit_file. Audit 2026-12-14 migration:
+      // manual mode still asks each time, so the second edit prompts again.
+      { wait: "Apply this change? [y/N]" },
+      { send: "y\r" },
       { wait: "Both files updated." },
       { wait: "❯ ", send: "/mode ask\r" },
       { wait: "Permission mode set to 'ask'." },
@@ -917,9 +920,11 @@ test("real PTY bottom-pinned composer, Shift+Tab mode cycling, Always allow pers
     assert.ok(parsed.output.includes("\x1b[38;5;243m" + "─".repeat(109)))
     assert.equal(readFileSync(path.join(ws, "one.txt"), "utf8"), "new1\n")
     assert.equal(readFileSync(path.join(ws, "two.txt"), "utf8"), "new2\n")
-    // Verify confirmation widget appeared only ONCE across the two edits, and second edit used the saved rule
-    assert.equal(parsed.output.split("Always allow (a)").length - 1, 1)
-    assert.ok(parsed.output.includes("approved (rule)"))
+    // Verify confirmation widget appeared for EACH edit in manual mode (audit
+    // migration: saved rules never skip the manual prompt), and the Always
+    // decision still persisted a rule.
+    assert.equal(parsed.output.split("Always allow (a)").length - 1, 2)
+    assert.ok(parsed.output.includes("Will remember for this workspace"))
     // Verify clean /exit clears the composer.
     const tailAfterGoodbye = parsed.output.split("Both files updated.")[1] ?? ""
     const strippedTail = stripAnsiSequences(tailAfterGoodbye).trimEnd()

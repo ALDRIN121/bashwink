@@ -1172,7 +1172,10 @@ test("run_command kills timed-out child process tree and rejects missing executa
 test("permission modes: always rule reuse, accept-edits, Hermes smart guardian + breaker, Claude auto, and untrusted floor", async () => {
   const f = setupFixture({ files: { "a.txt": "hello\n", "b.txt": "world\n" } })
   try {
-    // 1) "always" decision saves rule and skips confirmAction for second edit
+    // 1) "always" decision saves a rule. Audit 2026-12-14 migration: in manual mode
+    // the saved rule does NOT skip later prompts ("manual: ask each time" per the
+    // documented matrix) — both edits prompt, and the rule persists for modes
+    // whose policy allows scoped grants.
     const saved: Array<{ tool: "edit_file" | "run_command"; pattern: string }> = []
     let promptCount = 0
     let step = 0
@@ -1218,8 +1221,11 @@ test("permission modes: always rule reuse, accept-edits, Hermes smart guardian +
       },
     )
     assert.equal(alwaysRes.outcome, "completed")
-    assert.equal(promptCount, 1)
-    assert.deepEqual(saved, [{ tool: "edit_file", pattern: "*" }])
+    assert.equal(promptCount, 2, "manual mode asks each time despite the saved rule")
+    assert.deepEqual(saved, [
+      { tool: "edit_file", pattern: "*" },
+      { tool: "edit_file", pattern: "*" },
+    ])
     assert.equal(readFileSync(path.join(f.workspace, "a.txt"), "utf8"), "hi\n")
     assert.equal(readFileSync(path.join(f.workspace, "b.txt"), "utf8"), "earth\n")
 

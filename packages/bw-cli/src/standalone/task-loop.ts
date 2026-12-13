@@ -11,7 +11,15 @@
 
 import { createHash, randomBytes } from "node:crypto"
 import { spawnSync } from "node:child_process"
-import { existsSync, openSync, readdirSync, readSync, closeSync, statSync } from "node:fs"
+import {
+  closeSync,
+  existsSync,
+  openSync,
+  readFileSync,
+  readSync,
+  readdirSync,
+  statSync,
+} from "node:fs"
 import path from "node:path"
 import type { Paths } from "../paths.ts"
 import { LimitConfigError, parseLimits } from "../usage-guard.ts"
@@ -1270,6 +1278,44 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
    * never reach a prompt, a saved rule or the Guardian. The fingerprint binds actor, target,
    * content, executable/argv, cwd, mode, trust, workspace and plan revision.
    */
+  /**
+   * Audit BW-094: live content hash for a command action. Hashes the rendered
+   * command plus the CURRENT bytes of workspace files named in argv and the
+   * protected-test inventory. Recomputed at revalidation, so a file changed
+   * while the approval prompt is open produces a different fingerprint and the
+   * stale approval is refused instead of dispatching the old command.
+   */
+  const liveCommandContentHash = (
+    tool: "edit_file" | "run_command",
+    safetyTarget: string,
+    safetyArgs: readonly string[],
+    guardianDetail: string,
+  ): string => {
+    const hash = createHash("sha256")
+    hash.update(guardianDetail)
+    if (tool === "run_command") {
+      const named = new Set<string>([
+        ...Object.keys(baseline.protectedTestHashes ?? {}),
+        ...(baseline.protectedTestHashes?.["package.json"] !== undefined ? ["package.json"] : []),
+      ])
+      for (const arg of safetyArgs) {
+        if (arg.startsWith("-")) continue
+        const candidate = path.resolve(boundary.workspace, arg)
+        const rel = path.relative(boundary.workspace, candidate)
+        if (!rel.startsWith("..") && !path.isAbsolute(rel)) named.add(rel)
+      }
+      for (const rel of [...named].sort()) {
+        try {
+          hash.update(`\n${rel}\n`)
+          hash.update(readFileSync(path.join(boundary.workspace, rel)))
+        } catch {
+          hash.update(`\n${rel}\n<missing>`)
+        }
+      }
+    }
+    return hash.digest("hex")
+  }
+
   const assessPrepared = (
     tool: "edit_file" | "run_command",
     callId: string,
@@ -1286,7 +1332,9 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
       origin: "model",
       tool,
       ...(isEdit ? { target: safetyTarget } : {}),
-      contentHash: createHash("sha256").update(guardianDetail).digest("hex"),
+      contentHash: isEdit
+        ? createHash("sha256").update(guardianDetail).digest("hex")
+        : liveCommandContentHash(tool, safetyTarget, safetyArgs, guardianDetail),
       ...(isEdit ? {} : { executable: safetyTarget, argv: safetyArgs }),
       cwd: boundary.workspace,
       ...(approvedPlan ? { planRevision: approvedPlan.revision } : {}),
@@ -1402,8 +1450,13 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
 
     // Saved rules may auto-approve only where policy already allows the risk class.
     // High risk never auto-approves, even with a matching saved rule (T094-02).
+    // Audit 2026-12-14 migration: in manual mode a saved rule NEVER skips the prompt —
+    // the documented matrix is "manual: ask each time" (HARNESS_ROADMAP). Scoped
+    // grants remain effective in smart mode (review path) and where policy allows.
     const ruleMatches =
-      !safety.hardBlockedFromAuto && matchesPermissionRule(sessionRules, tool, candidateForRule)
+      permissionMode !== "manual" &&
+      !safety.hardBlockedFromAuto &&
+      matchesPermissionRule(sessionRules, tool, candidateForRule)
     if (ruleMatches && assessment.risk !== "high") {
       return { approved: true, source: "rule" }
     }

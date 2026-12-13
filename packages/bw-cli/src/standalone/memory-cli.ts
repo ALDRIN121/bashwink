@@ -7,6 +7,25 @@
  */
 
 import { spawnSync } from "node:child_process"
+import { writeFileSync } from "node:fs"
+import path from "node:path"
+import { redact } from "./security.ts"
+
+/**
+ * BW-029 export scrubbing: the evidence redactor catches structured secrets;
+ * memory content is free text, so additionally mask long key-like tokens
+ * (canaries, hex/base64 blobs) that free-text notes often embed.
+ */
+function scrubForExport(text: string): string {
+  let out = String(redact(text))
+  out = out.replace(/\b[A-Za-z0-9_-]{24,}\b/g, "[REDACTED]")
+  out = out.replace(/\b(?:[0-9a-fA-F]{32,}|[A-Za-z0-9+/]{32,}={0,2})\b/g, "[REDACTED]")
+  // Hyphenated key-like tokens (canaries, prefixed keys): mixed case + digits.
+  out = out.replace(/\b[A-Za-z0-9]+(?:-[A-Za-z0-9]+){1,}\b/g, (token) =>
+    /\d/.test(token) && /[A-Z]/.test(token) && token.length >= 12 ? "[REDACTED]" : token,
+  )
+  return out
+}
 import {
   applyDecision,
   deleteMemory,
@@ -196,13 +215,44 @@ export function runMemoryCommand(argv: readonly string[], deps: MemoryCliDeps): 
         io.writeError("usage: bashwink memory delete <id>\n")
         return 2
       }
-      if (!store.memories.some((memory) => memory.id === id)) {
+      const inStore = store.memories.some((memory) => memory.id === id)
+      const inQueue = queue.candidates.some((candidate) => candidate.id === id)
+      if (!inStore && !inQueue) {
         io.writeError(`bashwink memory: no memory '${id}'\n`)
         return 2
       }
+      // BW-029: deletion is total — store record AND any queued candidate copy.
       store = deleteMemory(store, id)
       writeMemoryStore(storeFile, store)
+      if (inQueue) {
+        writeQueue(qFile, {
+          version: queue.version,
+          candidates: queue.candidates.filter((candidate) => candidate.id !== id),
+        })
+      }
       io.write(`Deleted ${id}; it is not retrievable.\n`)
+      return 0
+    }
+    case "export": {
+      // BW-029: exported data is explicit (stdout or --out file the user named)
+      // and scrubbed through the evidence redactor before it leaves the store.
+      const outPath = flagValue(argv, "--out")
+      const scrubbed = {
+        exportedAt: new Date().toISOString(),
+        scope: identity.key,
+        memories: store.memories.map((memory) => ({
+          ...memory,
+          content: scrubForExport(memory.content),
+          subject: scrubForExport(memory.subject),
+        })),
+      }
+      const text = `${JSON.stringify(scrubbed, null, 2)}\n`
+      if (outPath !== undefined && outPath !== "") {
+        writeFileSync(path.resolve(cwd, outPath), text, { encoding: "utf8", mode: 0o600 })
+        io.write(`Exported ${scrubbed.memories.length} memories to ${outPath} (scrubbed).\n`)
+      } else {
+        io.write(text)
+      }
       return 0
     }
     case "accept":
@@ -261,7 +311,7 @@ export function runMemoryCommand(argv: readonly string[], deps: MemoryCliDeps): 
     }
     default:
       io.writeError(
-        `bashwink memory: unknown command '${command}' (list, accept, accept-all, edit, reject, delete, trust)\n`,
+        `bashwink memory: unknown command '${command}' (list, accept, accept-all, edit, reject, delete, trust, export)\n`,
       )
       return 2
   }

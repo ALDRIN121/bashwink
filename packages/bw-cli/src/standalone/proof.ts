@@ -13,6 +13,7 @@ import {
   type EvidenceEntry,
 } from "../../../bw-evidence/src/recorder.ts"
 import { validateContract, type TaskContract } from "../contract.ts"
+import { governVerification } from "./verification-governor.ts"
 import { observedResultsAffirmPass } from "./test-results.ts"
 import type {
   ClaimStatus,
@@ -230,6 +231,13 @@ export interface BuildProofPackInput {
   readonly finalTreeDigest?: string
   /** Trusted human observations. Only records bound to this run, contract and final tree count. */
   readonly manualReviews?: readonly ManualReviewRecord[]
+  /**
+   * BW-064 risk governor inputs. When the changed-file set escalates the required
+   * evidence tier, `verified` additionally requires independent evidence and,
+   * at the top tier, an explicit user confirmation for this run.
+   */
+  readonly independentEvidence?: boolean
+  readonly userConfirmed?: boolean
 }
 
 const TREE_DIGEST_PATTERN = /^[a-f0-9]{64}$/
@@ -544,6 +552,26 @@ export function buildProofPack(input: BuildProofPackInput): ProofPackManifest {
     unverifiedReasons.push(
       "Model output claimed passing checks/tests without observed fresh passing command evidence.",
     )
+  }
+
+  // BW-064: risk-based governor. A would-be verified claim over high-risk
+  // changes (auth/session/crypto/destructive surfaces) requires independent
+  // evidence plus explicit user confirmation; below-tier evidence downgrades
+  // the claim instead of certifying it.
+  if (unverifiedReasons.length === 0) {
+    const governor = governVerification({
+      changedFiles: input.changedFiles,
+      hasBoundCheckEvidence: freshPassingChecks.length > 0 || criteria.length === 0,
+      hasIndependentEvidence: input.independentEvidence === true,
+      hasUserConfirmation: input.userConfirmed === true,
+    })
+    if (!governor.allowsVerified) {
+      for (const reason of governor.reasons) {
+        if (reason !== `evidence satisfies tier '${governor.tier}'`) {
+          unverifiedReasons.push(`Verification governor: ${reason}`)
+        }
+      }
+    }
   }
 
   let claimStatus: ClaimStatus

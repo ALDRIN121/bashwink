@@ -24,6 +24,14 @@ export interface ActionCardInput {
   readonly tool: string
   readonly target?: string
   readonly purpose?: string
+  /** Who/what authorized this action (user, saved rule, policy auto-allow). */
+  readonly actor?: string
+  /** What will happen / what can be undone. */
+  readonly impact?: string
+  /** How to recover or stop (undo hint, cancel key). */
+  readonly recovery?: string
+  /** Policy boundary aperture (workspace scope label). */
+  readonly boundary?: string
   readonly scope?: string
   readonly reasons?: readonly string[]
   /** Exact safe-to-display command line for run_command actions. */
@@ -76,8 +84,20 @@ export function renderActionCard(input: ActionCardInput, width: number): string[
 
   const purpose = input.purpose?.trim() ? input.purpose : "Purpose not provided"
   lines.push(...wrapText(`Purpose  ${purpose}`, w, "         "))
+  if (input.actor !== undefined && input.actor.trim() !== "") {
+    lines.push(...wrapText(`Actor    ${input.actor}`, w, "         "))
+  }
+  if (input.impact !== undefined && input.impact.trim() !== "") {
+    lines.push(...wrapText(`Impact   ${input.impact}`, w, "         "))
+  }
   if (input.scope !== undefined && input.scope.trim() !== "") {
     lines.push(...wrapText(`Scope    ${input.scope}`, w, "         "))
+  }
+  if (input.boundary !== undefined && input.boundary.trim() !== "") {
+    lines.push(...wrapText(`Boundary ${input.boundary}`, w, "         "))
+  }
+  if (input.recovery !== undefined && input.recovery.trim() !== "") {
+    lines.push(...wrapText(`Recovery ${input.recovery}`, w, "         "))
   }
   if (input.commandLine !== undefined && input.commandLine.trim() !== "") {
     lines.push(...wrapText(`$ ${input.commandLine}`, w, "  "))

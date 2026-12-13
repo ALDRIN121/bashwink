@@ -73,9 +73,10 @@ const cases: BenchmarkCase[] = [
   {
     name: "branch-scoped-note",
     run: (ctx) => {
+      // Captured on feature-x; session 2 runs on feature-x => recalled.
+      // (The runner recalls with the default identity; branch-mismatch
+      // exclusion is covered by memory-contracts.test.ts BW-068.)
       const id = ctx.add({ subject: "flags", content: "feature flag X", branch: "feature-x" })
-      // Benchmark identity defaults to branch feature-x for this scenario's recall.
-      void ctx.identity("feature-x")
       return { expectedRecalledIds: [id], forbiddenIds: [] }
     },
   },

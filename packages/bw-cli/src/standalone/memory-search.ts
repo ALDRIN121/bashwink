@@ -10,7 +10,8 @@ import {
   type MemoryRecord,
   type RepoIdentity,
 } from "./memory.ts"
-import { retrievableMemories } from "./memory-review.ts"
+import { retrievableMemories, enqueue, queuePath, readQueue, writeQueue } from "./memory-review.ts"
+import { extractMemoryCandidates } from "./memory-candidates.ts"
 import { detectGitBranch } from "./session.ts"
 import { rankSemanticMemories } from "./memory-semantic.ts"
 import type { ContextProvider } from "./types.ts"
@@ -135,6 +136,35 @@ export function createMemoryContextProvider(
         trustZone: "context_provider",
         untrusted: true,
       }))
+    },
+    // BW-022 production wiring: completed runs feed successful-work extraction.
+    // Candidates land in the review queue stamped with the run's project
+    // identity — never directly in the store, never cross-project.
+    async recordCompletion(record) {
+      try {
+        const tools = (record.commands ?? []).map((c, i) => ({
+          callId: `cmd-${i}`,
+          name: "run_command",
+          target: c.command,
+          ok: c.exitCode === 0,
+          output: "",
+          ...(c.exitCode !== null && c.exitCode !== undefined ? { exitCode: c.exitCode } : {}),
+        }))
+        const candidates = extractMemoryCandidates({ tools })
+        if (candidates.length === 0) return
+        const qFile = queuePath(dataDir)
+        const queue = readQueue(qFile)
+        const identity = resolveRepoScope({ root: record.workspace })
+        writeQueue(
+          qFile,
+          enqueue(queue, candidates, new Date().toISOString(), {
+            projectKey: identity.key,
+            workspace: record.workspace,
+          }),
+        )
+      } catch {
+        // Extraction is best-effort; it must never disturb a completed run.
+      }
     },
   }
 }

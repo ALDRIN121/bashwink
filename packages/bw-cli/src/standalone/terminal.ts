@@ -4324,6 +4324,21 @@ export async function runStandalone(
                             level: event.level,
                             risk: event.risk,
                             tool: event.tool,
+                            actor:
+                              event.decision === "allow"
+                                ? "policy auto-allow (no prompt in this mode)"
+                                : event.decision === "review"
+                                  ? "Guardian review"
+                                  : "policy block",
+                            impact:
+                              event.decision === "block"
+                                ? "will not execute"
+                                : "executes without a prompt in the current permission mode",
+                            boundary: "workspace scope fence",
+                            recovery:
+                              event.decision === "block"
+                                ? "adjust the request or permissions, then retry"
+                                : "switch permission mode to manual to require prompts",
                             reasons: event.reasons,
                           },
                           terminalCols(io),
@@ -4339,6 +4354,10 @@ export async function runStandalone(
                         {
                           level: "blocked",
                           tool: event.tool,
+                          actor: "policy block",
+                          impact: "will not execute",
+                          boundary: "workspace scope fence",
+                          recovery: "adjust the request, then retry",
                           reasons: [event.reason],
                         },
                         terminalCols(io),
@@ -4482,6 +4501,12 @@ export async function runStandalone(
                             purpose: sanitizeTerminalText(
                               sanitizeSecretText(req.purpose ?? "", cred.secret),
                             ),
+                            actor: "user decision required",
+                            impact: req.prepared.create
+                              ? "creates a new file in the workspace"
+                              : "modifies an existing workspace file",
+                            boundary: "workspace scope fence + contract scope",
+                            recovery: "decline to abort; edits are atomic when applied",
                             reasons: req.reason ? [req.reason] : [],
                           },
                           terminalCols(io),
@@ -4542,6 +4567,10 @@ export async function runStandalone(
                           purpose: sanitizeTerminalText(
                             sanitizeSecretText(req.purpose ?? "", cred.secret),
                           ),
+                          actor: "user decision required",
+                          impact: "runs a command as the current user",
+                          boundary: "workspace scope fence + contract scope",
+                          recovery: "decline to abort (esc / ctrl+c cancels a running command)",
                           commandLine: cmdLine,
                           cwd: sanitizeTerminalText(
                             sanitizeSecretText(req.prepared.cwd, cred.secret),

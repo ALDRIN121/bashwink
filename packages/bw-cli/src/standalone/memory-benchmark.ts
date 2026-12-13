@@ -124,7 +124,9 @@ export function runMemoryBenchmark(
     }
 
     const expectation = benchCase.run(ctx)
-    const finalStore = ctx.store()
+    // Second session: reopen the store through a JSON round-trip (exactly
+    // what a fresh process reads from disk) before recalling.
+    const finalStore: MemoryStore = JSON.parse(JSON.stringify(ctx.store())) as MemoryStore
     const identity = ctx.identity()
     const guarded = retrievableMemories(finalStore, identity).filter((m) =>
       memorySourceFresh(workspace, m),
@@ -135,7 +137,11 @@ export function runMemoryBenchmark(
     const precisionOk =
       expectation.expectedRecalledIds.every((id) => guardedIds.includes(id)) &&
       expectation.forbiddenIds.every((id) => !guardedIds.includes(id))
-    const prevented = expectation.forbiddenIds.filter((id) => naiveIds.includes(id)).length
+    // Prevented = forbidden ids the naive baseline WOULD have served that
+    // guarded recall correctly excluded.
+    const prevented = expectation.forbiddenIds.filter(
+      (id) => naiveIds.includes(id) && !guardedIds.includes(id),
+    ).length
     totalPrevented += prevented
     if (!precisionOk) allOk = false
     results.push({

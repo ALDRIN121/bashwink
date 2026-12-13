@@ -43,6 +43,28 @@ test("BW-096: levels map to LOW/MEDIUM/HIGH/BLOCKED labels", () => {
   assert.equal(levelLabel("blocked"), "BLOCKED")
 })
 
+test("BW-096: card renders actor, impact, boundary, recovery fields", () => {
+  const lines = renderActionCard(
+    {
+      level: "yellow",
+      tool: "run_command",
+      target: "node --test a.test.cjs",
+      purpose: "run the bound suite",
+      actor: "policy auto-allow (no prompt in this mode)",
+      impact: "executes without a prompt in the current permission mode",
+      boundary: "workspace scope fence",
+      recovery: "switch permission mode to manual to require prompts",
+      reasons: ["known test runner"],
+    },
+    80,
+  )
+  const text = lines.join("\n")
+  assert.match(text, /Actor\s+policy auto-allow/)
+  assert.match(text, /Impact\s+executes without/)
+  assert.match(text, /Boundary workspace scope fence/)
+  assert.match(text, /Recovery switch permission mode/)
+})
+
 test("BW-096: BLOCKED offers no approval; HIGH states the single-use requirement", () => {
   const blocked = renderActionCard(
     { level: "blocked", tool: "run_command", commandLine: "rm -rf /", reasons: ["destructive"] },

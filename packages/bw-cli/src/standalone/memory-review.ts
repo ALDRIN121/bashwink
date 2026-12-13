@@ -274,6 +274,9 @@ export function retrievableMemories(
 ): readonly MemoryRecord[] {
   return store.memories.filter(
     (memory) =>
+      // BW-025 expiry on the active JSON recall path: expired records never
+      // enter recall (enforced here, not assumed from the SQLite prototype).
+      (memory.expiresAt === undefined || memory.expiresAt > new Date().toISOString()) &&
       scopeMatches(memory.scope, identity) &&
       memory.superseded !== true &&
       memory.conflict !== true &&

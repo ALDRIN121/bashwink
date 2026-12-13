@@ -70,6 +70,8 @@ export interface MemoryRecord {
   readonly superseded?: boolean
   /** Set on every record that disagrees with another live record of the same scope/kind/subject. */
   readonly conflict?: boolean
+  /** BW-025: optional expiry; expired records leave recall. Absent = no expiry. */
+  readonly expiresAt?: string
 }
 
 export interface MemoryStore {

@@ -175,7 +175,12 @@ export function commitCandidate(
   store: MemoryStore,
   candidate: MemoryCandidate,
   options: CommitOptions,
-): { readonly store: MemoryStore; readonly record: MemoryRecord; readonly conflict: boolean } {
+): {
+  readonly store: MemoryStore
+  readonly record: MemoryRecord
+  readonly conflict: boolean
+  readonly auditEvents: readonly import("./memory.ts").MemoryAuditEvent[]
+} {
   if (candidate.sources.length === 0) {
     throw new Error("candidate has no sources and cannot be committed")
   }
@@ -195,5 +200,5 @@ export function commitCandidate(
   })
   const reviewed = setMemoryTrust(added.store, added.record.id, "reviewed")
   const record = reviewed.memories.find((memory) => memory.id === added.record.id)!
-  return { store: reviewed, record, conflict: added.conflict }
+  return { store: reviewed, record, conflict: added.conflict, auditEvents: added.auditEvents }
 }

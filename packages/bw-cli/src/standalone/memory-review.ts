@@ -54,6 +54,8 @@ export interface BatchResult {
   readonly accepted: readonly MemoryRecord[]
   readonly rejected: readonly string[]
   readonly skipped: readonly { readonly id: string; readonly reason: string }[]
+  /** BW-025: supersession/conflict audit events from every committed record. */
+  readonly auditEvents: readonly import("./memory.ts").MemoryAuditEvent[]
 }
 
 function candidateId(candidate: MemoryCandidate): string {
@@ -130,7 +132,13 @@ export function applyDecision(
   store: MemoryStore,
   decision: ReviewDecision,
   context: ReviewContext,
-): { queue: MemoryQueue; store: MemoryStore; record?: MemoryRecord; reason?: string } {
+): {
+  queue: MemoryQueue
+  store: MemoryStore
+  record?: MemoryRecord
+  reason?: string
+  auditEvents?: readonly import("./memory.ts").MemoryAuditEvent[]
+} {
   const candidate = queue.candidates.find((entry) => entry.id === decision.id)
   if (candidate === undefined) {
     return { queue, store, reason: `no candidate '${decision.id}' in the review queue` }
@@ -182,6 +190,7 @@ export function applyDecision(
     },
     store: committed.store,
     record: committed.record,
+    auditEvents: committed.auditEvents,
   }
 }
 
@@ -197,18 +206,20 @@ export function reviewBatch(
   const accepted: MemoryRecord[] = []
   const rejected: string[] = []
   const skipped: { id: string; reason: string }[] = []
+  const auditEvents: import("./memory.ts").MemoryAuditEvent[] = []
 
   for (const decision of decisions) {
     const outcome = applyDecision(currentQueue, currentStore, decision, context)
     currentQueue = outcome.queue
     currentStore = outcome.store
+    if (outcome.auditEvents !== undefined) auditEvents.push(...outcome.auditEvents)
     if (outcome.record !== undefined) accepted.push(outcome.record)
     else if (decision.action === "reject" && outcome.reason === undefined)
       rejected.push(decision.id)
     else if (outcome.reason !== undefined) skipped.push({ id: decision.id, reason: outcome.reason })
   }
 
-  return { queue: currentQueue, store: currentStore, accepted, rejected, skipped }
+  return { queue: currentQueue, store: currentStore, accepted, rejected, skipped, auditEvents }
 }
 
 /** Remove a durable memory. It stops being retrievable immediately. */

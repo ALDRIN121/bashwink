@@ -7,7 +7,8 @@
  */
 
 import { spawnSync } from "node:child_process"
-import { writeFileSync } from "node:fs"
+import { createHash } from "node:crypto"
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { redact } from "./security.ts"
 
@@ -72,13 +73,37 @@ function identityFor(cwd: string): RepoIdentity {
   return resolveRepoScope({ root: cwd, ...(remote === undefined ? {} : { remote }) })
 }
 
-function provenanceFor(cwd: string): MemoryProvenance {
+function provenanceFor(cwd: string, contentHint?: string): MemoryProvenance {
+  const sourceFiles: string[] = []
+  const hashes: Record<string, string> = {}
+  if (contentHint !== undefined) {
+    // Real provenance at acceptance (recheck2 BW-029/070): hash workspace files
+    // the content actually references, so freshness checks have teeth on the
+    // active path instead of accepting hash-less records forever.
+    const seen = new Set<string>()
+    for (const match of contentHint.matchAll(
+      /[\w./-]+\.[cm]?[jt]sx?|[\w./-]+\.(?:md|json|toml|yaml|yml)\b/g,
+    )) {
+      const rel = match[0].replace(/^\.\//, "")
+      if (seen.size >= 8 || seen.has(rel) || rel.includes("..")) continue
+      const full = path.join(cwd, rel)
+      try {
+        const bytes = readFileSync(full)
+        if (bytes.length > 256 * 1024) continue
+        seen.add(rel)
+        sourceFiles.push(rel)
+        hashes[rel] = createHash("sha256").update(bytes).digest("hex")
+      } catch {
+        // Referenced path does not exist in this workspace; not provenance.
+      }
+    }
+  }
   return {
     branch: git(["rev-parse", "--abbrev-ref", "HEAD"], cwd) ?? null,
     commit: git(["rev-parse", "HEAD"], cwd) ?? null,
     capturedAt: new Date().toISOString(),
-    sourceFiles: [],
-    hashes: {},
+    sourceFiles,
+    hashes,
   }
 }
 
@@ -234,22 +259,42 @@ export function runMemoryCommand(argv: readonly string[], deps: MemoryCliDeps): 
       return 0
     }
     case "export": {
-      // BW-029: exported data is explicit (stdout or --out file the user named)
-      // and scrubbed through the evidence redactor before it leaves the store.
+      // BW-029 recheck2: export is scope-filtered by default. Exporting
+      // other projects' notes requires explicit --all. All exported fields
+      // (content AND subject/provenance strings) go through scrubbing.
       const outPath = flagValue(argv, "--out")
+      const all = argv.includes("--all")
+      const scopeFilter = all ? undefined : identity.key
+      const selected = store.memories.filter(
+        (memory) =>
+          scopeFilter === undefined ||
+          memory.scope === scopeFilter ||
+          identity.aliases.some((alias) => memory.scope === `repo:${alias}`),
+      )
       const scrubbed = {
         exportedAt: new Date().toISOString(),
-        scope: identity.key,
-        memories: store.memories.map((memory) => ({
+        scope: scopeFilter ?? "all-projects",
+        memories: selected.map((memory) => ({
           ...memory,
           content: scrubForExport(memory.content),
           subject: scrubForExport(memory.subject),
+          provenance: {
+            ...memory.provenance,
+            branch:
+              memory.provenance.branch !== null && memory.provenance.branch !== undefined
+                ? scrubForExport(memory.provenance.branch)
+                : memory.provenance.branch,
+            commit: memory.provenance.commit,
+            sourceFiles: (memory.provenance.sourceFiles ?? []).map((f) => scrubForExport(f)),
+          },
         })),
       }
       const text = `${JSON.stringify(scrubbed, null, 2)}\n`
       if (outPath !== undefined && outPath !== "") {
         writeFileSync(path.resolve(cwd, outPath), text, { encoding: "utf8", mode: 0o600 })
-        io.write(`Exported ${scrubbed.memories.length} memories to ${outPath} (scrubbed).\n`)
+        io.write(
+          `Exported ${scrubbed.memories.length} memories (scope ${scrubbed.scope}) to ${outPath} (scrubbed).\n`,
+        )
       } else {
         io.write(text)
       }
@@ -276,15 +321,27 @@ export function runMemoryCommand(argv: readonly string[], deps: MemoryCliDeps): 
         return 0
       }
       const decisions: ReviewDecision[] = ids.map((id) => ({ id, action: "accept" }))
+      const contentHint = queue.candidates
+        .filter((c) => ids.includes(c.id))
+        .map((c) => c.content)
+        .join("\n")
       const batch = reviewBatch(queue, store, decisions, {
         scope: identity.key,
-        provenance: provenanceFor(cwd),
+        provenance: provenanceFor(cwd, contentHint),
         approvedBy: by,
         evidence,
       })
       store = batch.store
       writeMemoryStore(storeFile, store)
       writeQueue(qFile, batch.queue)
+      // BW-025: persist the supersession/conflict audit trail durably.
+      if (batch.auditEvents.length > 0) {
+        appendFileSync(
+          path.join(dataDir, "memory-audit.jsonl"),
+          batch.auditEvents.map((e) => JSON.stringify(e)).join("\n") + "\n",
+          { encoding: "utf8" },
+        )
+      }
       for (const record of batch.accepted) {
         io.write(`Accepted ${record.id}  ${record.kind}  ${record.subject}\n`)
       }

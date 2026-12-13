@@ -516,6 +516,11 @@ test("real PTY interactive TUI supports multi-turn history, Ctrl+P palette, Ctrl
 
     const steps = [
       { wait: "❯ ", send: "change note\r" },
+      // BW-096 T096 PTY evidence: automatic operations remain visible with
+      // the complete risk-notice field set (actor/impact/boundary/recovery).
+      // The card renders on the policy event, before the approved line.
+      { wait: "Actor" },
+      { wait: "Recovery" },
       { wait: "approved (accept-edits)" },
       { wait: "Edit " },
       { wait: "+1" },

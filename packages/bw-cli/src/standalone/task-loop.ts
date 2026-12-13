@@ -29,7 +29,7 @@ import {
 import { captureWorkspaceTreeDigest } from "./workspace-digest.ts"
 import { isTestRunnerInvocation, parseObservedTestResults } from "./test-results.ts"
 import { complete as defaultComplete, ProviderRequestError } from "./provider.ts"
-import { planScopePaths, verifyPlanForContract, type PlanDraft } from "./planner.ts"
+import { loadPlan, planScopePaths, verifyPlanForContract, type PlanDraft } from "./planner.ts"
 import {
   ApprovalTokenStore,
   assessAction,
@@ -920,7 +920,10 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
 
   // BW-093: an approved plan is dispatch authority only while its contract, content and
   // snapshot still match. A stale plan refuses the run before any tool executes.
-  const approvedPlan: PlanDraft | undefined = input.plan
+  // Audit 2026-12-14: the scope source is the STORED plan revision named by the
+  // approval, never a caller-supplied copy — an inflated or substituted plan object
+  // cannot widen execution scope.
+  let approvedPlan: PlanDraft | undefined
   if (input.plan !== undefined || input.planApproval !== undefined) {
     const planCheck =
       input.plan !== undefined && input.planApproval !== undefined && input.contract !== undefined
@@ -934,17 +937,38 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
             ok: false as const,
             reason: "Plan approval requires an approved contract and a stored plan",
           }
+    let storedPlan: PlanDraft | undefined
+    if (planCheck.ok && input.planApproval !== undefined) {
+      try {
+        storedPlan = loadPlan(
+          deps.paths.data,
+          boundary.workspace,
+          input.planApproval.id,
+          input.planApproval.revision,
+        )
+      } catch {
+        storedPlan = undefined
+      }
+    }
     if (
       !planCheck.ok ||
       input.plan === undefined ||
-      input.plan.contract.id !== input.contract?.id
+      storedPlan === undefined ||
+      JSON.stringify(storedPlan) !== JSON.stringify(input.plan) ||
+      storedPlan.contract.id !== input.contract?.id
     ) {
       outcome = "failed"
-      stopReason = `Plan gate refused execution: ${planCheck.ok ? "plan does not match the active contract" : planCheck.reason}`
+      stopReason = `Plan gate refused execution: ${planCheck.ok ? "supplied plan does not match the stored approved revision" : planCheck.reason}`
       return await finishAndPersist()
     }
+    approvedPlan = storedPlan
   }
   const planScope = approvedPlan ? new Set(planScopePaths(approvedPlan).allPaths) : undefined
+  // Audit 2026-12-14: the approved plan's request cap binds execution as the
+  // strictest limit; a stricter user cap still wins.
+  const effectiveBudgets: TaskBudgets = approvedPlan
+    ? { ...budgets, maxRequests: Math.min(budgets.maxRequests, approvedPlan.budget.maxRequests) }
+    : budgets
 
   const obsoleteCostLimit =
     input.budgets !== undefined &&
@@ -968,10 +992,10 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
         readonly estimatedInputTokens: number
       }
     | { readonly ok: false; readonly stopReason: string } => {
-    if (requests + guardianRequests >= budgets.maxRequests) {
+    if (requests + guardianRequests >= effectiveBudgets.maxRequests) {
       return {
         ok: false,
-        stopReason: `Reached request limit (${budgets.maxRequests} model requests per task).`,
+        stopReason: `Reached request limit (${effectiveBudgets.maxRequests} model requests per task).`,
       }
     }
     if (budgets.maxElapsedMs !== undefined && Date.now() - runStartedMs >= budgets.maxElapsedMs) {
@@ -1534,7 +1558,7 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
         }
         const requestMaxOutputTokens = preBudget.requestMaxOutputTokens
 
-        deps.onEvent?.({ type: "turn_started", step, maxRequests: budgets.maxRequests })
+        deps.onEvent?.({ type: "turn_started", step, maxRequests: effectiveBudgets.maxRequests })
         deps.onEvent?.({
           type: "model_requested",
           step,
@@ -1628,9 +1652,9 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
             }
             backoffMs = Math.min(expDelay, retryMsLeft - 100)
           }
-          if (requests + guardianRequests >= budgets.maxRequests) {
+          if (requests + guardianRequests >= effectiveBudgets.maxRequests) {
             outcome = "budget_stopped"
-            stopReason = `Reached request limit (${budgets.maxRequests} model requests per task).`
+            stopReason = `Reached request limit (${effectiveBudgets.maxRequests} model requests per task).`
             requestFailed = true
             break
           }
@@ -1698,7 +1722,7 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
           !verificationPrompted &&
           changedFilesSet.size > 0 &&
           commands.length === 0 &&
-          requests + guardianRequests < budgets.maxRequests
+          requests + guardianRequests < effectiveBudgets.maxRequests
         ) {
           const followUp: ChatMessage[] = [
             { role: "assistant", content: completion.text },

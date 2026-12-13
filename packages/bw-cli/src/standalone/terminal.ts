@@ -99,9 +99,13 @@ import {
   approvePlanForContract,
   draftPlan,
   loadPlan,
+  loadPlanApproval,
+  loadPlanRejection,
   planScopePaths,
+  rejectPlanForContract,
   renderPlanSummary,
   savePlanDraft,
+  verifyPlanForContract,
   type PlanDraft,
 } from "./planner.ts"
 import { PROVIDER_CATALOG, findProviderPreset, type ProviderPreset } from "./provider-catalog.ts"
@@ -2966,6 +2970,11 @@ export async function runStandalone(
     const initialPerms = loadWorkspacePermissions(resolved.config, canonical)
     let permissionMode: PermissionMode = initialPerms.mode
     let pendingPlanRef: { readonly id: string; readonly revision: number } | undefined
+    // Audit BW-093: a failed /plan resume latches. The next task is refused with
+    // zero provider calls until the user approves a valid plan or explicitly
+    // clears the selection — a failed selection must never silently degrade to
+    // plan-free execution under the broader contract scope.
+    let planSelectionFailed: string | undefined
     let savedRules: readonly SavedPermissionRule[] = initialPerms.rules
 
     const confirmCrossWorkspaceSession = async (
@@ -3519,6 +3528,7 @@ export async function runStandalone(
           return "continue"
         }
         if (cmdName === "plan") {
+          let planSub = ""
           try {
             const active = (() => {
               try {
@@ -3529,13 +3539,28 @@ export async function runStandalone(
             })()
             const parts = (cmdArgs ?? "").trim().split(/\s+/).filter(Boolean)
             const sub = (parts[0] ?? "show").toLowerCase()
+            planSub = sub
             const rest = parts.slice(1).join(" ").trim()
             if (!activeConfig && sub !== "show") {
               io.write("No model configured; cannot draft a plan. Run /connect first.\n")
               return "continue"
             }
             if (sub === "draft" || sub === "revise") {
-              const objective = rest !== "" ? rest : (active?.objective ?? "Plan the next task")
+              // Audit BW-093: `/plan revise <planId> <revision> <text>` keeps lineage —
+              // same plan id, revision + 1 — instead of minting an unrelated draft.
+              let reviseId: string | undefined
+              let reviseRevision: number | undefined
+              let objective = rest !== "" ? rest : (active?.objective ?? "Plan the next task")
+              if (sub === "revise") {
+                const idToken = parts[1] ?? ""
+                const revToken = Number(parts[2] ?? "")
+                if (idToken !== "" && Number.isSafeInteger(revToken) && revToken >= 1) {
+                  reviseId = idToken
+                  reviseRevision = revToken + 1
+                  const remainder = parts.slice(3).join(" ")
+                  objective = remainder !== "" ? remainder : objective
+                }
+              }
               const baseline = captureWorkspaceBaseline(canonical)
               const files = [
                 ...new Set([
@@ -3554,6 +3579,9 @@ export async function runStandalone(
                 complete: async (req) =>
                   completeImpl ? await completeImpl(req) : await providerComplete(req),
                 env,
+                ...(reviseId !== undefined && reviseRevision !== undefined
+                  ? { planId: reviseId, revision: reviseRevision }
+                  : {}),
               })
               const file = savePlanDraft(resolved.data, canonical, draft, required)
               io.write(`\n${renderPlanSummary(draft)}\nSaved draft: ${file}\n`)
@@ -3598,9 +3626,30 @@ export async function runStandalone(
                 )
               }
             } else if (sub === "reject") {
-              io.write(
-                "Plan draft left unapproved. Revise with `/plan revise <text>` or discard by ignoring it.\n",
-              )
+              const planId = parts[1] ?? ""
+              const revision = Number(parts[2] ?? "1")
+              if (!planId) {
+                io.writeError("Usage: /plan reject <planId> [revision] [reason]\\n")
+              } else {
+                const reviewer = env["USER"] ?? env["USERNAME"] ?? "terminal-user"
+                const rejection = rejectPlanForContract(
+                  resolved.data,
+                  canonical,
+                  planId,
+                  Number.isSafeInteger(revision) && revision >= 1 ? revision : 1,
+                  reviewer,
+                  parts.slice(3).join(" "),
+                )
+                if (
+                  pendingPlanRef?.id === rejection.id &&
+                  pendingPlanRef.revision === rejection.revision
+                ) {
+                  pendingPlanRef = undefined
+                }
+                io.write(
+                  `Rejected plan ${rejection.id} r${rejection.revision} by ${rejection.reviewer}. This revision can never be dispatched; revise with \`/plan revise <planId> <revision> <text>\`.\\n`,
+                )
+              }
             } else if (sub === "resume") {
               const planId = parts[1] ?? ""
               const revision = Number(parts[2] ?? "1")
@@ -3609,22 +3658,41 @@ export async function runStandalone(
                   "Usage: /plan resume <planId> [revision] (requires an active contract)\n",
                 )
               } else {
-                const plan = loadPlan(
-                  resolved.data,
-                  canonical,
-                  planId,
-                  Number.isSafeInteger(revision) && revision >= 1 ? revision : 1,
-                )
+                const rev = Number.isSafeInteger(revision) && revision >= 1 ? revision : 1
+                const plan = loadPlan(resolved.data, canonical, planId, rev)
+                // Audit BW-093: resume requires a stored approval that still
+                // verifies against the live contract and snapshot. An unapproved,
+                // rejected, stale or mismatched draft must never be selected.
+                const rejection = loadPlanRejection(resolved.data, canonical, planId, rev)
+                if (rejection) {
+                  throw new Error(
+                    `Plan ${planId} r${rev} was rejected by ${rejection.reviewer}; it cannot be resumed.`,
+                  )
+                }
+                const approval = loadPlanApproval(resolved.data, canonical, planId, rev)
+                const check = verifyPlanForContract(resolved.data, canonical, approval, active)
+                if (!check.ok) {
+                  throw new Error(
+                    `Plan ${planId} r${rev} approval no longer verifies (${check.reason ?? "unknown"}); re-approve or revise it.`,
+                  )
+                }
                 pendingPlanRef = { id: plan.id, revision: plan.revision }
+                planSelectionFailed = undefined
                 io.write(
                   `Plan ${plan.id} r${plan.revision}: ${planScopePaths(plan).allPaths.join(", ") || "(no files)"}. Resume re-verifies the approval against the live contract and snapshot at dispatch.\n`,
                 )
               }
+            } else if (sub === "clear") {
+              pendingPlanRef = undefined
+              planSelectionFailed = undefined
+              io.write("Plan selection cleared; tasks run plan-free under the contract.\n")
             } else {
-              io.write("Usage: /plan draft|show|approve|reject|resume ...\n")
+              io.write("Usage: /plan draft|show|approve|reject|resume|clear ...\n")
             }
           } catch (err) {
-            io.writeError(`${err instanceof Error ? err.message : String(err)}\n`)
+            const message = err instanceof Error ? err.message : String(err)
+            if (planSub === "resume") planSelectionFailed = message
+            io.writeError(`${message}\n`)
           }
           return "continue"
         }
@@ -3899,6 +3967,13 @@ export async function runStandalone(
             }
             let activePlan: PlanDraft | undefined
             let activePlanApproval: import("./planner.ts").ContractPlanApproval | undefined
+            if (planSelectionFailed !== undefined) {
+              io.writeError(
+                `Plan selection failed earlier (${planSelectionFailed}). Refusing to run this task plan-free; approve a valid plan with /plan approve, resume one with /plan resume, or clear the selection with /plan clear.\n`,
+              )
+              currentAbort = undefined
+              return
+            }
             if (activeContract && pendingPlanRef) {
               try {
                 activePlan = loadPlan(
@@ -3907,29 +3982,29 @@ export async function runStandalone(
                   pendingPlanRef.id,
                   pendingPlanRef.revision,
                 )
-                const { createHash } = await import("node:crypto")
-                const { realpathSync } = await import("node:fs")
-                const planDir = path.join(
+                activePlanApproval = loadPlanApproval(
                   resolved.data,
-                  "plan-drafts",
-                  createHash("sha256").update(realpathSync(canonical)).digest("hex"),
+                  canonical,
+                  pendingPlanRef.id,
+                  pendingPlanRef.revision,
                 )
-                const storedApproval = JSON.parse(
-                  readFileSync(
-                    path.join(
-                      planDir,
-                      pendingPlanRef.id +
-                        ".r" +
-                        pendingPlanRef.revision +
-                        ".json.contract-approval",
-                    ),
-                    "utf8",
-                  ),
-                ) as import("./planner.ts").ContractPlanApproval
-                activePlanApproval = storedApproval
-              } catch {
-                activePlan = undefined
-                activePlanApproval = undefined
+              } catch (err) {
+                // Audit BW-093: a selected plan that cannot be loaded or has no
+                // stored approval must STOP the turn with zero provider calls.
+                // Silently clearing the selection ran the task plan-free under a
+                // broader contract scope — the exact failure the audit reproduced.
+                io.writeError(
+                  `Selected plan ${pendingPlanRef.id} r${pendingPlanRef.revision} could not be loaded with its approval (${err instanceof Error ? err.message : String(err)}). Refusing to run without it; approve the plan again with /plan approve.\\n`,
+                )
+                currentAbort = undefined
+                return
+              }
+              if (activePlanApproval === undefined) {
+                io.writeError(
+                  `Selected plan ${pendingPlanRef.id} r${pendingPlanRef.revision} has no stored approval. Refusing to run; approve it with /plan approve first.\\n`,
+                )
+                currentAbort = undefined
+                return
               }
             }
             let result: TaskResult

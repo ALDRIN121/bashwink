@@ -311,6 +311,69 @@ export function loadPlan(data: string, workspace: string, id: string, revision: 
   return JSON.parse(readFileSync(planFile(data, workspace, id, revision), "utf8")) as PlanDraft
 }
 
+/**
+ * Audit BW-093: load the stored contract approval for a plan revision. Throws when
+ * no approval was ever recorded — callers selecting a plan for execution must
+ * treat that as a hard stop, never as "run without the plan".
+ */
+export function loadPlanApproval(
+  data: string,
+  workspace: string,
+  id: string,
+  revision: number,
+): ContractPlanApproval {
+  const file = planFile(data, workspace, id, revision)
+  return JSON.parse(readFileSync(file + ".contract-approval", "utf8")) as ContractPlanApproval
+}
+
+export interface PlanRejection {
+  readonly id: string
+  readonly revision: number
+  readonly reviewer: string
+  readonly rejectedAt: string
+  readonly reason?: string
+}
+
+/** Persist an explicit rejection so the revision can never be dispatched. */
+export function rejectPlanForContract(
+  data: string,
+  workspace: string,
+  id: string,
+  revision: number,
+  reviewer: string,
+  reason?: string,
+): PlanRejection {
+  if (!nonempty(reviewer)) throw new Error("Reviewer required")
+  const file = planFile(data, workspace, id, revision)
+  const rejection: PlanRejection = {
+    id,
+    revision,
+    reviewer: reviewer.trim(),
+    rejectedAt: new Date().toISOString(),
+    ...(reason !== undefined && reason.trim() !== "" ? { reason: reason.trim() } : {}),
+  }
+  writeFileSync(file + ".contract-rejection", JSON.stringify(rejection) + "\n", {
+    flag: "wx",
+    mode: 0o600,
+  })
+  return rejection
+}
+
+export function loadPlanRejection(
+  data: string,
+  workspace: string,
+  id: string,
+  revision: number,
+): PlanRejection | undefined {
+  try {
+    return JSON.parse(
+      readFileSync(planFile(data, workspace, id, revision) + ".contract-rejection", "utf8"),
+    ) as PlanRejection
+  } catch {
+    return undefined
+  }
+}
+
 export interface ContractPlanApproval extends PlanApproval {
   readonly contractDigest: string
 }
@@ -376,6 +439,10 @@ export function verifyPlanForContract(
   try {
     const required = contractCriteria(contract)
     const file = planFile(data, workspace, approval.id, approval.revision)
+    // Audit BW-093: a persisted rejection invalidates the revision outright.
+    if (loadPlanRejection(data, workspace, approval.id, approval.revision) !== undefined) {
+      throw new Error("Plan revision was rejected")
+    }
     const stored = JSON.parse(
       readFileSync(file + ".contract-approval", "utf8"),
     ) as ContractPlanApproval
@@ -425,12 +492,20 @@ export function renderPlanSummary(plan: PlanDraft): string {
   const { createPaths, editPaths } = planScopePaths(plan)
   const lines = [
     `Plan ${plan.id} r${plan.revision} (${plan.mode}): ${plan.objective}`,
+    `Budget: max ${plan.budget.maxRequests} provider requests`,
     `Files create: ${createPaths.length > 0 ? createPaths.join(", ") : "(none)"}`,
     `Files edit:   ${editPaths.length > 0 ? editPaths.join(", ") : "(none)"}`,
   ]
+  if (plan.exclusions.length > 0) lines.push(`Exclusions: ${plan.exclusions.join(", ")}`)
+  if (plan.assumptions.length > 0) lines.push(`Assumptions: ${plan.assumptions.join(", ")}`)
+  if (plan.risks.length > 0) lines.push(`Risks: ${plan.risks.join(", ")}`)
+  if (plan.checkpoints.length > 0) lines.push(`Checkpoints: ${plan.checkpoints.join(", ")}`)
   for (const node of plan.nodes) {
     const deps = node.dependsOn.length > 0 ? ` after ${node.dependsOn.join(", ")}` : ""
     lines.push(`  - ${node.id} (${node.owner}): ${node.title}${deps}`)
+    for (const instruction of node.instructions) {
+      lines.push(`    • ${instruction}`)
+    }
     for (const check of node.checks) {
       lines.push(`    check ${check.id} [${check.kind}] ${check.criterion}: ${check.value}`)
     }

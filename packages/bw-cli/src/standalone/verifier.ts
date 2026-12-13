@@ -58,6 +58,18 @@ export interface VerifierReport {
    */
   readonly verdict: "pass" | "fail" | "unverified"
   /**
+   * Binding to the work this report judges (recheck c0551da BW-065): a
+   * ReviewPack may only attach a report whose binding matches the run's
+   * workspace, contract revision, and evidence digest. Unbound reports
+   * (written before binding existed) never attach by recency.
+   */
+  readonly binding?: {
+    readonly workspace: string
+    readonly contractId: string
+    readonly contractRevision: number
+    readonly evidenceDigest: string
+  }
+  /**
    * BW-095 comparisons executed by the independent checker (when requested).
    * Present only when the caller supplied comparison inputs; a `pass` verdict
    * additionally requires every comparison to be classified without regression
@@ -90,6 +102,12 @@ export interface IndependentCheckInput {
   readonly requiredCriterionIds?: readonly string[]
   /** Recheck c0551da: preflight failures that force `unverified` regardless. */
   readonly preflightFindings?: readonly string[]
+  /** Recheck c0551da: workspace/contract this report judges (stamped at write). */
+  readonly binding?: {
+    readonly workspace: string
+    readonly contractId: string
+    readonly contractRevision: number
+  }
 }
 
 function digestOf(file: string): string {
@@ -236,6 +254,7 @@ export function runIndependentCheck(input: IndependentCheckInput): {
     baseline,
     findings,
     verdict,
+    ...(input.binding !== undefined ? { binding: { ...input.binding, evidenceDigest } } : {}),
     ...(input.comparisons !== undefined ? { comparisons: input.comparisons } : {}),
   }
 
@@ -353,6 +372,11 @@ export async function runIndependentVerification(
       comparisons: [],
       requiredCriterionIds,
       preflightFindings: findings,
+      binding: {
+        workspace: path.resolve(input.candidateDir),
+        contractId: input.contract.id,
+        contractRevision: input.contract.revision,
+      },
     })
   // Recheck c0551da: a draft (unapproved) contract can never authorize
   // verification execution. Refuse BEFORE any dispatch or permission change.
@@ -452,5 +476,10 @@ export async function runIndependentVerification(
     requiredCriterionIds: budgetExhausted
       ? [...requiredCriterionIds, ...allPlans.slice(plans.length).map((p) => p.criterionId)]
       : requiredCriterionIds,
+    binding: {
+      workspace: path.resolve(input.candidateDir),
+      contractId: input.contract.id,
+      contractRevision: input.contract.revision,
+    },
   })
 }

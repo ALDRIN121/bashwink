@@ -5,6 +5,7 @@
  * communicates with `runTask` through plain `TaskInput`, `ApprovalRequest`, and `TaskEvent`s.
  */
 
+import { createHash } from "node:crypto"
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { createInterface, type Interface as ReadlineInterface } from "node:readline/promises"
@@ -2615,17 +2616,50 @@ async function handleProofCli(
       io.writeError(target ? `Run '${target}' not found.\n` : "No recorded runs found.\n")
       return 1
     }
+    // Recheck c0551da BW-065: attach ONLY a report bound to this run's
+    // workspace, contract revision, and evidence digest. Latest-by-date is
+    // forbidden — another project's newer report must show as unknown.
     let verifierReport
     try {
       const reportsDir = path.join(dataDir, "verifier-reports")
+      const bound = run.proofPack.binding?.contract
+      const runWorkspace = run.proofPack.workspace ?? run.workspace
+      let runEvidenceDigest: string | undefined
+      try {
+        if (existsSync(run.proofPack.evidenceFile)) {
+          runEvidenceDigest = createHash("sha256")
+            .update(readFileSync(run.proofPack.evidenceFile))
+            .digest("hex")
+        }
+      } catch {
+        runEvidenceDigest = undefined
+      }
       if (existsSync(reportsDir)) {
-        const files = readdirSync(reportsDir)
+        const candidates = readdirSync(reportsDir)
           .filter((f) => f.endsWith(".json"))
           .sort()
-        const latest = files[files.length - 1]
-        if (latest !== undefined) {
-          const parsed = JSON.parse(readFileSync(path.join(reportsDir, latest), "utf8"))
-          if (parsed?.independent === true) verifierReport = parsed
+          .reverse()
+        for (const file of candidates) {
+          let parsed
+          try {
+            parsed = JSON.parse(readFileSync(path.join(reportsDir, file), "utf8"))
+          } catch {
+            continue
+          }
+          const b = parsed?.binding
+          if (parsed?.independent !== true || b === undefined) continue
+          if (
+            runWorkspace !== undefined &&
+            path.resolve(b.workspace) === path.resolve(runWorkspace) &&
+            bound !== undefined &&
+            b.contractId === bound.id &&
+            b.contractRevision === bound.revision &&
+            runEvidenceDigest !== undefined &&
+            b.evidenceDigest === runEvidenceDigest
+          ) {
+            verifierReport = parsed
+            break
+          }
         }
       }
     } catch {
@@ -2633,19 +2667,32 @@ async function handleProofCli(
     }
     const pack = buildReviewPack(run.proofPack, verifierReport)
     io.write(`${renderReviewPack(pack)}\n`)
+    if (verifierReport === undefined) {
+      io.write(
+        "Independent verification: unknown (no report bound to this run's workspace, contract revision, and evidence)\n",
+      )
+    }
     try {
-      const impact = buildImpactMap(canonicalWorkspace(cwd), run.changedFiles ?? [])
-      if (impact.entries.length > 0) {
-        io.write("\nImpactMap:\n")
-        for (const entry of impact.entries) {
-          io.write(
-            `  ${entry.file}: dependents=${entry.dependents.length} impactedTests=${entry.impactedTests.join(", ") || "none"}\n`,
-          )
+      const runWorkspace = run.proofPack.workspace ?? run.workspace
+      if (
+        runWorkspace !== undefined &&
+        path.resolve(canonicalWorkspace(cwd)) === path.resolve(runWorkspace)
+      ) {
+        const impact = buildImpactMap(canonicalWorkspace(cwd), run.changedFiles ?? [])
+        if (impact.entries.length > 0) {
+          io.write("\nImpactMap:\n")
+          for (const entry of impact.entries) {
+            io.write(
+              `  ${entry.file}: dependents=${entry.dependents.length} impactedTests=${entry.impactedTests.join(", ") || "none"}\n`,
+            )
+          }
+          io.write(`  note: ${impact.note}\n`)
         }
-        io.write(`  note: ${impact.note}\n`)
+      } else {
+        io.write("ImpactMap: unavailable (current directory is not the reviewed run's workspace)\n")
       }
     } catch {
-      // ImpactMap is explanatory; never block the pack on graph failures.
+      io.write("ImpactMap: unavailable (could not be established for the reviewed tree)\n")
     }
     return 0
   }

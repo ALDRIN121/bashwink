@@ -297,6 +297,30 @@ export function runIndependentCheck(input: IndependentCheckInput): {
  * test file; criteria without a command, or whose command does not name a
  * test file, produce no comparison (they cannot be red/green verified).
  */
+/**
+ * R3-002 supported freeze path: snapshot a tree's pinned/protected inputs
+ * plus its whole-tree digest into the unified baseline document the verifier
+ * accepts. `files` are base-drift-checked; `protected` additionally requires
+ * cross-tree byte-identity (test dependencies with assertion semantics).
+ */
+export function freezeVerificationSnapshot(
+  dir: string,
+  filesToFreeze: readonly string[],
+  protectedPaths: readonly string[] = [],
+): { files: Record<string, string>; protected: readonly string[]; treeDigest?: string } {
+  const files: Record<string, string> = {}
+  for (const rel of filesToFreeze) {
+    const full = path.join(dir, rel)
+    if (existsSync(full)) files[rel] = createHash("sha256").update(readFileSync(full)).digest("hex")
+  }
+  const tree = captureWorkspaceTreeDigest(dir)
+  return {
+    files,
+    protected: [...protectedPaths],
+    ...(tree.digest !== undefined ? { treeDigest: tree.digest } : {}),
+  }
+}
+
 export function planCriterionComparisons(
   contract: TaskContract,
   baseDir: string,
@@ -432,7 +456,7 @@ export async function runIndependentVerification(
   // and freeze the pinned test files with digests matching the BASE tree;
   // evidence must verify and be non-empty. Any failure = zero spawns.
   const preflight: string[] = []
-  let frozenBaselineFiles: Record<string, string> = {}
+  let frozenProtectedPaths: readonly string[] = []
   const plansAll = planCriterionComparisons(input.contract, input.baseDir, input.candidateDir)
   if (input.baselineFile === undefined || !existsSync(input.baselineFile)) {
     preflight.push("no protected baseline artifact was supplied")
@@ -447,12 +471,19 @@ export async function runIndependentVerification(
         files?: Record<string, string>
         protectedTestHashes?: Record<string, string>
         treeDigest?: string
+        /**
+         * R3-002 explicit protected inputs (helpers/fixtures/config) requiring
+         * cross-tree byte-identity. Absent = only pinned test files are
+         * protected (implementation files in `files` remain free to change —
+         * that is the change under verification).
+         */
+        protected?: readonly string[]
       }
       const frozenFiles: Record<string, string> =
         parsed.files !== undefined && Object.keys(parsed.files).length > 0
           ? parsed.files
           : (parsed.protectedTestHashes ?? {})
-      frozenBaselineFiles = frozenFiles
+      frozenProtectedPaths = parsed.protected ?? []
       if (Object.keys(frozenFiles).length === 0) {
         preflight.push(
           "baseline artifact does not freeze any files (expected a {files:{path:sha256}} snapshot or a native WorkspaceBaseline with protectedTestHashes)",
@@ -527,10 +558,11 @@ export async function runIndependentVerification(
     const cmp = await compareVerificationTrees({
       testPath: plan.testPath,
       testPaths: plan.testPaths,
-      // R3-002: baseline-declared files beyond the pinned tests are protected
-      // inputs (helpers, fixtures, runner config). Their byte-identity is
-      // required across trees.
-      protectedPaths: Object.keys(frozenBaselineFiles).filter((p) => !plan.testPaths.includes(p)),
+      // R3-002: explicitly protected inputs (helpers/fixtures/config declared
+      // in the baseline) require byte-identity across trees. Files merely
+      // present in the frozen snapshot are base-drift-checked only — the
+      // implementation under verification may legitimately change.
+      protectedPaths: frozenProtectedPaths.filter((p) => !plan.testPaths.includes(p)),
       command: plan.command,
       baseDir: plan.baseDir,
       candidateDir: plan.candidateDir,

@@ -48,7 +48,12 @@ export interface VerifierReport {
   }
   readonly baseline: { readonly file: string; readonly digest: string } | null
   readonly findings: readonly string[]
-  readonly verdict: "pass" | "fail"
+  /**
+   * Audit BW-062: `pass` requires ALL of a verifiable chain, non-empty evidence
+   * and a supplied protected baseline. Missing inputs or unenforceable judging
+   * conditions yield `unverified`, never `pass`; a broken chain yields `fail`.
+   */
+  readonly verdict: "pass" | "fail" | "unverified"
 }
 
 export interface IndependentCheckInput {
@@ -135,6 +140,15 @@ export function runIndependentCheck(input: IndependentCheckInput): {
   if (baseline === null) findings.push("no protected baseline artifact was supplied")
   if (evidence.entries === 0) findings.push("evidence contains no entries")
 
+  // Audit BW-062: the verdict is derived from structured conditions, never from
+  // finding prefixes. A valid log alone cannot establish that requirements passed.
+  const verdict: VerifierReport["verdict"] =
+    evidenceReason !== undefined
+      ? "fail"
+      : baseline === null || evidence.entries === 0
+        ? "unverified"
+        : "pass"
+
   const report: VerifierReport = {
     version: 1,
     independent: true,
@@ -149,7 +163,7 @@ export function runIndependentCheck(input: IndependentCheckInput): {
     },
     baseline,
     findings,
-    verdict: findings.some((finding) => finding.startsWith("evidence")) ? "fail" : "pass",
+    verdict,
   }
 
   const reportPath = path.join(input.verifierDir, `report-${now.replace(/[:.]/g, "-")}.json`)

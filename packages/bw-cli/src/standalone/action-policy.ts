@@ -250,10 +250,16 @@ export function assessAction(action: PreparedAction, context: PolicyContext): As
     return { risk: "high", decision: "block", level: "blocked", reasons, fingerprint }
   }
   if (isCommand && context.hardBlockedCommand) {
+    // Recheck BW-094: level and decision must agree. hardBlockedFromAuto conflates
+    // truly destructive patterns with inline-exec (node -e, shells): both are
+    // HUMAN-ONLY HIGH — a fresh explicit decision, never auto-approved, never
+    // saved-rule — not BLOCKED. BLOCKED is reserved for forbidden conditions
+    // above (untrusted, scope fence, plan scope, exhausted budget) which never
+    // reach a prompt at all.
     reasons.push(
       context.hardBlockedReason ?? "Command is hard-blocked by the destructive/privilege patterns",
     )
-    return { risk: "high", decision: "ask", level: "blocked", reasons, fingerprint }
+    return { risk: "high", decision: "ask", level: "red", reasons, fingerprint }
   }
 
   // ---- Risk classification (impact), independent of authority. ----

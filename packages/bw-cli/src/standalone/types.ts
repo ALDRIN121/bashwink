@@ -182,6 +182,8 @@ export interface ProofCheckRecord {
   readonly observedPasses?: number
   readonly observedFailures?: number
   readonly observedSkipped?: number
+  /** Sealed marker: recognized test runner whose output had no parseable summary. */
+  readonly observedUnparsed?: boolean
 }
 
 export interface CriterionOutcomeRecord {
@@ -296,6 +298,13 @@ export interface CommandOutcomeRecord {
     readonly failures: number
     readonly skipped: number
   }
+  /**
+   * Audit BW-092 recheck: the command is a recognized test-runner invocation but
+   * its output carried no parseable summary (dot reporter, truncation, malformed
+   * output). Exit 0 alone must not certify a pass — proof building and offline
+   * verification both treat this as non-affirmative.
+   */
+  readonly observedUnparsed?: boolean
   readonly outputDigest?: string
   readonly evidenceSeq?: number
   readonly evidenceHash?: string

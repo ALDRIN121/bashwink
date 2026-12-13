@@ -2625,10 +2625,13 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
           // Audit BW-092: a recognized test runner exiting 0 is not proof anything ran.
           // Parse the runner's own summary; a skipped/TODO/filtered-to-zero suite
           // records non-affirmative observed results so proof building cannot pass it.
-          const observedResults =
-            succeeded && isTestRunnerInvocation(prep.prepared.command, prep.prepared.args)
-              ? parseObservedTestResults(run.output)
-              : null
+          // Recheck: a recognized runner whose output has NO parseable summary (dot
+          // reporter, truncation) records observedUnparsed — also non-affirmative.
+          const isTestRunner = isTestRunnerInvocation(prep.prepared.command, prep.prepared.args)
+          const parsedResults =
+            succeeded && isTestRunner ? parseObservedTestResults(run.output) : null
+          const observedResults = parsedResults
+          const observedUnparsed = succeeded && isTestRunner && parsedResults === null
           const zeroTestsDetected =
             succeeded &&
             /(?:\b0\s+(?:tests?|specs?|suites?|examples?|files?)\b|\b(?:tests?|examples?|specs?)\s*[:=]?\s*0\b|\bno tests found\b|\bcollected\s+0\s+(?:tests?|items?)\b)/i.test(
@@ -2680,6 +2683,7 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
             ...(backendUncertain ? { executionUncertain: true } : {}),
             ...(zeroTestsDetected ? { zeroTestsDetected: true } : {}),
             ...(observedResults ? { observedResults } : {}),
+            ...(observedUnparsed ? { observedUnparsed: true } : {}),
             ...(beforeTree?.digest && beforeTree.digest === afterTree?.digest
               ? { treeDigest: beforeTree.digest }
               : {}),

@@ -123,13 +123,15 @@ test("T094-01: assessAction five-mode matrix at the policy layer", () => {
     assert.equal(c.risk, "high", `inline-exec is high in ${mode}`)
     assert.equal(c.decision, mode === "ask" ? "block" : "ask", `high always asks in ${mode}`)
   }
-  // hardBlockedCommand flag (destructive patterns from assessActionSafety) forces ask+blocked level
+  // hardBlockedCommand (destructive patterns from assessActionSafety) is human-only
+  // HIGH: ask with red level — never auto, never saved-rule, and never labelled
+  // BLOCKED (which is reserved for actions that must never prompt at all).
   const hard = assessAction(
     hardCmd,
     context("auto", { hardBlockedCommand: true, hardBlockedReason: "destructive" }),
   )
   assert.equal(hard.decision, "ask")
-  assert.equal(hard.level, "blocked")
+  assert.equal(hard.level, "red")
   assert.equal(hard.risk, "high")
 })
 

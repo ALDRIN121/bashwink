@@ -15,13 +15,19 @@ export interface ObservedTestResults {
   readonly skipped: number
 }
 
-function countMatches(output: string, pattern: RegExp): number[] {
-  const found: number[] = []
+function lastMatchGroup(output: string, pattern: RegExp, group: number): number | undefined {
+  let last: number | undefined
   for (const match of output.matchAll(pattern)) {
-    const value = Number(match[1])
-    if (Number.isFinite(value)) found.push(value)
+    const value = Number(match[group])
+    if (Number.isFinite(value)) last = value
   }
-  return found
+  return last
+}
+
+function countLineMatches(output: string, pattern: RegExp): number {
+  let count = 0
+  for (const _match of output.matchAll(pattern)) count += 1
+  return count
 }
 
 /**
@@ -33,59 +39,74 @@ export function parseObservedTestResults(output: string): ObservedTestResults | 
   if (!output) return null
 
   // Node --test TAP summary: "# pass N", "# fail N", "# skipped N", "# todo N".
-  const tapPass = countMatches(output, /^#\s*pass\s+(\d+)\s*$/gm)
-  if (tapPass.length > 0) {
-    const tapFail = countMatches(output, /^#\s*fail\s+(\d+)\s*$/gm)
-    const tapSkipped = countMatches(output, /^#\s*(?:skipped|todo)\s+(\d+)\s*$/gm)
+  // Skipped and todo are independent lines — never let one overwrite the other.
+  const tapPass = lastMatchGroup(output, /^#\s*pass\s+(\d+)\s*$/gm, 1)
+  if (tapPass !== undefined) {
+    const tapFail = lastMatchGroup(output, /^#\s*fail\s+(\d+)\s*$/gm, 1) ?? 0
+    const tapSkipped = lastMatchGroup(output, /^#\s*skipped\s+(\d+)\s*$/gm, 1) ?? 0
+    const tapTodo = lastMatchGroup(output, /^#\s*todo\s+(\d+)\s*$/gm, 1) ?? 0
     return {
-      passes: tapPass[tapPass.length - 1]!,
-      failures: tapFail[tapFail.length - 1] ?? 0,
-      skipped: tapSkipped[tapSkipped.length - 1] ?? 0,
+      passes: tapPass,
+      failures: tapFail,
+      skipped: tapSkipped + tapTodo,
     }
   }
 
   // TAP ok-lines without a summary (e.g. truncated reporter): count ok/not-ok.
-  const okLines = countMatches(output, /^ok\s+\d+\s+-/gm)
-  const notOkLines = countMatches(output, /^not\s+ok\s+\d+\s+-/gm)
-  const skipLines = countMatches(output, /^ok\s+\d+\s+-.*#\s*(?:SKIP|TODO)\b/gim)
-  if (okLines.length > 0 || notOkLines.length > 0) {
+  const okCount = countLineMatches(output, /^ok\s+\d+\s+-/gm)
+  const notOkCount = countLineMatches(output, /^not\s+ok\s+\d+\s+-/gm)
+  const skipCount = countLineMatches(output, /^ok\s+\d+\s+-.*#\s*(?:SKIP|TODO)\b/gim)
+  if (okCount > 0 || notOkCount > 0) {
     // `# SKIP` lines still print `ok` in TAP; exclude them from passes.
     return {
-      passes: okLines.length - skipLines.length,
-      failures: notOkLines.length,
-      skipped: skipLines.length,
+      passes: okCount - skipCount,
+      failures: notOkCount,
+      skipped: skipCount,
     }
   }
 
-  // Jest / Vitest summary: "Tests:  1 passed, 1 total" / "Tests  2 passed (3)".
-  const jestPass = countMatches(output, /Tests?:\s+(?:(\d+)\s+skipped,\s*)?(\d+)\s+passed/gis)
-  if (jestPass.length > 0) {
-    const fails = countMatches(output, /Tests?:[^.\n]*?(\d+)\s+failed/gis)
-    return {
-      passes: jestPass[jestPass.length - 1]!,
-      failures: fails[fails.length - 1] ?? 0,
-      skipped: 0,
+  // Jest summary: "Tests:  1 skipped, 3 passed, 4 total" — read each segment
+  // independently; capture-group positions vary with segment order.
+  const jestLines = output.match(/Tests?:[^\n]*/g)
+  if (jestLines !== null) {
+    const line = jestLines[jestLines.length - 1]!
+    const seg = (label: string): number => {
+      const m = line.match(new RegExp(`(\\d+)\\s+${label}`))
+      return m === null ? 0 : Number(m[1])
+    }
+    const passes = seg("passed")
+    const failures = seg("failed")
+    const skipped = seg("skipped")
+    if (passes > 0 || failures > 0 || skipped > 0 || /\btotal\b/.test(line)) {
+      return { passes, failures, skipped }
     }
   }
-  const vitest = countMatches(output, /Tests\s+(\d+)\s+passed/gis)
-  if (vitest.length > 0) {
-    const fails = countMatches(output, /Tests[^.\n]*?(\d+)\s+failed/gis)
-    return {
-      passes: vitest[vitest.length - 1]!,
-      failures: fails[fails.length - 1] ?? 0,
-      skipped: 0,
+
+  // Vitest summary: "Tests  2 passed (3)" / "Tests  1 failed | 2 passed (3)".
+  const vitestLines = output.match(/Tests\s[^\n]*/g)
+  if (vitestLines !== null) {
+    const line = vitestLines[vitestLines.length - 1]!
+    const seg = (label: string): number => {
+      const m = line.match(new RegExp(`(\\d+)\\s+${label}`))
+      return m === null ? 0 : Number(m[1])
+    }
+    const passes = seg("passed")
+    const failures = seg("failed")
+    const skipped = seg("skipped")
+    if (passes > 0 || failures > 0 || skipped > 0) {
+      return { passes, failures, skipped }
     }
   }
 
   // Pytest summary: "=== 2 passed in 0.10s ===" / "1 failed, 2 passed".
-  const pytestPass = countMatches(output, /(\d+)\s+passed\b/gis)
-  const pytestFail = countMatches(output, /(\d+)\s+failed\b/gis)
-  const pytestSkip = countMatches(output, /(\d+)\s+skipped\b/gis)
-  if (pytestPass.length > 0 || pytestFail.length > 0) {
+  const pytestPass = lastMatchGroup(output, /(\d+)\s+passed\b/gis, 1)
+  const pytestFail = lastMatchGroup(output, /(\d+)\s+failed\b/gis, 1)
+  const pytestSkip = lastMatchGroup(output, /(\d+)\s+skipped\b/gis, 1)
+  if (pytestPass !== undefined || pytestFail !== undefined) {
     return {
-      passes: pytestPass[pytestPass.length - 1] ?? 0,
-      failures: pytestFail[pytestFail.length - 1] ?? 0,
-      skipped: pytestSkip[pytestSkip.length - 1] ?? 0,
+      passes: pytestPass ?? 0,
+      failures: pytestFail ?? 0,
+      skipped: pytestSkip ?? 0,
     }
   }
 

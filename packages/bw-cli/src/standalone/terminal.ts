@@ -2440,12 +2440,13 @@ function handleProofCli(
       return 1
     }
     const evidenceDir = path.dirname(run.proofPack.evidenceFile)
-    // Audit BW-092: verify the original seal before attaching anything. A tampered
-    // or superseded receipt must never gain a review.
+    // Audit BW-092 recheck: require an intact original seal before attaching ANY
+    // manual review — including reviews onto unverified receipts. A tampered or
+    // superseded receipt must never gain an attributed observation.
     const originalCheck = verifyProofPack(run.proofPack)
-    if (!originalCheck.ok && run.proofPack.verified) {
+    if (!originalCheck.ok) {
       io.writeError(
-        `Run '${runId}' proof does not verify (${originalCheck.issues[0] ?? "unknown issue"}); refusing to attach a manual review.\\n`,
+        `Run '${runId}' proof does not verify (${originalCheck.issues[0] ?? "unknown issue"}); refusing to attach a manual review.\n`,
       )
       return 1
     }
@@ -3621,6 +3622,9 @@ export async function runStandalone(
                   active,
                 )
                 pendingPlanRef = { id: approval.id, revision: approval.revision }
+                // Recheck BW-093: a successful approve clears an earlier failed
+                // resume latch — recovery must not leave the next task refused.
+                planSelectionFailed = undefined
                 io.write(
                   `Approved plan ${approval.id} r${approval.revision} for contract ${active.id} r${active.revision} (digest ${approval.digest.slice(0, 12)}…).\n` +
                     "The next task runs under this plan; scope or snapshot changes require a new revision.\n",

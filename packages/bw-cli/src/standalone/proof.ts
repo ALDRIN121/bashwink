@@ -296,7 +296,9 @@ export function buildProofPack(input: BuildProofPackInput): ProofPackManifest {
     // and filtered-to-zero suites fail the check instead of certifying.
     const observed = cmd.observedResults
     const testRunnerNoAffirmativeResults =
-      kind === "test" && observed !== undefined && !observedResultsAffirmPass(observed)
+      kind === "test" &&
+      (cmd.observedUnparsed === true ||
+        (observed !== undefined && !observedResultsAffirmPass(observed)))
     const passed =
       !cmd.timedOut &&
       cmd.signal === null &&
@@ -341,6 +343,7 @@ export function buildProofPack(input: BuildProofPackInput): ProofPackManifest {
             observedSkipped: cmd.observedResults.skipped,
           }
         : {}),
+      ...(cmd.observedUnparsed === true ? { observedUnparsed: true } : {}),
     })
   }
 
@@ -833,12 +836,13 @@ export function verifyProofPack(manifest: ProofPackManifest): {
             // test-runner check whose sealed summary shows no executed passes
             // (or any failures) can never satisfy a criterion, however it was sealed.
             if (
-              check.observedPasses !== undefined &&
-              !observedResultsAffirmPass({
-                passes: check.observedPasses,
-                failures: check.observedFailures ?? 0,
-                skipped: check.observedSkipped ?? 0,
-              })
+              check.observedUnparsed === true ||
+              (check.observedPasses !== undefined &&
+                !observedResultsAffirmPass({
+                  passes: check.observedPasses,
+                  failures: check.observedFailures ?? 0,
+                  skipped: check.observedSkipped ?? 0,
+                }))
             )
               return false
             const parsed = tokenizeCommandLine(check.command)

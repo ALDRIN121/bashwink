@@ -2434,3 +2434,41 @@ All reproduced findings fixed with permanent regressions and positive controls:
   PHASE3_PROGRESS (dated note prepended, history preserved), and PHASE_GATE_CHECKLIST reconciled.
 - **Isolation.** Every suite run used disposable `BASHWINK_HOME`/`HOME`; the real profile trust
   file digest `44530c09a6983680` verified unchanged throughout.
+
+## 2026-12-14 — executor–reviewer rounds 0–1 (R3-001…R3-009), HEAD `fb87fa3`
+
+- **Round 0** (`CHANGES_REQUIRED`, gate OPEN, nothing closed) produced R3-001…R3-009;
+  **round 1** confirmed progress but kept all nine open with tightened bars.
+- **R3-002**: unified snapshot — native `WorkspaceBaseline` or `{files, protected,
+  treeDigest}`; EVERY declared file validated against base; treeDigest drift blocks
+  dispatch; protected set = declared ∪ derived test-dependency closure (bounded,
+  uncertainty blocks) − approved-scope changed files (the implementation). Tracked:
+  native red→green passes.
+- **R3-003**: executed-case count stable base vs every candidate repeat; every repeat
+  must recover base failing identities. Displaced-duplicate + genuine controls green.
+- **R3-004**: runs seal an evidence range (entries + prefix digest) at save; preflight
+  binds run/workspace/contract/tree/evidence BEFORE dispatch; unbound verification can
+  NEVER pass; reports stamp the binding; ReviewPack attaches exact-run reports only.
+- **R3-005**: one canonical `resolveProjectIdentity` (git remote) for producers and
+  consumers; candidate dedup scoped by projectKey; `ReviewContext.projectKey` now
+  REQUIRED and the ownership check unconditional for every action, reject included.
+- **R3-006**: `expiresAt` survives `parseMemoryStore` (malformed → epoch), normalized to
+  canonical UTC, compared numerically; batch acceptance stamps per-candidate provenance.
+- **R3-007**: BW-022 completed-run extraction enqueues one evidence-bearing command
+  candidate (failed runs extract nothing, store untouched until review); BW-028
+  benchmark persists the store per case and recalls through a fresh provider with
+  independent per-case queries (10/10 precision-ok).
+- **R3-001 (partial, honest)**: before/after tree-digest revalidation + protected
+  artifact re-hash; gate checkbox REOPENED — the local backend has no OS sandbox, so
+  detection ≠ prevention and T062-01 enforcement is still unproven.
+- **Installed evidence (fresh build `45028bc6…`, HEAD `fb87fa3`)**: `additional.py`
+  8/11 — FAILs are fixture-shape disputes, each with successor coverage: control
+  (unbound fixture cannot pass under round-1 R3-004; tracked bound control green),
+  identical-suggestions/batch-provenance (fixture expects pre-R3-005/R3-007 counts;
+  log shows correct independent queuing + per-note provenance). `recheck.py` exits 2 on
+  its control precondition (same unbound-control assumption); all safety lines pass
+  individually. Originals preserved unmodified per R3-009.
+- **Suites (isolated profiles)**: audit-recheck3 9/9, reverify-gaps, independent-
+  verification, verifier-baseline, memory-review/cli/scope/benchmark/export-scope green;
+  real trust digest `44530c09a6983680` unchanged. Full standalone/bun/install/e2e gate
+  rerun pending before the final review.

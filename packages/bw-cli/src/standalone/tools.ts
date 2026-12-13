@@ -1363,6 +1363,16 @@ export async function executePreparedCommand(
     readonly activeSecret?: string
   },
 ): Promise<CommandRunResult> {
+  if (options.signal?.aborted) {
+    return {
+      exitCode: null,
+      signal: null,
+      timedOut: false,
+      cancelled: true,
+      output: "",
+      truncated: false,
+    }
+  }
   const env = scrubbedChildEnv(options.baseEnv ?? process.env, config)
   const spawnTarget = prepared.isWindowsCmdShim
     ? process.env["ComSpec"] || "cmd.exe"

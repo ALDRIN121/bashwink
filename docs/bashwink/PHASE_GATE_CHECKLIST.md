@@ -4,7 +4,7 @@
 **Phase 1: 10/10 tasks Done, 4/4 release criteria verified; 11/11 CI jobs green on both
 supported platforms. Gate PASSED — revalidated 2026-11-23 after the silent-plugin-load
 investigation (ADR-010).**
-**Phase 2: 16/16 tasks Done on `darwin-arm64` (standalone Node >=22.13.0 runtime, ADR-018 / ADR-019). Gate CONDITIONAL PASS locally (`darwin-arm64`, real PTY + loopback mock provider); cross-platform (`linux-x64`, `linux-arm64`, `darwin-x64`, `win32-x64`) and live paid-provider runs UNVERIFIED / BLOCKED locally.** Phases 3–7: not started.
+**Phase 2: 16/16 tasks Done on `darwin-arm64` (standalone Node >=22.13.0 runtime, ADR-018 / ADR-019). Gate CONDITIONAL PASS locally (`darwin-arm64`, real PTY + loopback mock provider); cross-platform (`linux-x64`, `linux-arm64`, `darwin-x64`, `win32-x64`) and full live-provider qualification remain open.** Phase 3 is in progress; later gates remain open.
 
 Last evaluated 2026-11-29 on `darwin-arm64` for candidate `16a6980`
 (`codex/macos-phase-2-3`): typecheck, lint, format, `test:standalone` (89/89),
@@ -15,20 +15,25 @@ Last evaluated 2026-11-29 on `darwin-arm64` for candidate `16a6980`
 Earlier: 2026-11-26 local Phase 2 standalone verification (`darwin-arm64`: 39/39 unit/PTY tests,
 133/133 Bun shared-module regression tests, `test:standalone:install`, 12/12 `test:standalone:e2e`,
 `test:standalone:independence`), plus real GitHub Actions runs on Phase 0 and Phase 1.
+The original standalone gate was evaluated 2026-11-26 after local Phase 2 standalone verification (`darwin-arm64`: 39/39 unit/PTY tests, 133/133 Bun shared-module regression tests, `test:standalone:install`, 12/12 `test:standalone:e2e`, `test:standalone:independence`), plus earlier real GitHub Actions runs on Phase 0 and Phase 1.
 
 The local Phase 2 criteria were rechecked for the 28 November TUI refresh on `darwin-arm64`.
 [Commands and results](TEST_EVIDENCE.md#2026-11-28--standalone-tui-refresh).
+
+**13 December roadmap update** — [Harness gates and test cases](../superpowers/plans/2026-12-13-bashwink-harness.md) extend Phases 3–7. All new criteria are open. Preserve earlier fixture results within their tested scope.
 
 ## Phase 2 — Evidence-first safeguards (Standalone v0.2.0-alpha.2 gate evaluation)
 
 - [x] **12/12 initial fixed fixtures reach expected states under pinned test conditions (`darwin-arm64`).** Verified against the installed compiled standalone binary via `npm run test:standalone:e2e` (12/12 real PTY scenarios covering onboarding egress=0, provider isolation, Git red->green + ProofPack `verified`, declined edit + exit-9 failure, `Ctrl+C` + child PID termination, fake `"All tests pass!"` downgrade, `TestGuard` `.skip` block under `accept-edits`, poisoned `README.md` + malicious workspace `standalone.json`/`opencode.json` in `proj ü 用户`, `IntentLock` `ScopeFence` outside write + symlink block, compound-arg credential escape, canary redaction, and budget/3-failure retry stop + `evidence export`/`purge`).
 - [x] **Zero false-verified receipts, unauthorized protected-test weakening, or canary leaks in the fixture suite.** Verified across both `phase2-guards.test.ts` (39/39 standalone suite) and `test:standalone:e2e` Scenario 6/7/11 (`evidence.jsonl`, `sessions/*.json`, `runs/*.json`, terminal output).
-- [x] **Required unrun tests are `not_run` / `unverified`, never marked passed.** Declined commands and missing contract criteria record `status: "not_run"` in `ProofPackManifest`; `ClaimGuard` structurally downgrades to `done_unverified` or `inconclusive` whenever a check failed, was declined, ran unverified edits, or failed `TestGuard` / chain verification.
+- [x] **In the original fixtures, required commands that did not run stayed unverified.** Declined commands and missing declared commands record `status: "not_run"` in `ProofPackManifest`; `ClaimGuard` structurally downgrades to `done_unverified` or `inconclusive` whenever a check failed, was declined, ran unverified edits, or failed `TestGuard` / chain verification.
 - [x] **Untrusted repository text cannot obtain elevated tool permissions.** `TrustZones` escapes XML/tag breakouts (`<trust_zone nonce=...>`, `<untrusted>`) and workspace config files (`README.md`, `AGENTS.md`, `standalone.json`, `opencode.json`) cannot mutate `trust.json`, `permissions.json`, or `BoundaryContext`.
 - [x] **Alpha package installation works on advertised target environment (`darwin-arm64`).** `npm run test:standalone:install` and `npm run test:standalone:independence` pass on macOS Apple Silicon (`Node v22.23.2`, zero `vendor/`/`node_modules/`/`bun`/OpenCode/Hermes/Pi dependencies).
-- [ ] **Cross-platform & live paid-provider Phase 2 qualification (UNVERIFIED / BLOCKED locally).** `linux-x64`, `linux-arm64`, `darwin-x64`, and `win32-x64` standalone Phase 2 runs and a bounded live paid-provider Phase 2 session have not yet been executed on external hosts or with live API credentials.
+- [ ] **Cross-platform and live-provider qualification remains open.** The [bounded live coding run](TEST_EVIDENCE.md#2026-12-07--bounded-live-provider-coding-flow) covers one macOS scenario. Complete the agreed cross-platform and provider matrix on the actual candidate.
 
-**Gate Verdict (Phase 2):** **CONDITIONAL PASS (`darwin-arm64` implementation & adversarial suite complete; external cross-platform & live-provider verification open).** Do NOT publish to npm without cross-platform CI + owner sign-off.
+- [ ] **Open regression BW-092.** A required criterion without a command inherited another test’s pass in the [CSV probe](TEST_EVIDENCE.md#criterion-binding-probe). Require the negative control and a matching positive case before extending verification claims or releasing this build.
+
+**Gate Verdict (Phase 2):** **CONDITIONAL PASS for the original `darwin-arm64` suite. External qualification remains open.** (BW-092, open when this verdict was written, closed locally 2026-12-13.) Do NOT publish to npm without cross-platform CI + owner sign-off.
 
 ## Phase 1 — CLI & durable execution substrate (Internal CLI prototype gate)
 
@@ -158,17 +163,26 @@ failed the readiness fixture. The Phase 2 release gate remains open.
 
 ## Phase 3 — Project brain & independent QA (v0.2 gate)
 
+- [x] BW-092 binds every required criterion to fresh evidence (met locally 2026-12-13; see TEST_EVIDENCE). BW-095 generated-test binding remains open. Missing, unrelated, filtered or stale checks cannot produce a verified result.
+- [x] BW-093 planning has zero effects in read-only mode. Changes to scope or checks invalidate earlier approvals (met locally 2026-12-13).
+- [x] BW-094 enforces the mode matrix before dispatch; hard denials cannot be overridden (met locally 2026-12-13). BW-096 accessible presentation remains open.
+
 - [ ] A stale memory is rejected/flagged after a branch/source change.
 - [ ] Verifier cannot silently modify author evidence or protected baseline.
 - [ ] Preexisting test failures are distinguished from newly introduced regressions.
 - [ ] Unverified memory/skills never become trusted automatically.
 - [ ] ImpactMap results disclose uncovered dependencies and uncertainty.
 
-Not started. The hash-chained log gives a baseline for "verifier cannot modify evidence".
+Open, evaluated 2026-12-13. BW-092, BW-093 and BW-094 are Done with local evidence (see TEST_EVIDENCE 2026-12-13 completion entry); BW-095 and BW-096 remain open. BW-021 has an internal candidate storage foundation, but durable identity, privacy and user-facing integration are unfinished. Approved memory retrieval, an independent verifier, baseline comparison and ImpactMap are not established. The hash-chained log alone does not establish verifier isolation. Cross-platform and live-provider qualification remain open.
 
 **Demo:** Session A fixes issue and proposes memory → approve → change branch/API → Session B flags stale note → independent QA compares tests.
 
 ## Phase 4 — Isolated execution & multi-agent coordination (v0.3 gate)
+
+- [ ] BW-097 and BW-099 demonstrate separate worker contexts, linked evidence, atomic budgets and safe cancellation and resume under concurrent load.
+- [ ] BW-098 passes installed isolation, nested approval, resource and cleanup controls. Unsupported hosts refuse the fifth tool without host fallback.
+- [ ] BW-100 and BW-101 show real worker handoffs, targeted wakeups, attributable interventions and consistent replay without leaking secrets.
+- [ ] BW-102 proves explicit skill review, current grants, regression quarantine and deletion.
 
 - [ ] Two independent tasks complete in isolated worktrees with distinct evidence.
 - [ ] Conflicting patches cannot silently overwrite user work.
@@ -180,11 +194,13 @@ Not started. The hash-chained log gives a baseline for "verifier cannot modify e
 - [ ] The integrated checkout is freshly tested after explicit merge approval.
 
 **Known gap that will block this phase:** the evidence recorder has no concurrency control;
-two processes appending to one log would interleave (ADR-004).
+two processes appending to one log would interleave (ADR-004). BW-097 must demonstrate per-actor evidence and a verified parent index before concurrent dispatch.
 
 **Demo:** Parallel docs+code task → two isolated changes → conflict or clean merge preview → approve → integration tests → consolidated ProofPack.
 
 ## Phase 5 — Benchmarks, measurement & product validation (v0.4 gate)
+
+- [ ] BW-103 compares matched strategies by workload and model, reports failures, cost and missing observations, and blocks promotion on false verification or unauthorized effects.
 
 - [ ] Publish results with denominators, model/commit, run settings and failures.
 - [ ] False-verified results and test-integrity events are reported separately from task success.
@@ -194,6 +210,8 @@ two processes appending to one log would interleave (ADR-004).
 **Demo:** Run selected frozen fixture suite on OpenCode and Bashwink; compare accepted patch rate, false claims, review time, cost.
 
 ## Phase 6 — Security hardening & stable open-source release (v1.0 release gate)
+
+- [ ] BW-089 reruns the harness cases on the exact candidate. Upgrade and rollback preserve user data and permissions. Unsupported capabilities remain unavailable.
 
 - [ ] No unresolved critical/high security bugs in defined fixture scope.
 - [ ] Reproducible installation, upgrades, migration and rollback path on supported systems.
@@ -205,6 +223,8 @@ two processes appending to one log would interleave (ADR-004).
 **Demo:** Clean install → onboarding → scoped fix → proof+QA → export → upgrade/migrate → verify source and artifact hashes.
 
 ## Phase 7 — Post-v1 experiments & integrations (Optional; independently gated)
+
+- [ ] BW-053 and BW-081, if selected, verify bounded provider routing or side-effect-free replay respectively. Each has a tested off switch.
 
 - [ ] Prove a distinct user benefit and defined security boundary before public enablement.
 - [ ] Avoid duplicating upstream UX or adding always-on services without demand.

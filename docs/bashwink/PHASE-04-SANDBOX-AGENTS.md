@@ -1,8 +1,9 @@
 # Phase 4 — Isolated execution & multi-agent coordination
 
 **Target:** v0.3 gate  
-**Tasks:** 13  
-**Status:** All proposed / not started
+**Tasks:** 19
+
+**Status:** Gate open. BW-031 and BW-032 have earlier work in progress. New harness work is planned.
 
 ## Objective
 
@@ -10,11 +11,11 @@ Coordinate two scoped writer agents safely, with individual worktrees, bounded c
 
 ## Implementation focus
 
-Add container adapter and sandbox threat tests, delegation envelope, worktree allocation, scheduler, child proof contract and integration coordinator; fingerprint skills/MCP and constrain child permissions.
+Qualify native isolation and sandbox threat tests, delegation envelope, worktree allocation, scheduler, child proof contract and integration coordinator; fingerprint skills/MCP and constrain child permissions.
 
 ## Concrete deliverables
 
-- [ ] Non-root container executor with explicit mounts and network policy
+- [ ] Native execution with enforced file, network and cleanup boundaries. Containers remain optional.
 
 - [ ] Worktree-per-writer scheduler capped at two workers initially
 
@@ -28,6 +29,11 @@ Add container adapter and sandbox threat tests, delegation envelope, worktree al
 
 
 ## Release / exit gate
+
+- [ ] BW-097 and BW-099 demonstrate separate worker contexts, linked evidence, atomic budgets and safe cancellation and resume under concurrent load.
+- [ ] BW-098 passes installed isolation, nested approval, resource and cleanup controls. Unsupported hosts refuse the fifth tool without host fallback.
+- [ ] BW-100 and BW-101 show real worker handoffs, targeted wakeups, attributable interventions and consistent replay without leaking secrets.
+- [ ] BW-102 proves explicit skill review, current grants, regression quarantine and deletion.
 
 - [ ] Two independent tasks complete in isolated worktrees with distinct evidence.
 
@@ -44,6 +50,19 @@ Add container adapter and sandbox threat tests, delegation envelope, worktree al
 
 **Key risk / mitigation:** The installed helper and its kernel policy vary by platform. Prove the runtime boundary and report unsupported features before advertising native execution.
 
+
+## Standalone harness work
+
+Qualify the standalone backend and child grants first. Use the existing BW-033–038 scheduler and integration tasks with the additions below. Require disjoint worktrees, two writers maximum and an explicit integration decision. [Implementation steps and test cases](../superpowers/plans/2026-12-13-bashwink-harness.md#phase-4--isolated-programs-and-cooperating-agents) · [Behavior and policy](HARNESS_ROADMAP.md)
+
+| Task | Deliverable | Prerequisites |
+| --- | --- | --- |
+| [BW-097](../superpowers/plans/2026-12-13-bashwink-harness.md#bw-097-concurrent-evidence-and-budgets) | Concurrent evidence and shared budget reservations | BW-014, BW-015, BW-075, BW-078, BW-094 |
+| [BW-098](../superpowers/plans/2026-12-13-bashwink-harness.md#bw-098-isolated-execute_code) | Isolated execute_code and tool composition | BW-030, BW-032, BW-074, BW-096, BW-097 |
+| [BW-099](../superpowers/plans/2026-12-13-bashwink-harness.md#bw-099-agent-briefs-and-delegation) | Delegation decisions and separate worker prompts | BW-033, BW-073, BW-093, BW-097 |
+| [BW-100](../superpowers/plans/2026-12-13-bashwink-harness.md#bw-100-shared-message-board) | Shared agent message board and wakeups | BW-035, BW-066, BW-078, BW-097 |
+| [BW-101](../superpowers/plans/2026-12-13-bashwink-harness.md#bw-101-live-team-console) | Live team console and operator controls | BW-036, BW-096, BW-100 |
+| [BW-102](../superpowers/plans/2026-12-13-bashwink-harness.md#bw-102-reviewed-reusable-programs) | Review and reuse generated programs as skills | BW-026, BW-027, BW-072, BW-077, BW-098 |
 
 ## Ordered issue checklist
 
@@ -132,7 +151,7 @@ All advertised backend and platform combinations pass their applicable [qualific
 ### 03. BW-033 — Child-task envelope and budget policy
 
 **Priority / effort:** P1 / M  
-**Dependencies:** BW-013, BW-018  
+**Dependencies:** BW-013, BW-018, BW-093, BW-094<br>
 **Area/owner:** Orchestration  
 **Source:** v1
 
@@ -184,7 +203,7 @@ Two child writers cannot share same writable checkout; fixture cleans branches o
 ### 05. BW-035 — Coordinator scheduler (maximum two writers)
 
 **Priority / effort:** P1 / L  
-**Dependencies:** BW-016, BW-034  
+**Dependencies:** BW-016, BW-034, BW-032, BW-074, BW-097, BW-099<br>
 **Area/owner:** Orchestration  
 **Source:** v1
 
@@ -262,7 +281,7 @@ Conflicting worktrees do not overwrite each other; final result includes fresh i
 ### 08. BW-038 — Multi-agent task fixture suite
 
 **Priority / effort:** P1 / M  
-**Dependencies:** BW-037  
+**Dependencies:** BW-037, BW-101<br>
 **Area/owner:** QA  
 **Source:** v1
 

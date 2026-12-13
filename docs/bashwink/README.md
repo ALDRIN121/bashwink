@@ -1,17 +1,18 @@
 # Bashwink — Canonical Project Documentation
 
-**Documentation bundle:** audited 22 November 2026; status refreshed 23 November 2026  
-**Implementation state:** Phase 0 and Phase 1 are implemented and gate-passed with hosted CI evidence. Phase 2 is in progress — 22 of 91 tasks Done; BW-055 (TaskContract), BW-059 (ScopeFence) and BW-091 (provider/model integration) are complete. BW-018 and BW-030 are in progress. The Phase 2 gate remains open. See the [state review](CURRENT_STATE_REVIEW.md) and [readiness decision](INTERNAL_ALPHA_READINESS.md).
+**Current direction** — [Standalone Node CLI](ADR-015-STANDALONE-CODING-ALPHA.md), updated 13 December 2026. Phase 0 and Phase 1 passed on the earlier foundation. Phase 2 has a conditional local pass with external qualification outstanding. Phase 3 is active on macOS. See the [current status](IMPLEMENTATION_STATUS.md) and [open gates](PHASE_GATE_CHECKLIST.md).
 
-This folder is the single reference for the proposed Bashwink open-source coding agent. The `BASHWINK_TASKS_90.csv` file is the **canonical per-task status register**, not the individual historic backlogs.
+**New roadmap** — [Product behavior and Guardian policy](HARNESS_ROADMAP.md) · [Implementation steps and test cases](../superpowers/plans/2026-12-13-bashwink-harness.md) · [First regression to fix](TEST_EVIDENCE.md#criterion-binding-probe)
+
+The [task register](BASHWINK_TASKS_90.csv) is authoritative for IDs, dependencies and status. The historical filename is retained. BW-092–103 extend the register; BW-092, BW-093 and BW-094 are Done locally (2026-12-13), the rest proposed, with original work tracked under its existing IDs.
 
 ## Start here
 
 1. Read `AGENTS.md` at the repository root and `AGENT_WORKFLOW.md` and `BASHWINK_MASTER_AGENT_PROMPT.md` here.
 2. Read `BASHWINK_PHASE_BY_PHASE_TASK_PLAN.md` and `PHASE_GATE_CHECKLIST.md`.
 3. Check `BASHWINK_TASKS_90.csv`, `IMPLEMENTATION_STATUS.md`, and `NEXT_STEPS.md`.
-4. Read the specific `PHASE-XX-*.md` document for your current work, plus the original technical requirements.
-5. For architecture decisions, consult `ADR-001-FOUNDATION-AND-FORK.md`, `DECISIONS.md`, and `UPSTREAM_BASELINE.md`.
+4. Read the specific `PHASE-XX-*.md` document, relevant harness test cards and original technical requirements.
+5. For architecture decisions, consult `DECISIONS.md`, `ADR-015-STANDALONE-CODING-ALPHA.md` and the historical `UPSTREAM_BASELINE.md`.
 
 ## Documentation catalog
 
@@ -23,6 +24,7 @@ This folder is the single reference for the proposed Bashwink open-source coding
 | Release controls | `PHASE_GATE_CHECKLIST.md` | Evidence-required exit criteria |
 | Baseline specification | `BASHWINK_PRODUCT_REQUIREMENTS.md`, `IMPLEMENTATION_BACKLOG.md`, `BASHWINK_FULL_PLAN.md` | Original 49 requirements and 54 tasks |
 | Architecture | `ADR-001`…`ADR-010`, `DECISIONS.md`, `UPSTREAM_BASELINE.md` | Fork strategy, distribution and evidence-health decisions |
+| Harness extension | [Roadmap](HARNESS_ROADMAP.md) and [implementation tests](../superpowers/plans/2026-12-13-bashwink-harness.md) | Twelve v3 tasks, extended phase gates and regression cases |
 | V2 additions | `BASHWINK_V2_PRD_ADDENDUM.md`, `BASHWINK_V2_FEATURE_BACKLOG.md` | Added 34 requirements and 36 tasks |
 | Research | `COMPETITIVE_GAP_RESEARCH.md`, `EXPERIMENTS_AND_EVALUATIONS.md` | Competitor analysis and test design |
 | Combined reading | `BASHWINK_V2_INTEGRATED_PLAN.md` | Consolidated context; do not treat as a separate task register |
@@ -31,12 +33,12 @@ This folder is the single reference for the proposed Bashwink open-source coding
 | Progress | `IMPLEMENTATION_STATUS.md`, `TEST_EVIDENCE.md`, `NEXT_STEPS.md` | Current state, reproducible test evidence, next eligible tasks |
 | Execution foundation | `BW-018_IMPLEMENTATION_REPORT.md`, `BW-030_EXECUTION_BACKEND_DESIGN.md` | Local execution controls, lifecycle, and gaps |
 | Handoff audit | `CURRENT_STATE_REVIEW.md`, `INTERNAL_ALPHA_READINESS.md`, `CI_BASELINE_RECONCILIATION.md`, `BW-031_IMPLEMENTATION_PLAN.md` | Verified baseline, release decision and reviewed isolation plan |
-| Deliverable copies | `reports/` | Readable Word copies and research report |
+| Deliverable copies | `reports/` | Historical Word copies and research report. Use the Markdown roadmap for current planning. |
 | Audit tooling | `AUDIT_REPORT.md`, `PACKAGE_MANIFEST.json`, `scripts/verify_bashwink_docs.py` at repo root | Integrity and completeness checks |
 
 ## Conflict precedence
 
-Where documents disagree, prefer: **observed source/tests and security constraints** → **accepted architecture decisions** → **canonical task CSV and phase gates** → **latest v2 requirement addendum** → **initial PRD/backlog** → **combined prose reports**. Keep original task IDs; document revisions instead of silently rewriting historic plans. Phase placement in the 90-task CSV supersedes earlier release labels in initial backlogs.
+Where documents disagree, prefer: **observed source/tests and security constraints** → **accepted architecture decisions** → **canonical task CSV and phase gates** → **latest v2 requirement addendum** → **initial PRD/backlog** → **combined prose reports**. Keep original task IDs; document revisions instead of silently rewriting historic plans. Phase placement in the canonical CSV supersedes earlier release labels in initial backlogs.
 
 ## Proposed roadmap
 
@@ -45,12 +47,12 @@ Where documents disagree, prefer: **observed source/tests and security constrain
 | P0 | Foundation | 9 |
 | P1 | CLI core | 10 |
 | P2 | Verification and security | 16 |
-| P3 | Memory, impact analysis and independent QA | 19 |
-| P4 | Sandboxes and multi-agent orchestration | 13 |
-| P5 | Evaluation | 8 |
+| P3 | Memory, adaptive planning, Guardian and independent QA | 24 |
+| P4 | Isolation, generated programs and agent coordination | 19 |
+| P5 | Matched model and harness evaluations | 9 |
 | P6 | Release | 9 |
 | P7 | Future integrations | 7 |
-| **Total** | | **91** |
+| **Total** | | **103** |
 
 The manifest tracks the current documentation snapshot. Its hashes are checked by
 `python3 scripts/verify_bashwink_docs.py --check-manifest`.

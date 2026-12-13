@@ -17,10 +17,27 @@ cross-platform and live-provider qualification stay open, and the Windows-only C
 `675df01` are deferred as observed.
 
 Exercise task-specific verification, blocker reporting and the evidence assessment with an authorized live provider, including an end-to-end application flow. See [test evidence](TEST_EVIDENCE.md).
+## Current Phase 3 work
 
-Verify approval purpose text with a live provider during Phase 2 qualification. See [test evidence](TEST_EVIDENCE.md).
+**13 December completion (local)** — BW-092 (criterion evidence incl. trusted attributed manual review via `bashwink proof review`), BW-093 (provider planning, `/plan`, dispatch gate + scope fence) and BW-094 (runtime Guardian policy, fingerprint-bound one-time approvals) are Done with local evidence on darwin-arm64: standalone 145/145, package suite 742/742, typecheck/lint/format/docs audits green. BW-030 remains In progress pending clean-machine CI qualification. Next eligible in this sequence: BW-095 (test generation and reproducible verification plans), then BW-096. The Phase 3 gate remains open (memory freshness, verifier isolation, baseline comparison, ImpactMap, cross-platform/live-provider qualification). See [the completion evidence](TEST_EVIDENCE.md#2026-12-13--bw-092--bw-093--bw-094-completion-local-darwin-arm64).
 
-Replay the incremental findings workflow with an authorized live provider during Phase 2 qualification. See [test evidence](TEST_EVIDENCE.md).
+Continue the existing BW-021 identity and privacy work below. BW-030 remains in progress. BW-092–094 are Done locally (see the completion entry above); the next eligible harness tasks are [BW-095](../superpowers/plans/2026-12-13-bashwink-harness.md#bw-095-test-planning-and-reproduction) and BW-096. Keep existing memory changes intact and work one shared module at a time. Continue the original independent QA, memory and ImpactMap tasks. Stop at the [Phase 3 gate](PHASE_GATE_CHECKLIST.md#phase-3--project-brain--independent-qa-v02-gate). Do not enable generated programs or parallel writers during this phase.
+
+## Existing memory and platform handoff
+
+Phase 3 has been authorized for the macOS standalone build. Continue BW-021: complete durable repository identity, privacy and user-facing integration before exposing retrieval. Internal approval, rejection, conflict refusal, supersession, explicit expiry and v1-to-v4 migration have focused tests. Review-event triggers are not tamper-proof against the database owner, and pre-v4 review history is unavailable. Its current device/inode identity is local and may be reused after deletion or change across filesystem copies; do not use it as a durable trust boundary. Cross-platform and live-provider Phase 2 qualification remains open. [Evidence](TEST_EVIDENCE.md#2026-12-06--phase-3-memory-foundation).
+
+The next BW-021 work is to define and test durable repository enrollment/rebinding and the storage directory trust model, including ancestor links and same-user replacement, then complete the privacy audit and user-facing integration. The 13 December checks reject preexisting links at the database and final-directory paths but do not establish a complete privacy boundary. [Evidence](TEST_EVIDENCE.md#2026-12-13--bw-021-storage-link-hardening).
+
+Prioritize the WSL2, native Windows 11 x64, and macOS Apple Silicon qualification pass. Apple Silicon and live response streaming passed on candidate `5e77ec8`. Run the standalone, install, PTY end-to-end, and independence suites on that same candidate under WSL2 and native Windows. Track results in [#121](https://github.com/ALDRIN121/bashwink/issues/121). Defer macOS Intel and Linux ARM64 to a later qualification pass. See [test evidence](TEST_EVIDENCE.md#2026-12-03--apple-silicon-qualification-and-live-response-streaming).
+
+One bounded live coding and test flow passed on macOS arm64; broaden task-specific verification, blocker reporting and evidence assessment beyond that single case. See [test evidence](TEST_EVIDENCE.md#2026-12-07--bounded-live-provider-coding-flow).
+
+Live edit and command approval purposes were observed in bounded macOS working-tree sessions, including a declined edit and an approved edit/test. Repeat applicable checks on the exact release candidate; the full integrated live-provider matrix remains open. See [test evidence](TEST_EVIDENCE.md#2026-12-11--bounded-live-manual-approvals-and-windows-harness-follow-up).
+
+PR #131's single-file ConPTY harness changes are applied locally. Re-test the actual integration tree on native Windows before treating them as qualified; the earlier pass was on the PR head. The candidate `5e77ec8` object is not available in this checkout. See [test evidence](TEST_EVIDENCE.md#2026-12-11--bounded-live-manual-approvals-and-windows-harness-follow-up).
+
+The incremental findings workflow and session resume were exercised on the current macOS working tree; repeat the applicable checks on the exact release candidate. See [test evidence](TEST_EVIDENCE.md#2026-12-11--bounded-live-manual-approvals-and-windows-harness-follow-up).
 
 Model context targets use 60% of discovered or configured context windows, with a 256K fallback when unknown. Verify provider-reported windows during live qualification. The running composer scroll viewport remains open.
 
@@ -42,10 +59,10 @@ Verified locally on macOS Apple Silicon (`darwin-arm64`, `Node v22.23.2`):
 - `npm run test:standalone:e2e` (12/12 real PTY adversarial + lifecycle scenarios)
 - `npm run test:standalone:independence` (clean clone with `vendor/`, `node_modules/`, `build/`, OpenCode, Hermes, Pi, and Bun physically absent)
 
-Remaining actions before external distribution or starting Phase 3:
+Remaining actions before external distribution (Phase 3 work on macOS has been authorized):
 1. Run `npm run test:standalone`, `npm run test:standalone:install`, `npm run test:standalone:independence` (and `test:standalone:e2e` on Linux/macOS Intel + Windows native ConPTY) on `linux-x64`, `linux-arm64`, `darwin-x64`, and `win32-x64`.
 2. Run a bounded authorized live-provider interactive session against the Phase 2 standalone build and record real endpoint evidence.
-3. Explicitly authorize if/when to start Phase 3 (Execution isolation & review/verify stack) or publish packages (`do not publish or push` without explicit approval).
+3. Obtain explicit authorization before publishing packages or pushing changes.
 
 The [28 November TUI retest](reports/TUI_UX_AUDIT_2026-11-28.md#retest-of-the-current-build) confirms the composer stays visible in the tested paste and clear scenarios. Diagnostic cancellation, draft retention, narrow setup rendering, and a model-only switcher are open UX follow-ups. The Phase 2 qualification items above remain open.
 

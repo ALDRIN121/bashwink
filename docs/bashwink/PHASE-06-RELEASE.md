@@ -1,8 +1,9 @@
 # Phase 6 — Security hardening & stable open-source release
 
 **Target:** v1.0 release gate  
-**Tasks:** 9  
-**Status:** All proposed / not started
+**Tasks:** 9
+
+**Status:** Planned. Gate open.
 
 ## Objective
 
@@ -29,6 +30,8 @@ Finalize privacy/no-telemetry defaults, migration tests, plugin contract, artifa
 
 ## Release / exit gate
 
+- [ ] BW-089 reruns the harness cases on the exact candidate. Upgrade and rollback preserve user data and permissions. Unsupported capabilities remain unavailable.
+
 - [ ] No unresolved critical/high security bugs in defined fixture scope.
 
 - [ ] Reproducible installation, upgrades, migration and rollback path on supported systems.
@@ -42,6 +45,10 @@ Finalize privacy/no-telemetry defaults, migration tests, plugin contract, artifa
 
 **Key risk / mitigation:** Premature v1 promises and supply-chain issues; release only with traceable source, limitations and incident reporting process.
 
+
+## Standalone harness work
+
+Extend BW-040, BW-042, BW-044–048 and BW-089 with privacy, migration, capability and recovery checks on the exact artifact. No additional release ticket is required. [Implementation steps and test cases](../superpowers/plans/2026-12-13-bashwink-harness.md#phase-6--qualify-the-exact-installed-release) · [Behavior and policy](HARNESS_ROADMAP.md)
 
 ## Ordered issue checklist
 
@@ -252,7 +259,7 @@ Replaying tampered receipt or wrong commit hash fails verification; unsigned mod
 ### 08. BW-089 — Release gate suite: security, quality, real repos
 
 **Priority / effort:** P1 / L  
-**Dependencies:** BW-047, BW-084, BW-085  
+**Dependencies:** BW-047, BW-084, BW-085, BW-103<br>
 **Area/owner:** TBD (assign at planning)  
 **Source:** v2
 
@@ -278,7 +285,7 @@ Release blocked on critical wrong-success, test tamper, credential leak, unautho
 ### 09. BW-048 — First stable public release and release notes
 
 **Priority / effort:** P0 / M  
-**Dependencies:** BW-039, BW-040, BW-041, BW-042, BW-043, BW-044, BW-045, BW-046, BW-047  
+**Dependencies:** BW-039, BW-040, BW-041, BW-042, BW-043, BW-044, BW-045, BW-046, BW-047, BW-089<br>
 **Area/owner:** Maintainer  
 **Source:** v1
 

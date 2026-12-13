@@ -45,7 +45,11 @@ test("bound real test produces verifiable proof on the final workspace", async (
       { workspace, prompt: "Run test", trusted: true, config, contract, permissionMode: "manual" },
       {
         paths: dirs,
-        env: { ...process.env, BW_TEST_KEY: "fixture-value" },
+        env: {
+          ...process.env,
+          PATH: process.env.PATH ?? process.env.Path,
+          BW_TEST_KEY: "fixture-value",
+        },
         confirmAction: async () => "once",
         completeImpl: async () =>
           turn++ === 0

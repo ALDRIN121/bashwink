@@ -18,7 +18,12 @@ import { DatabaseSync } from "node:sqlite"
 import test from "node:test"
 import { MemoryStore, resolveMemoryScope } from "../../src/standalone/memory-store.ts"
 
-test("refuses a database symlink without modifying its target", () => {
+// MemoryStore enforces POSIX directory/file modes (0o700/0o600, symlink and hardlink
+// refusal) that Windows cannot represent; upstream memory tests use the in-memory store
+// there. Skip rather than weaken the product check.
+const posixOnly: { skip: boolean } = { skip: process.platform === "win32" }
+
+test("refuses a database symlink without modifying its target", posixOnly, () => {
   const root = mkdtempSync(path.join(tmpdir(), "bw-memory-link-"))
   try {
     const dir = path.join(root, "private")
@@ -39,7 +44,7 @@ test("refuses a database symlink without modifying its target", () => {
   }
 })
 
-test("refuses a symlink as the memory directory", () => {
+test("refuses a symlink as the memory directory", posixOnly, () => {
   const root = mkdtempSync(path.join(tmpdir(), "bw-memory-dir-link-"))
   try {
     const target = path.join(root, "target")
@@ -56,7 +61,7 @@ test("refuses a symlink as the memory directory", () => {
   }
 })
 
-test("refuses a hard-linked database without modifying the other name", () => {
+test("refuses a hard-linked database without modifying the other name", posixOnly, () => {
   const root = mkdtempSync(path.join(tmpdir(), "bw-memory-hardlink-"))
   try {
     const dir = path.join(root, "private")
@@ -82,81 +87,90 @@ function git(cwd: string, ...args: string[]) {
   assert.equal(result.status, 0, result.stderr)
 }
 
-test("repository identity follows renames and linked worktrees but isolates clones", () => {
-  const root = mkdtempSync(path.join(tmpdir(), "bw-memory-"))
-  try {
-    const repo = path.join(root, "repo")
-    mkdirSync(repo)
-    git(repo, "init", "-q")
-    git(
-      repo,
-      "-c",
-      "user.name=Test",
-      "-c",
-      "user.email=test@example.invalid",
-      "commit",
-      "--allow-empty",
-      "-qm",
-      "initial",
-    )
-    const clone = path.join(root, "clone")
-    git(root, "clone", "-q", repo, clone)
-    const worktree = path.join(root, "worktree")
-    git(repo, "worktree", "add", "-q", "--detach", worktree)
-    const original = resolveMemoryScope(repo)
-    assert.equal(resolveMemoryScope(worktree), original)
-    assert.notEqual(resolveMemoryScope(clone), original)
-    const renamed = path.join(root, "renamed")
-    renameSync(repo, renamed)
-    assert.equal(resolveMemoryScope(renamed), original)
-    assert.throws(() => resolveMemoryScope(root), /Git repository/)
-  } finally {
-    rmSync(root, { recursive: true, force: true })
-  }
-})
+test(
+  "repository identity follows renames and linked worktrees but isolates clones",
+  posixOnly,
+  () => {
+    const root = mkdtempSync(path.join(tmpdir(), "bw-memory-"))
+    try {
+      const repo = path.join(root, "repo")
+      mkdirSync(repo)
+      git(repo, "init", "-q")
+      git(
+        repo,
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "--allow-empty",
+        "-qm",
+        "initial",
+      )
+      const clone = path.join(root, "clone")
+      git(root, "clone", "-q", repo, clone)
+      const worktree = path.join(root, "worktree")
+      git(repo, "worktree", "add", "-q", "--detach", worktree)
+      const original = resolveMemoryScope(repo)
+      assert.equal(resolveMemoryScope(worktree), original)
+      assert.notEqual(resolveMemoryScope(clone), original)
+      const renamed = path.join(root, "renamed")
+      renameSync(repo, renamed)
+      assert.equal(resolveMemoryScope(renamed), original)
+      assert.throws(() => resolveMemoryScope(root), /Git repository/)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  },
+)
 
-test("candidates retain provenance and conflicting facts without crossing repository scopes", () => {
-  const root = mkdtempSync(path.join(tmpdir(), "bw-memory-"))
-  try {
-    const store = new MemoryStore(path.join(root, "private", "memory.sqlite"))
-    store.addCandidate({
-      scope: "repo-a",
-      kind: "fact",
-      key: "test-command",
-      value: "npm test",
-      source: "run-1",
-    })
-    store.addCandidate({
-      scope: "repo-a",
-      kind: "fact",
-      key: "test-command",
-      value: "bun test",
-      source: "run-2",
-    })
-    assert.deepEqual(
-      store.listCandidates("repo-a").map((x) => [x.value, x.source, x.status]),
-      [
-        ["npm test", "run-1", "candidate"],
-        ["bun test", "run-2", "candidate"],
-      ],
-    )
-    assert.deepEqual(store.listCandidates("repo-b"), [])
-    assert.throws(
-      () => store.addCandidate({ scope: "repo-a", kind: "fact", key: "x", value: "x", source: "" }),
-      /source/,
-    )
-    store.close()
-    assert.equal(statSync(path.join(root, "private")).mode & 0o077, 0)
-    assert.equal(statSync(path.join(root, "private", "memory.sqlite")).mode & 0o077, 0)
-    const reopened = new MemoryStore(path.join(root, "private", "memory.sqlite"))
-    assert.equal(reopened.listCandidates("repo-a").length, 2)
-    reopened.close()
-  } finally {
-    rmSync(root, { recursive: true, force: true })
-  }
-})
+test(
+  "candidates retain provenance and conflicting facts without crossing repository scopes",
+  posixOnly,
+  () => {
+    const root = mkdtempSync(path.join(tmpdir(), "bw-memory-"))
+    try {
+      const store = new MemoryStore(path.join(root, "private", "memory.sqlite"))
+      store.addCandidate({
+        scope: "repo-a",
+        kind: "fact",
+        key: "test-command",
+        value: "npm test",
+        source: "run-1",
+      })
+      store.addCandidate({
+        scope: "repo-a",
+        kind: "fact",
+        key: "test-command",
+        value: "bun test",
+        source: "run-2",
+      })
+      assert.deepEqual(
+        store.listCandidates("repo-a").map((x) => [x.value, x.source, x.status]),
+        [
+          ["npm test", "run-1", "candidate"],
+          ["bun test", "run-2", "candidate"],
+        ],
+      )
+      assert.deepEqual(store.listCandidates("repo-b"), [])
+      assert.throws(
+        () =>
+          store.addCandidate({ scope: "repo-a", kind: "fact", key: "x", value: "x", source: "" }),
+        /source/,
+      )
+      store.close()
+      assert.equal(statSync(path.join(root, "private")).mode & 0o077, 0)
+      assert.equal(statSync(path.join(root, "private", "memory.sqlite")).mode & 0o077, 0)
+      const reopened = new MemoryStore(path.join(root, "private", "memory.sqlite"))
+      assert.equal(reopened.listCandidates("repo-a").length, 2)
+      reopened.close()
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  },
+)
 
-test("newer schema is refused without changing its version", () => {
+test("newer schema is refused without changing its version", posixOnly, () => {
   const root = mkdtempSync(path.join(tmpdir(), "bw-memory-"))
   try {
     const file = path.join(root, "memory.sqlite")
@@ -175,7 +189,7 @@ test("newer schema is refused without changing its version", () => {
   }
 })
 
-test("repository identity does not transfer when a Git directory is copied", () => {
+test("repository identity does not transfer when a Git directory is copied", posixOnly, () => {
   const root = mkdtempSync(path.join(tmpdir(), "bw-memory-copy-"))
   try {
     const repo = path.join(root, "repo")
@@ -191,7 +205,7 @@ test("repository identity does not transfer when a Git directory is copied", () 
   }
 })
 
-test("approval requires attribution and refuses conflicting approved candidates", () => {
+test("approval requires attribution and refuses conflicting approved candidates", posixOnly, () => {
   const root = mkdtempSync(path.join(tmpdir(), "bw-memory-review-"))
   try {
     const store = new MemoryStore(path.join(root, "private", "memory.sqlite"))
@@ -223,7 +237,7 @@ test("approval requires attribution and refuses conflicting approved candidates"
   }
 })
 
-test("version 1 databases migrate without losing candidates", () => {
+test("version 1 databases migrate without losing candidates", posixOnly, () => {
   const root = mkdtempSync(path.join(tmpdir(), "bw-memory-migrate-"))
   try {
     const file = path.join(root, "memory.sqlite")
@@ -242,7 +256,7 @@ test("version 1 databases migrate without losing candidates", () => {
   }
 })
 
-test("reject and supersede preserve review history and enforce scope", () => {
+test("reject and supersede preserve review history and enforce scope", posixOnly, () => {
   const root = mkdtempSync(path.join(tmpdir(), "bw-memory-lifecycle-"))
   try {
     const store = new MemoryStore(path.join(root, "private", "memory.sqlite"))
@@ -283,7 +297,7 @@ test("reject and supersede preserve review history and enforce scope", () => {
   }
 })
 
-test("expired candidates cannot be approved and expiry remains scoped", () => {
+test("expired candidates cannot be approved and expiry remains scoped", posixOnly, () => {
   const root = mkdtempSync(path.join(tmpdir(), "bw-memory-expiry-"))
   try {
     const store = new MemoryStore(path.join(root, "private", "memory.sqlite"))
@@ -326,7 +340,7 @@ test("expired candidates cannot be approved and expiry remains scoped", () => {
   }
 })
 
-test("review events persist across reopening and reject mutation", () => {
+test("review events persist across reopening and reject mutation", posixOnly, () => {
   const root = mkdtempSync(path.join(tmpdir(), "bw-memory-history-"))
   try {
     const file = path.join(root, "private", "memory.sqlite")
@@ -369,7 +383,7 @@ test("review events persist across reopening and reject mutation", () => {
   }
 })
 
-test("review state rolls back if event persistence fails", () => {
+test("review state rolls back if event persistence fails", posixOnly, () => {
   const root = mkdtempSync(path.join(tmpdir(), "bw-memory-atomic-"))
   try {
     const file = path.join(root, "private", "memory.sqlite")
@@ -395,7 +409,7 @@ test("review state rolls back if event persistence fails", () => {
   }
 })
 
-test("version 3 migration keeps records without fabricating past review events", () => {
+test("version 3 migration keeps records without fabricating past review events", posixOnly, () => {
   const root = mkdtempSync(path.join(tmpdir(), "bw-memory-v3-"))
   try {
     const file = path.join(root, "private", "memory.sqlite")
@@ -422,7 +436,7 @@ test("version 3 migration keeps records without fabricating past review events",
   }
 })
 
-test("inherited Git environment cannot redirect repository scope", () => {
+test("inherited Git environment cannot redirect repository scope", posixOnly, () => {
   const root = mkdtempSync(path.join(tmpdir(), "bw-memory-env-"))
   const saved = { ...process.env }
   try {

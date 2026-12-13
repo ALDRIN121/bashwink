@@ -45,6 +45,16 @@ function fixture(files: Record<string, string> = { "a.txt": "hello\n" }) {
 
 const MODES: readonly PermissionMode[] = ["manual", "accept-edits", "smart", "auto", "ask"]
 
+// On Windows the PATH env key is `Path`; command resolution in the loop reads `PATH`.
+// Mirror upstream PR #130's fixture normalization so `git`/`node` resolve identically.
+function taskEnv(): NodeJS.ProcessEnv {
+  return {
+    ...process.env,
+    PATH: process.env.PATH ?? process.env.Path,
+    TEST_PROVIDER_KEY: "k",
+  }
+}
+
 function action(over: Partial<PreparedAction>): PreparedAction {
   return {
     actor: "main",
@@ -163,7 +173,7 @@ test("T094-03: Guardian review cannot escalate beyond policy; high risk always a
       },
       {
         paths: f.paths,
-        env: { ...process.env, TEST_PROVIDER_KEY: "k" },
+        env: taskEnv(),
         confirmAction: async () => {
           prompts += 1
           return false
@@ -249,7 +259,7 @@ test("T094-04 (task loop): change during approval refuses dispatch with zero bac
       },
       {
         paths: f.paths,
-        env: { ...process.env, TEST_PROVIDER_KEY: "k" },
+        env: taskEnv(),
         confirmAction: async () => {
           // Simulate workspace drift while the user is at the prompt.
           writeFileSync(path.join(f.workspace, "a.txt"), "drifted\n", "utf8")
@@ -316,7 +326,7 @@ test("T094-05: five modes at the task loop — dispatch counts and decisions", a
         },
         {
           paths: f.paths,
-          env: { ...process.env, TEST_PROVIDER_KEY: "k" },
+          env: taskEnv(),
           confirmAction: async () => {
             prompts += 1
             return "once"
@@ -379,7 +389,7 @@ test("T094-05 (smart): Guardian APPROVE dispatches medium; DENY/ESCALATE escalat
         },
         {
           paths: f.paths,
-          env: { ...process.env, TEST_PROVIDER_KEY: "k" },
+          env: taskEnv(),
           confirmAction: async () => {
             prompts += 1
             return "once"

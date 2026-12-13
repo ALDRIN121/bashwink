@@ -369,6 +369,64 @@ test("R3-005/006: canonical identity (git origin) + expiry survives restart + pe
   }
 })
 
+test("R3-007/BW-022: completed run extracts a review-only procedure candidate; failed run does not", async () => {
+  const { createMemoryContextProvider } = await import("../../src/standalone/memory-search.ts")
+  const { readQueue, queuePath } = await import("../../src/standalone/memory-review.ts")
+  const root = mkdtempSync(path.join(tmpdir(), "bw-extract-"))
+  try {
+    const dataDir = path.join(root, "data")
+    mkdirSync(dataDir, { recursive: true })
+    const workspace = path.join(root, "ws")
+    mkdirSync(workspace, { recursive: true })
+    const provider = createMemoryContextProvider(dataDir, async () => [])
+    const base = {
+      version: 1 as const,
+      runId: "run-x",
+      startedAt: new Date().toISOString(),
+      endedAt: new Date().toISOString(),
+      workspace,
+      trusted: true,
+      endpoint: "http://127.0.0.1/v1",
+      model: "fixture",
+      prompt: "run tests",
+      changedFiles: [],
+      changedTests: [],
+      actions: [],
+      requests: 1,
+      usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+      evidenceFile: path.join(dataDir, "evidence.jsonl"),
+    }
+    await provider.recordCompletion!({
+      ...base,
+      outcome: "completed",
+      commands: [
+        { command: "node --test a.test.cjs", exitCode: 0, durationMs: 1, outputDigest: "d" },
+      ],
+    } as never)
+    let queue = readQueue(queuePath(dataDir))
+    assert.equal(queue.candidates.length, 1, "completed run produced no candidate")
+    assert.equal(queue.candidates[0]!.kind, "command")
+    assert.ok(queue.candidates[0]!.content.includes("node --test a.test.cjs"))
+    assert.equal(queue.candidates[0]!.projectKey, resolveProjectIdentity(workspace).key)
+    // Candidate is review-only: nothing in the store yet.
+    const parsed = readMemoryStore(memoryStorePath(dataDir))
+    assert.ok(parsed.ok && parsed.store.memories.length === 0)
+
+    await provider.recordCompletion!({
+      ...base,
+      runId: "run-y",
+      outcome: "failed",
+      commands: [
+        { command: "node --test a.test.cjs", exitCode: 1, durationMs: 1, outputDigest: "d" },
+      ],
+    } as never)
+    queue = readQueue(queuePath(dataDir))
+    assert.equal(queue.candidates.length, 1, "failed run must not extract success procedures")
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
 test("R3-006: batch acceptance stamps per-note provenance (alpha edit keeps beta)", () => {
   const root = mkdtempSync(path.join(tmpdir(), "bw-pernote-"))
   try {

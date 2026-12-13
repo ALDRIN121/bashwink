@@ -151,7 +151,20 @@ export function createMemoryContextProvider(
           output: "",
           ...(c.exitCode !== null && c.exitCode !== undefined ? { exitCode: c.exitCode } : {}),
         }))
-        const candidates = extractMemoryCandidates({ tools })
+        // R3-007/BW-022: successful-work extraction needs the completed
+        // run's verified commands as evidence — a completed run whose every
+        // command exited 0 yields one review-only procedure candidate.
+        // Failures stay on the distinct verified-failure queue path.
+        const completedCommands =
+          record.outcome === "completed" &&
+          (record.commands ?? []).length > 0 &&
+          (record.commands ?? []).every((c) => c.exitCode === 0)
+            ? (record.commands ?? []).map((c) => c.command)
+            : undefined
+        const candidates = extractMemoryCandidates({
+          tools,
+          ...(completedCommands !== undefined ? { completedCommands } : {}),
+        })
         if (candidates.length === 0) return
         const qFile = queuePath(dataDir)
         const queue = readQueue(qFile)

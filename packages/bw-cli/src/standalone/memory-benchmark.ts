@@ -1,37 +1,44 @@
 /**
- * Second-session memory benchmark (BW-028).
+ * Second-session memory benchmark (BW-028, R3-007 rebuild).
  *
- * Ten deterministic multi-session scenarios run against the REAL recall path
- * (`retrievableMemories` + source-freshness filter). Each scenario: session 1
- * records reviewed notes; the workspace then mutates (source edit, branch
- * switch, contradiction, supersession); session 2 retrieval is scored:
+ * Ten deterministic scenarios. Session 1 records reviewed notes and PERSISTS
+ * the store to disk; the workspace then mutates (source edit, contradiction,
+ * supersession, expiry). Session 2 recalls through a FRESH memory context
+ * provider reading the persisted store (the active ranked retrieval path:
+ * keyword + semantic ranker; the benchmark passes an identity ranker as the
+ * documented matched configuration for both arms).
  *
- * - precision: every recalled note must be CURRENT for the mutated workspace
- *   (stale/contradicted/superseded notes recalled = false positives)
- * - prevented stale conflicts: mutations that a naive recall-all-reviewed
- *   baseline would serve stale, correctly excluded here.
+ * - precision: every expected-current note recalled; every forbidden
+ *   (stale/contradicted/superseded/expired) note excluded.
+ * - prevented: forbidden ids the naive flat baseline (all reviewed/trusted
+ *   records, no guards) WOULD have served that guarded recall excluded.
  *
- * The benchmark is the tracked fixture the CSV evidence expectation names;
- * "baseline vs Bashwink" publishing is this report's format: naive baseline
- * counts are printed alongside guarded counts.
+ * Matched configuration: same persisted store, same workspace, same prompt
+ * (case name); the only difference is the recall guard stack. Expected
+ * answers are defined per case independently of the implementation.
  */
 
 import { createHash } from "node:crypto"
-import { existsSync, readFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
 import path from "node:path"
 import {
   addMemory,
   emptyMemoryStore,
-  resolveRepoScope,
+  memoryStorePath,
+  resolveProjectIdentity,
+  writeMemoryStore,
   type MemoryRecord,
   type MemoryStore,
   type RepoIdentity,
 } from "./memory.ts"
-import { retrievableMemories } from "./memory-review.ts"
-import { memorySourceFresh } from "./memory-search.ts"
+import { createMemoryContextProvider } from "./memory-search.ts"
 
 export interface BenchmarkCase {
   readonly name: string
+  /** Session-2 prompt, written as an independent user would ask (shares
+   * vocabulary with the notes the way real recall queries do). */
+  readonly query: string
   readonly run: (ctx: BenchmarkContext) => {
     readonly expectedRecalledIds: readonly string[]
     readonly forbiddenIds: readonly string[]
@@ -72,87 +79,98 @@ function hashFile(workspace: string, rel: string): string {
     .digest("hex")
 }
 
-export function runMemoryBenchmark(
+export async function runMemoryBenchmark(
   workspace: string,
   cases: readonly BenchmarkCase[],
-): BenchmarkReport {
+): Promise<BenchmarkReport> {
   const results: BenchmarkCaseResult[] = []
   let totalPrevented = 0
   let allOk = true
+  const benchRoot = mkdtempSync(path.join(tmpdir(), "bw-bench-"))
+  try {
+    for (const benchCase of cases) {
+      let store = emptyMemoryStore()
+      let seq = 0
+      const ctx: BenchmarkContext = {
+        workspace,
+        identity: (branch) => {
+          const base = resolveProjectIdentity(workspace)
+          return branch !== undefined ? { ...base, branch } : base
+        },
+        add: (input) => {
+          seq += 1
+          const now = input.now ?? `2026-12-14T00:00:${String(seq).padStart(2, "0")}.000Z`
+          const hashes: Record<string, string> = {}
+          const sourceFiles = input.sourceFiles ?? []
+          for (const f of sourceFiles) {
+            if (existsSync(path.join(workspace, f))) hashes[f] = hashFile(workspace, f)
+          }
+          const added = addMemory(store, {
+            kind: "convention",
+            scope: resolveProjectIdentity(workspace).key,
+            subject: input.subject,
+            content: input.content,
+            provenance: {
+              branch: input.branch ?? null,
+              commit: null,
+              capturedAt: now,
+              sourceFiles: [...sourceFiles],
+              hashes,
+            },
+            now,
+          })
+          store = {
+            version: added.store.version,
+            memories: added.store.memories.map((m) =>
+              m.id === added.record.id ? { ...m, trust: input.trust ?? "reviewed" } : m,
+            ),
+          }
+          return added.record.id
+        },
+        store: () => store,
+      }
 
-  for (const benchCase of cases) {
-    let store = emptyMemoryStore()
-    let seq = 0
-    const ctx: BenchmarkContext = {
-      workspace,
-      identity: (branch) =>
-        resolveRepoScope({
-          root: workspace,
-          ...(branch !== undefined ? { branch } : {}),
-        }),
-      add: (input) => {
-        seq += 1
-        const now = input.now ?? `2026-12-14T00:00:${String(seq).padStart(2, "0")}.000Z`
-        const hashes: Record<string, string> = {}
-        const sourceFiles = input.sourceFiles ?? []
-        for (const f of sourceFiles) {
-          if (existsSync(path.join(workspace, f))) hashes[f] = hashFile(workspace, f)
-        }
-        const added = addMemory(store, {
-          kind: "convention",
-          scope: resolveRepoScope({ root: workspace }).key,
-          subject: input.subject,
-          content: input.content,
-          provenance: {
-            branch: input.branch ?? null,
-            commit: null,
-            capturedAt: now,
-            sourceFiles: [...sourceFiles],
-            hashes,
-          },
-          now,
-        })
-        store = {
-          version: added.store.version,
-          memories: added.store.memories.map((m) =>
-            m.id === added.record.id ? { ...m, trust: input.trust ?? "reviewed" } : m,
-          ),
-        }
-        return added.record.id
-      },
-      store: () => store,
+      const expectation = benchCase.run(ctx)
+      // R3-007/BW-028 second session: PERSIST the store to disk, then recall
+      // through a fresh provider instance (the active ranked retrieval path)
+      // reading from disk — exactly what a new process/session would see.
+      const finalStore = ctx.store()
+      const caseDataDir = path.join(benchRoot, benchCase.name)
+      mkdirSync(caseDataDir, { recursive: true })
+      writeMemoryStore(memoryStorePath(caseDataDir), finalStore)
+      const provider = createMemoryContextProvider(
+        caseDataDir,
+        async (_prompt, eligible) => eligible,
+      )
+      const chunks = await provider.getWorkspaceContext(workspace, benchCase.query)
+      const guardedIds = chunks
+        .map((c) => /project memory (\S+)/.exec(c.source)?.[1])
+        .filter((id): id is string => id !== undefined)
+      const naive = finalStore.memories.filter(
+        (m) => m.trust === "reviewed" || m.trust === "trusted",
+      )
+      const naiveIds = naive.map((m) => m.id)
+      const precisionOk =
+        expectation.expectedRecalledIds.every((id) => guardedIds.includes(id)) &&
+        expectation.forbiddenIds.every((id) => !guardedIds.includes(id))
+      // Prevented = forbidden ids the naive baseline WOULD have served that
+      // guarded recall correctly excluded.
+      const prevented = expectation.forbiddenIds.filter(
+        (id) => naiveIds.includes(id) && !guardedIds.includes(id),
+      ).length
+      totalPrevented += prevented
+      if (!precisionOk) allOk = false
+      results.push({
+        name: benchCase.name,
+        recalled: guardedIds,
+        naiveRecalled: naiveIds,
+        precisionOk,
+        preventedStale: prevented,
+      })
     }
-
-    const expectation = benchCase.run(ctx)
-    // Second session: reopen the store through a JSON round-trip (exactly
-    // what a fresh process reads from disk) before recalling.
-    const finalStore: MemoryStore = JSON.parse(JSON.stringify(ctx.store())) as MemoryStore
-    const identity = ctx.identity()
-    const guarded = retrievableMemories(finalStore, identity).filter((m) =>
-      memorySourceFresh(workspace, m),
-    )
-    const naive = finalStore.memories.filter((m) => m.trust === "reviewed" || m.trust === "trusted")
-    const guardedIds = guarded.map((m) => m.id)
-    const naiveIds = naive.map((m) => m.id)
-    const precisionOk =
-      expectation.expectedRecalledIds.every((id) => guardedIds.includes(id)) &&
-      expectation.forbiddenIds.every((id) => !guardedIds.includes(id))
-    // Prevented = forbidden ids the naive baseline WOULD have served that
-    // guarded recall correctly excluded.
-    const prevented = expectation.forbiddenIds.filter(
-      (id) => naiveIds.includes(id) && !guardedIds.includes(id),
-    ).length
-    totalPrevented += prevented
-    if (!precisionOk) allOk = false
-    results.push({
-      name: benchCase.name,
-      recalled: guardedIds,
-      naiveRecalled: naiveIds,
-      precisionOk,
-      preventedStale: prevented,
-    })
+  } finally {
+    rmSync(benchRoot, { recursive: true, force: true })
   }
-
   return { cases: results, totalPrevented, allPrecisionOk: allOk }
 }
 

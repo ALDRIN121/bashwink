@@ -49,8 +49,14 @@ export interface ToolObservation {
 }
 
 export interface ExtractionInput {
-  readonly assistantText?: string
   readonly tools?: readonly ToolObservation[]
+  readonly assistantText?: string
+  /**
+   * R3-007/BW-022: commands of a COMPLETED run (all exit 0). Successful work
+   * becomes one review-only procedure candidate whose sources are the actual
+   * commands — never trust, never store-direct.
+   */
+  readonly completedCommands?: readonly string[]
   readonly now?: string
 }
 
@@ -115,6 +121,22 @@ export function extractMemoryCandidates(input: ExtractionInput): MemoryCandidate
       subject,
       content: sentence,
       sources: [{ kind: "message", ref: "assistant" }],
+      proposedAt: now,
+    })
+  }
+
+  // R3-007/BW-022 successful-work extraction: a completed run's verified
+  // command sequence is a procedure candidate with real sources.
+  if (input.completedCommands !== undefined && input.completedCommands.length > 0) {
+    candidates.push({
+      kind: "command",
+      subject: "completed-run-procedure",
+      content: `Verified commands from a completed run: ${input.completedCommands.join("; ")}`,
+      sources: input.completedCommands.map((command) => ({
+        kind: "command" as const,
+        ref: command,
+        exitCode: 0,
+      })),
       proposedAt: now,
     })
   }

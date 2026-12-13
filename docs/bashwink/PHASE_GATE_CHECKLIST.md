@@ -168,7 +168,7 @@ failed the readiness fixture. The Phase 2 release gate remains open.
 - [x] BW-094 enforces the mode matrix before dispatch; hard denials cannot be overridden (met locally 2026-12-13). BW-096 accessible presentation remains open.
 
 - [x] A stale memory is rejected/flagged after a branch/source change. (2026-12-14: source-hash freshness + branch-aware recall on the active path; benchmark BW-028.)
-- [x] Verifier cannot silently modify author evidence or protected baseline. (2026-12-14: preflight validation before dispatch; protected-artifact writes refused and re-hashed.)
+- [ ] Verifier cannot silently modify author evidence or protected baseline. (REOPENED 2026-12-14 by R3-001: preflight + before/after tree-digest revalidation land, but the local backend has no OS sandbox — T062-01 isolation enforcement remains unproven. Digests-before/after + protected-artifact re-hash detect tampering; they do not prevent it.)
 - [x] Preexisting test failures are distinguished from newly introduced regressions. (2026-12-14: cause-aware comparator; preexisting is a diagnosis, never acceptance of an unmet required criterion.)
 - [x] Unverified memory/skills never become trusted automatically. (2026-12-14: candidate review gate; skill acceptance requires explicit evidence; evaluation quarantine.)
 - [x] ImpactMap results disclose uncovered dependencies and uncertainty. (2026-12-14: unresolved/dynamic imports named; impacted-test lists labelled lower bounds; wired into `proof review-pack`.)

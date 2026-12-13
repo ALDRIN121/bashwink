@@ -587,6 +587,18 @@ export async function runIndependentVerification(
     })
   }
   const budgetExhausted = allPlans.length > plans.length
+  // R3-001 isolation revalidation: tree digests captured BEFORE dispatch
+  // (above) are compared AFTER all comparisons. Any drift — by the checker
+  // or anything it spawned — voids the verdict to unverified and is named.
+  const postFindings: string[] = []
+  const baseAfter = captureWorkspaceTreeDigest(input.baseDir).digest
+  const candidateAfter = captureWorkspaceTreeDigest(input.candidateDir).digest
+  if (baseTreeDigest !== undefined && baseAfter !== baseTreeDigest) {
+    postFindings.push("base tree changed during verification (digest mismatch after dispatch)")
+  }
+  if (candidateTreeDigest !== undefined && candidateAfter !== candidateTreeDigest) {
+    postFindings.push("candidate tree changed during verification (digest mismatch after dispatch)")
+  }
   return runIndependentCheck({
     evidenceFile: input.evidenceFile,
     ...(input.baselineFile !== undefined ? { baselineFile: input.baselineFile } : {}),
@@ -594,6 +606,7 @@ export async function runIndependentVerification(
     scope: input.scope,
     ...(input.now !== undefined ? { now: input.now } : {}),
     comparisons: comparisonResults,
+    ...(postFindings.length > 0 ? { preflightFindings: postFindings } : {}),
     requiredCriterionIds: budgetExhausted
       ? [...requiredCriterionIds, ...allPlans.slice(plans.length).map((p) => p.criterionId)]
       : requiredCriterionIds,

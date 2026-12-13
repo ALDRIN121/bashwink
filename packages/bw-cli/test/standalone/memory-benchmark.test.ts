@@ -16,6 +16,7 @@ import {
 const cases: BenchmarkCase[] = [
   {
     name: "fresh-reviewed-note-recalled",
+    query: "how do I run the tests with node?",
     run: (ctx) => {
       const id = ctx.add({ subject: "runner", content: "use node --test" })
       return { expectedRecalledIds: [id], forbiddenIds: [] }
@@ -23,6 +24,7 @@ const cases: BenchmarkCase[] = [
   },
   {
     name: "unverified-note-never-recalled",
+    query: "should I use deno or node to run tests?",
     run: (ctx) => {
       const id = ctx.add({ subject: "runner", content: "guess: use deno", trust: "unverified" })
       return { expectedRecalledIds: [], forbiddenIds: [id] }
@@ -30,6 +32,7 @@ const cases: BenchmarkCase[] = [
   },
   {
     name: "source-edited-note-excluded",
+    query: "what is the api.ts shape?",
     run: (ctx) => {
       const id = ctx.add({
         subject: "api",
@@ -42,6 +45,7 @@ const cases: BenchmarkCase[] = [
   },
   {
     name: "source-unchanged-note-kept",
+    query: "show me api.ts guidance",
     run: (ctx) => {
       const id = ctx.add({
         subject: "api",
@@ -53,6 +57,7 @@ const cases: BenchmarkCase[] = [
   },
   {
     name: "contradiction-excludes-both-sides",
+    query: "which package manager, bun or npm?",
     run: (ctx) => {
       const a = ctx.add({ subject: "pkg", content: "use bun" })
       const b = ctx.add({ subject: "pkg", content: "use npm" })
@@ -61,6 +66,7 @@ const cases: BenchmarkCase[] = [
   },
   {
     name: "supersession-keeps-newest",
+    query: "which package manager?",
     run: (ctx) => {
       // Same subject + identical content => same stable id; the older record is
       // superseded and exactly one (the newest) is recalled.
@@ -72,6 +78,7 @@ const cases: BenchmarkCase[] = [
   },
   {
     name: "branch-scoped-note",
+    query: "feature flag X guidance",
     run: (ctx) => {
       // Captured on feature-x; session 2 runs on feature-x => recalled.
       // (The runner recalls with the default identity; branch-mismatch
@@ -82,6 +89,7 @@ const cases: BenchmarkCase[] = [
   },
   {
     name: "vanished-source-excluded",
+    query: "legacy.ts notes",
     run: (ctx) => {
       const id = ctx.add({
         subject: "old",
@@ -96,6 +104,7 @@ const cases: BenchmarkCase[] = [
   },
   {
     name: "mixed-fresh-and-stale precision",
+    query: "current guidance for api.ts",
     run: (ctx) => {
       const fresh = ctx.add({ subject: "fresh", content: "current guidance" })
       const stale = ctx.add({
@@ -109,6 +118,7 @@ const cases: BenchmarkCase[] = [
   },
   {
     name: "many-notes-recall-only-reviewed",
+    query: "reviewed guidance",
     run: (ctx) => {
       const keep: string[] = []
       const drop: string[] = []
@@ -121,16 +131,16 @@ const cases: BenchmarkCase[] = [
   },
 ]
 
-test("BW-028: second-session benchmark — guarded recall precision vs naive baseline", () => {
+test("BW-028: second-session benchmark — guarded recall precision vs naive baseline", async () => {
   const root = mkdtempSync(path.join(tmpdir(), "bw-bench-"))
   try {
     const workspace = path.join(root, "workspace")
     mkdirSync(workspace, { recursive: true })
     writeFileSync(path.join(workspace, "api.ts"), "export const v = 1\n")
-    const report = runMemoryBenchmark(workspace, cases)
+    const report = await runMemoryBenchmark(workspace, cases)
     // Restore the fixture the mutating cases rewrote, for a clean re-run.
     writeFileSync(path.join(workspace, "api.ts"), "export const v = 1\n")
-    const rerun = runMemoryBenchmark(workspace, cases)
+    const rerun = await runMemoryBenchmark(workspace, cases)
     assert.ok(report.allPrecisionOk, renderBenchmarkReport(report))
     assert.ok(rerun.allPrecisionOk, renderBenchmarkReport(rerun))
     assert.ok(report.totalPrevented > 0, "benchmark must prevent at least one stale recall")

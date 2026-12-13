@@ -5,7 +5,7 @@
  * communicates with `runTask` through plain `TaskInput`, `ApprovalRequest`, and `TaskEvent`s.
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { createInterface, type Interface as ReadlineInterface } from "node:readline/promises"
 import { ensurePaths } from "../paths.ts"
@@ -33,6 +33,8 @@ import {
   reviseActiveContract,
 } from "./contract-store.ts"
 import { renderActionCard } from "./action-card.ts"
+import { buildImpactMap } from "./impact-map.ts"
+import { buildReviewPack, renderReviewPack } from "./review-pack.ts"
 import { captureWorkspaceTreeDigest } from "./workspace-digest.ts"
 import { runIndependentVerification } from "./verifier.ts"
 import {
@@ -2601,6 +2603,50 @@ async function handleProofCli(
     io.write(
       `ProofPack OK: ${manifest.runId} (claim=${manifest.claimStatus}, checks=${manifest.checks.length}, evidence=${manifest.evidenceEntries}).\n`,
     )
+    return 0
+  }
+
+  if (action === "review-pack") {
+    // BW-065 production surface: navigable explanation of a run. Links every
+    // claim to its evidence or marks it unverified; folds in the latest
+    // independent verdict (if any) and ImpactMap impacted tests.
+    const run = loadRunRecord(dataDir, target)
+    if (!run?.proofPack) {
+      io.writeError(target ? `Run '${target}' not found.\n` : "No recorded runs found.\n")
+      return 1
+    }
+    let verifierReport
+    try {
+      const reportsDir = path.join(dataDir, "verifier-reports")
+      if (existsSync(reportsDir)) {
+        const files = readdirSync(reportsDir)
+          .filter((f) => f.endsWith(".json"))
+          .sort()
+        const latest = files[files.length - 1]
+        if (latest !== undefined) {
+          const parsed = JSON.parse(readFileSync(path.join(reportsDir, latest), "utf8"))
+          if (parsed?.independent === true) verifierReport = parsed
+        }
+      }
+    } catch {
+      verifierReport = undefined
+    }
+    const pack = buildReviewPack(run.proofPack, verifierReport)
+    io.write(`${renderReviewPack(pack)}\n`)
+    try {
+      const impact = buildImpactMap(canonicalWorkspace(cwd), run.changedFiles ?? [])
+      if (impact.entries.length > 0) {
+        io.write("\nImpactMap:\n")
+        for (const entry of impact.entries) {
+          io.write(
+            `  ${entry.file}: dependents=${entry.dependents.length} impactedTests=${entry.impactedTests.join(", ") || "none"}\n`,
+          )
+        }
+        io.write(`  note: ${impact.note}\n`)
+      }
+    } catch {
+      // ImpactMap is explanatory; never block the pack on graph failures.
+    }
     return 0
   }
 

@@ -77,6 +77,9 @@ import {
   type PreparedEdit,
 } from "./tools.ts"
 import { localCommandBackend, runWithBackend, type ExecutionBackend } from "./execution-backend.ts"
+import { verifiedFailureMemory } from "./memory.ts"
+import type { MemoryCandidate } from "./memory-candidates.ts"
+import { enqueue, queuePath, readQueue, writeQueue } from "./memory-review.ts"
 import type {
   ApprovalDecision,
   AssistantMessage,
@@ -860,6 +863,52 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
     }
     const cleanRecord = sanitizeRunSummary(record, activeSecret)
     const runRecordFile = saveRunRecord(deps.paths.data, cleanRecord, activeSecret)
+    // BW-071 production wiring: a sealed failing check becomes a verified-
+    // failure CANDIDATE in the review queue (never the store). Guesses don't
+    // promote — only a failing check sealed on this run's final tree does.
+    try {
+      const failingCheck = proofPack.checks.find(
+        (c) => c.status === "failed" && !c.stale && !c.superseded && c.outputDigest !== undefined,
+      )
+      if (failingCheck !== undefined && input.contract !== undefined) {
+        const candidate = verifiedFailureMemory({
+          scope: boundary.workspace,
+          subject: `failure-${failingCheck.id}`,
+          content: `Check '${failingCheck.command ?? failingCheck.name}' failed on the final tree (exit ${failingCheck.exitCode ?? "n/a"})`,
+          checkDigest: failingCheck.outputDigest!,
+          evidenceRef: `run:${runId}`,
+          provenance: {
+            branch: null,
+            commit: null,
+            capturedAt: new Date().toISOString(),
+            sourceFiles: [],
+            hashes: {},
+          },
+        })
+        const qFile = queuePath(deps.paths.data)
+        const entry: MemoryCandidate = {
+          kind: candidate.kind,
+          subject: candidate.subject,
+          content: candidate.content,
+          sources: [
+            {
+              kind: "test",
+              ref: failingCheck.command ?? failingCheck.name,
+              ...(failingCheck.outputDigest !== undefined
+                ? { digest: failingCheck.outputDigest }
+                : {}),
+              ...(failingCheck.exitCode !== undefined && failingCheck.exitCode !== null
+                ? { exitCode: failingCheck.exitCode }
+                : {}),
+            },
+          ],
+          proposedAt: new Date().toISOString(),
+        }
+        writeQueue(qFile, enqueue(readQueue(qFile), [entry], new Date().toISOString()))
+      }
+    } catch {
+      // Failure-memory queueing is best-effort; it must never disturb a run.
+    }
     if (deps.contextProvider?.recordCompletion) {
       await deps.contextProvider.recordCompletion(cleanRecord).catch(() => undefined)
     }

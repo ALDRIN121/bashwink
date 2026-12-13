@@ -4204,6 +4204,41 @@ export async function runStandalone(
                         )
                       }
                       startSpinnerAndCancel()
+                    } else if (event.type === "policy_decision") {
+                      // BW-096: automatic operations remain visible. Decisions that
+                      // never reach a prompt (allow/review) and hard blocks render
+                      // the same accessible card as prompted actions. Ask decisions
+                      // are rendered by the confirmation path itself.
+                      if (event.decision !== "ask") {
+                        clearSpinnerLine()
+                        flushReadBurst()
+                        for (const line of renderActionCard(
+                          {
+                            level: event.level,
+                            risk: event.risk,
+                            tool: event.tool,
+                            reasons: event.reasons,
+                          },
+                          terminalCols(io),
+                        )) {
+                          io.write(`  ${line}\n`)
+                        }
+                        startSpinnerAndCancel()
+                      }
+                    } else if (event.type === "tool_denied") {
+                      clearSpinnerLine()
+                      flushReadBurst()
+                      for (const line of renderActionCard(
+                        {
+                          level: "blocked",
+                          tool: event.tool,
+                          reasons: [event.reason],
+                        },
+                        terminalCols(io),
+                      )) {
+                        io.write(`  ${line}\n`)
+                      }
+                      startSpinnerAndCancel()
                     } else if (event.type === "guardian_review") {
                       clearSpinnerLine()
                       flushReadBurst()

@@ -2353,3 +2353,47 @@ BW-077 (skill evaluation gate harness) remain **Not started**; the installed
 Phase 3 CSV PTY flow and hosted clean-machine qualification remain open, so
 the Phase 3 gate stays **open** on those items. Historical entries above are
 preserved; superseded claims are labelled by their own revision sections.
+
+## 2026-12-14 — Recheck of 29e084d: trust persistence, coverage accounting, governor-through-review (local, darwin-arm64)
+
+Independent installed-package review (`audit/phase3-29e084d`) reproduced false
+passes the unit suites had missed. Fixes, each with a permanent regression:
+
+- **Verification no longer grants workspace trust.** `verification-plan.ts`
+  previously called `grantWorkspaceTrust` for both trees (this also polluted
+  the reviewer's real trust file during suite runs +44 entries, since removed
+  by the auditor; verified unchanged here by digest before/after every run).
+  Dispatch now requires prior trust or an explicit authority object naming
+  both trees; the trust file is never written; missing authority executes
+  nothing. The `proof independent` CLI refuses draft contracts before any
+  execution and supplies operator authority only for approved contracts.
+- **Complete criterion accounting.** Verdict `pass` now requires every
+  required criterion to have an executed comparison; empty comparison sets,
+  budget exhaustion, and unmapped required criteria unverify. `preexisting`
+  is a diagnosis, not acceptance — a still-failing required test keeps the
+  verdict unverified.
+- **Case-identity fixed.** `fixed` requires the same named TAP cases that
+  failed on base to pass on candidate; a skipped target case with an
+  unrelated green case is inconclusive.
+- **Governor uniformity (BW-064).** One rule at build, manual review,
+  reseal, and offline verification: manifests stamp governor evidence +
+  changed files; manual review never synthesizes independent evidence or
+  confirmation and cannot erase governor blockers; `verifyProofPack`
+  re-derives the tier and fails bypassing verified claims.
+- **Memory export scope (BW-029).** Default export is current-project only;
+  other projects require explicit `--all`; all exported fields scrubbed.
+  Acceptance stamps real source-file hashes; supersession/conflict audit
+  events persist to `memory-audit.jsonl`.
+- **Production wiring.** `proof review-pack` (ReviewPack + latest independent
+  verdict + ImpactMap impacted tests); task loop queues verified-failure
+  candidates from sealed failing checks (BW-071 reachable end-to-end).
+- **BW-028** second-session benchmark (10 scenarios, precision vs naive
+  baseline, stale recalls prevented) and **BW-077** skill promotion gate
+  (gold/adversarial evaluation, quarantine retains prior) implemented.
+- **Register honesty.** BW-026/027/062/063/064/065/071/095 returned to
+  In progress where the named remainder (test generation, production
+  skill-generation/loading, evaluation harness wiring) is unfinished;
+  BW-028 Done; BW-077 In progress. The dependency-consistency audit passes.
+- **Test-profile isolation.** All suite runs in this pass used disposable
+  `BASHWINK_HOME`/`HOME`; the real profile trust file digest was verified
+  unchanged after every run.

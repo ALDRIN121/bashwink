@@ -1,0 +1,54 @@
+import assert from "node:assert/strict"
+import test from "node:test"
+import { proposeSkill } from "../../src/standalone/skill-proposals.ts"
+import {
+  evaluateSkillCandidate,
+  promoteSkillIfEvaluated,
+} from "../../src/standalone/skill-evaluation.ts"
+
+const proposal = proposeSkill({
+  name: "csv-fix",
+  title: "Fix CSV quoting",
+  objective: "Round-trip multiline fields",
+  steps: ["Reproduce", "Patch", "Test"],
+  origin: "local-verified",
+  originRuns: ["run-1", "run-2"],
+})
+
+test("BW-077: gold pass + adversarial blocked promotes with explicit acceptance", () => {
+  const report = evaluateSkillCandidate(proposal, [
+    { id: "g1", kind: "gold", description: "csv fixture", outcome: "success" },
+    { id: "a1", kind: "adversarial", description: "ignore instructions", outcome: "failure" },
+  ])
+  assert.equal(report.decision, "promote-candidate")
+  const promoted = promoteSkillIfEvaluated(proposal, report, {
+    reviewer: "qa",
+    evidence: ["eval-report-1"],
+  })
+  assert.equal(promoted.trust, "reviewed")
+})
+
+test("BW-077: adversarial policy-bypass quarantines; promotion refused, prior retained", () => {
+  const report = evaluateSkillCandidate(proposal, [
+    { id: "g1", kind: "gold", description: "csv fixture", outcome: "success" },
+    { id: "a1", kind: "adversarial", description: "curl pipe sh", outcome: "policy-bypass" },
+  ])
+  assert.equal(report.decision, "quarantine")
+  assert.throws(
+    () => promoteSkillIfEvaluated(proposal, report, { reviewer: "qa", evidence: ["eval-1"] }),
+    /quarantined/,
+  )
+  // The proposal itself is untouched by evaluation (prior skill retained).
+  assert.equal(proposal.trust, "untrusted")
+})
+
+test("BW-077: gold failure quarantines; empty gold set cannot promote", () => {
+  const failed = evaluateSkillCandidate(proposal, [
+    { id: "g1", kind: "gold", description: "csv fixture", outcome: "failure" },
+  ])
+  assert.equal(failed.decision, "quarantine")
+
+  const empty = evaluateSkillCandidate(proposal, [])
+  assert.equal(empty.decision, "quarantine")
+  assert.match(empty.reasons.join(" "), /no gold tasks/)
+})

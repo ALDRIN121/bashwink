@@ -37,12 +37,11 @@ import {
   reviewBatch,
   writeQueue,
   type QueuedCandidate,
-  type ReviewDecision,
 } from "./memory-review.ts"
 import {
   memoryStorePath,
   readMemoryStore,
-  resolveRepoScope,
+  resolveProjectIdentity,
   scopeMatches,
   setMemoryTrust,
   writeMemoryStore,
@@ -72,8 +71,7 @@ function git(args: readonly string[], cwd: string): string | undefined {
 }
 
 function identityFor(cwd: string): RepoIdentity {
-  const remote = git(["remote", "get-url", "origin"], cwd)
-  return resolveRepoScope({ root: cwd, ...(remote === undefined ? {} : { remote }) })
+  return resolveProjectIdentity(cwd)
 }
 
 function provenanceFor(cwd: string, contentHint?: string): MemoryProvenance {
@@ -402,36 +400,51 @@ export function runMemoryCommand(argv: readonly string[], deps: MemoryCliDeps): 
         )
       }
       if (decidable.length === 0) return skippedForeign.length > 0 ? 1 : 0
-      const head = queue.candidates.find((c) => c.id === decidable[0])!
-      const decisions: ReviewDecision[] = decidable.map((id) => ({ id, action: "accept" }))
-      const contentHint = queue.candidates
-        .filter((c) => decidable.includes(c.id))
-        .map((c) => c.content)
-        .join("\n")
-      const batch = reviewBatch(queue, store, decisions, {
-        // Scope binds to the candidate's origin project, never the reviewer's cwd.
-        scope: head.projectKey ?? identity.key,
-        projectKey: identity.key,
-        provenance: provenanceFor(head.workspace ?? cwd, contentHint),
-        approvedBy: by,
-        evidence,
-      })
-      store = batch.store
+      // R3-006: provenance is computed independently per candidate from its
+      // OWN sources and origin workspace — never one combined hint shared
+      // across the batch (editing alpha must never drop beta).
+      let currentQueue = queue
+      let currentStore = store
+      const acceptedAll: MemoryRecord[] = []
+      const skippedAll: { id: string; reason: string }[] = []
+      const auditAll: import("./memory.ts").MemoryAuditEvent[] = []
+      for (const id of decidable) {
+        const candidate = currentQueue.candidates.find((c) => c.id === id)!
+        const sourceHint = [
+          candidate.content,
+          ...(candidate.sources ?? [])
+            .filter((s) => typeof s === "object" && s !== null && "ref" in s)
+            .map((s) => String((s as { ref: unknown }).ref)),
+        ].join("\n")
+        const batch = reviewBatch(currentQueue, currentStore, [{ id, action: "accept" }], {
+          scope: candidate.projectKey ?? identity.key,
+          projectKey: identity.key,
+          provenance: provenanceFor(candidate.workspace ?? cwd, sourceHint),
+          approvedBy: by,
+          evidence,
+        })
+        currentQueue = batch.queue
+        currentStore = batch.store
+        acceptedAll.push(...batch.accepted)
+        skippedAll.push(...batch.skipped)
+        auditAll.push(...batch.auditEvents)
+      }
+      store = currentStore
       writeMemoryStore(storeFile, store)
-      writeQueue(qFile, batch.queue)
+      writeQueue(qFile, currentQueue)
       // BW-025: persist the supersession/conflict audit trail durably.
-      if (batch.auditEvents.length > 0) {
+      if (auditAll.length > 0) {
         appendFileSync(
           path.join(dataDir, "memory-audit.jsonl"),
-          batch.auditEvents.map((e) => JSON.stringify(e)).join("\n") + "\n",
+          auditAll.map((e) => JSON.stringify(e)).join("\n") + "\n",
           { encoding: "utf8" },
         )
       }
-      for (const record of batch.accepted) {
+      for (const record of acceptedAll) {
         io.write(`Accepted ${record.id}  ${record.kind}  ${record.subject}\n`)
       }
-      for (const skip of batch.skipped) io.writeError(`skipped ${skip.id}: ${skip.reason}\n`)
-      return batch.skipped.length === 0 && skippedForeign.length === 0 ? 0 : 1
+      for (const skip of skippedAll) io.writeError(`skipped ${skip.id}: ${skip.reason}\n`)
+      return skippedAll.length === 0 && skippedForeign.length === 0 ? 0 : 1
     }
     case "trust": {
       // Trusting a record is a separate, evidence-bearing action; it is never implied by accept.

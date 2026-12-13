@@ -357,6 +357,12 @@ export interface RunSummaryRecord {
   readonly baseline?: WorkspaceBaseline
   readonly proofPack?: ProofPackManifest
   readonly evidenceFile: string
+  /**
+   * R3-004: immutable evidence range sealed at run end — the entry count and
+   * prefix digest of this run's evidence file. Later appends (other runs,
+   * other projects sharing the profile) do not disturb the prefix.
+   */
+  readonly evidenceRange?: { readonly entries: number; readonly prefixDigest: string }
 }
 
 /**

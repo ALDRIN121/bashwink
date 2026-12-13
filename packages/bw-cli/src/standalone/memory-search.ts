@@ -6,6 +6,7 @@ import path from "node:path"
 import {
   memoryStorePath,
   readMemoryStore,
+  resolveProjectIdentity,
   resolveRepoScope,
   type MemoryRecord,
   type RepoIdentity,
@@ -154,7 +155,7 @@ export function createMemoryContextProvider(
         if (candidates.length === 0) return
         const qFile = queuePath(dataDir)
         const queue = readQueue(qFile)
-        const identity = resolveRepoScope({ root: record.workspace })
+        const identity = resolveProjectIdentity(record.workspace)
         writeQueue(
           qFile,
           enqueue(queue, candidates, new Date().toISOString(), {

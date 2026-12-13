@@ -8,6 +8,7 @@
  * - `test-changes.ts` (`isTestPath`)
  */
 
+import { createHash } from "node:crypto"
 import {
   existsSync,
   mkdirSync,
@@ -346,6 +347,37 @@ export function sanitizeRunSummary(
   }
 }
 
+/** Sealed evidence range for a run: entry count + prefix digest (R3-004). */
+export function evidenceRangeOf(evidenceFile: string): {
+  readonly entries: number
+  readonly prefixDigest: string
+} {
+  let text = ""
+  try {
+    text = readFileSync(evidenceFile, "utf8")
+  } catch {
+    return { entries: 0, prefixDigest: createHash("sha256").update("").digest("hex") }
+  }
+  const lines = text.split("\n").filter((l) => l.trim() !== "")
+  return {
+    entries: lines.length,
+    prefixDigest: createHash("sha256").update(lines.join("\n")).digest("hex"),
+  }
+}
+
+/** Prefix digest over the first `entries` JSONL lines of an evidence file. */
+export function evidencePrefixDigestAt(evidenceFile: string, entries: number): string | undefined {
+  try {
+    const lines = readFileSync(evidenceFile, "utf8")
+      .split("\n")
+      .filter((l) => l.trim() !== "")
+    if (lines.length < entries) return undefined
+    return createHash("sha256").update(lines.slice(0, entries).join("\n")).digest("hex")
+  } catch {
+    return undefined
+  }
+}
+
 export function saveRunRecord(
   dataDir: string,
   record: RunSummaryRecord,
@@ -383,6 +415,22 @@ export function loadRunRecord(dataDir: string, runId?: string): RunSummaryRecord
   } catch {
     return undefined
   }
+}
+
+export function listRunRecords(dataDir: string): readonly RunSummaryRecord[] {
+  const runsDir = path.join(dataDir, "runs")
+  if (!existsSync(runsDir)) return []
+  const out: RunSummaryRecord[] = []
+  for (const file of readdirSync(runsDir)
+    .filter((f) => f.endsWith(".json") && !f.startsWith("."))
+    .sort()) {
+    try {
+      out.push(JSON.parse(readFileSync(path.join(runsDir, file), "utf8")) as RunSummaryRecord)
+    } catch {
+      // Skip unreadable run records; they can never bind a verification.
+    }
+  }
+  return out
 }
 
 export function purgeExpiredArtifacts(

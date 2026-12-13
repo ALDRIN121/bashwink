@@ -21,7 +21,8 @@ import {
   writeFileSync,
 } from "node:fs"
 import path from "node:path"
-import { verifyEvidenceFile } from "./security.ts"
+import { verifyEvidenceFile, evidencePrefixDigestAt } from "./security.ts"
+import { captureWorkspaceTreeDigest } from "./workspace-digest.ts"
 import { compareVerificationTrees, type ComparisonClassification } from "./verification-plan.ts"
 import type { TaskContract } from "../contract.ts"
 import type { Paths } from "../paths.ts"
@@ -68,6 +69,12 @@ export interface VerifierReport {
     readonly contractId: string
     readonly contractRevision: number
     readonly evidenceDigest: string
+    /** R3-004 run binding: which run, which trees, which evidence range. */
+    readonly runId?: string
+    readonly baseDigest?: string
+    readonly candidateDigest?: string
+    readonly evidenceEntries?: number
+    readonly evidencePrefixDigest?: string
   }
   /**
    * BW-095 comparisons executed by the independent checker (when requested).
@@ -107,6 +114,11 @@ export interface IndependentCheckInput {
     readonly workspace: string
     readonly contractId: string
     readonly contractRevision: number
+    readonly runId?: string
+    readonly baseDigest?: string
+    readonly candidateDigest?: string
+    readonly evidenceEntries?: number
+    readonly evidencePrefixDigest?: string
   }
 }
 
@@ -333,6 +345,22 @@ export interface IndependentVerificationInput {
   readonly contract: TaskContract
   readonly baseDir: string
   readonly candidateDir: string
+  /**
+   * R3-004: the run this verification judges. When supplied, preflight
+   * requires the run record to match workspace + contract revision, the
+   * candidate tree digest to equal the run's sealed final tree, and the
+   * evidence prefix to equal the run's sealed range — before any dispatch.
+   * When absent, the report is written unbound and never attaches to a run.
+   */
+  readonly runBinding?: {
+    readonly runId: string
+    readonly workspace: string
+    readonly contractId: string
+    readonly contractRevision: number
+    readonly finalTreeDigest?: string
+    readonly evidenceEntries: number
+    readonly evidencePrefixDigest: string
+  }
   /** Separate checker budget: max comparisons executed (default 16). */
   readonly maxComparisons?: number
   readonly timeoutMs?: number
@@ -359,6 +387,10 @@ export interface IndependentVerificationInput {
 export async function runIndependentVerification(
   input: IndependentVerificationInput,
 ): Promise<{ readonly report: VerifierReport; readonly reportPath: string }> {
+  // R3-004: tree digests captured BEFORE any dispatch (also proves the trees
+  // did not change under us — post-run revalidation happens in the report).
+  const baseTreeDigest = captureWorkspaceTreeDigest(input.baseDir).digest
+  const candidateTreeDigest = captureWorkspaceTreeDigest(input.candidateDir).digest
   const requiredCriterionIds = input.contract.criteria
     .filter((c) => c.required !== false && c.status !== "dropped")
     .map((c) => c.id)
@@ -376,6 +408,17 @@ export async function runIndependentVerification(
         workspace: path.resolve(input.candidateDir),
         contractId: input.contract.id,
         contractRevision: input.contract.revision,
+        ...(input.runBinding !== undefined
+          ? {
+              runId: input.runBinding.runId,
+              ...(baseTreeDigest !== undefined ? { baseDigest: baseTreeDigest } : {}),
+              ...(candidateTreeDigest !== undefined
+                ? { candidateDigest: candidateTreeDigest }
+                : {}),
+              evidenceEntries: input.runBinding.evidenceEntries,
+              evidencePrefixDigest: input.runBinding.evidencePrefixDigest,
+            }
+          : {}),
       },
     })
   // Recheck c0551da: a draft (unapproved) contract can never authorize
@@ -389,22 +432,43 @@ export async function runIndependentVerification(
   // and freeze the pinned test files with digests matching the BASE tree;
   // evidence must verify and be non-empty. Any failure = zero spawns.
   const preflight: string[] = []
+  let frozenBaselineFiles: Record<string, string> = {}
   const plansAll = planCriterionComparisons(input.contract, input.baseDir, input.candidateDir)
   if (input.baselineFile === undefined || !existsSync(input.baselineFile)) {
     preflight.push("no protected baseline artifact was supplied")
   } else {
     try {
+      // R3-002 unified snapshot: accept EITHER the verification freeze shape
+      // ({files}) OR the native WorkspaceBaseline capture
+      // ({protectedTestHashes}). Both must freeze every pinned test file
+      // with a digest matching the BASE tree. A declared treeDigest must
+      // still match the base tree (base drift → zero dispatch).
       const parsed = JSON.parse(readFileSync(input.baselineFile, "utf8")) as {
         files?: Record<string, string>
+        protectedTestHashes?: Record<string, string>
+        treeDigest?: string
       }
-      if (parsed.files === undefined || Object.keys(parsed.files).length === 0) {
+      const frozenFiles: Record<string, string> =
+        parsed.files !== undefined && Object.keys(parsed.files).length > 0
+          ? parsed.files
+          : (parsed.protectedTestHashes ?? {})
+      frozenBaselineFiles = frozenFiles
+      if (Object.keys(frozenFiles).length === 0) {
         preflight.push(
-          "baseline artifact does not freeze any files (expected a {files:{path:sha256}} snapshot)",
+          "baseline artifact does not freeze any files (expected a {files:{path:sha256}} snapshot or a native WorkspaceBaseline with protectedTestHashes)",
         )
       } else {
+        if (parsed.treeDigest !== undefined) {
+          const current = captureWorkspaceTreeDigest(input.baseDir)
+          if (current.digest === undefined || current.digest !== parsed.treeDigest) {
+            preflight.push(
+              "baseline treeDigest does not match the base tree (base drift since freeze)",
+            )
+          }
+        }
         for (const plan of plansAll) {
           for (const rel of plan.testPaths) {
-            const frozen = parsed.files[rel]
+            const frozen = frozenFiles[rel]
             if (frozen === undefined) {
               preflight.push(`baseline does not freeze pinned test file '${rel}'`)
               continue
@@ -428,6 +492,27 @@ export async function runIndependentVerification(
   const evidenceCheck = verifyEvidenceFile(input.evidenceFile)
   if (!evidenceCheck.ok) preflight.push(`evidence chain is not verifiable: ${evidenceCheck.reason}`)
   else if (evidenceCheck.entries === 0) preflight.push("evidence contains no entries")
+  // R3-004: run binding — the verification must judge THIS run on THIS tree
+  // with THIS run's evidence range. A later edit, another project's run, or
+  // a merely nonempty shared ledger can never earn the verdict.
+  if (input.runBinding !== undefined) {
+    const rb = input.runBinding
+    if (path.resolve(rb.workspace) !== path.resolve(input.candidateDir)) {
+      preflight.push("run binding workspace does not match the candidate tree")
+    }
+    if (rb.contractId !== input.contract.id || rb.contractRevision !== input.contract.revision) {
+      preflight.push("run binding contract revision does not match the active contract")
+    }
+    if (rb.finalTreeDigest !== undefined && rb.finalTreeDigest !== candidateTreeDigest) {
+      preflight.push(
+        "candidate tree has changed since the run ended (final tree digest mismatch); verification judges the recorded run, not later state",
+      )
+    }
+    const prefix = evidencePrefixDigestAt(input.evidenceFile, rb.evidenceEntries)
+    if (prefix === undefined || prefix !== rb.evidencePrefixDigest) {
+      preflight.push("evidence does not contain the run's sealed evidence range")
+    }
+  }
   if (preflight.length > 0) return unverifiedReport(preflight)
 
   const maxComparisons = input.maxComparisons ?? 16
@@ -442,6 +527,10 @@ export async function runIndependentVerification(
     const cmp = await compareVerificationTrees({
       testPath: plan.testPath,
       testPaths: plan.testPaths,
+      // R3-002: baseline-declared files beyond the pinned tests are protected
+      // inputs (helpers, fixtures, runner config). Their byte-identity is
+      // required across trees.
+      protectedPaths: Object.keys(frozenBaselineFiles).filter((p) => !plan.testPaths.includes(p)),
       command: plan.command,
       baseDir: plan.baseDir,
       candidateDir: plan.candidateDir,
@@ -480,6 +569,15 @@ export async function runIndependentVerification(
       workspace: path.resolve(input.candidateDir),
       contractId: input.contract.id,
       contractRevision: input.contract.revision,
+      ...(input.runBinding !== undefined
+        ? {
+            runId: input.runBinding.runId,
+            ...(baseTreeDigest !== undefined ? { baseDigest: baseTreeDigest } : {}),
+            ...(candidateTreeDigest !== undefined ? { candidateDigest: candidateTreeDigest } : {}),
+            evidenceEntries: input.runBinding.evidenceEntries,
+            evidencePrefixDigest: input.runBinding.evidencePrefixDigest,
+          }
+        : {}),
     },
   })
 }

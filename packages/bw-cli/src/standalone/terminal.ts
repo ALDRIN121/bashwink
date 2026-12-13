@@ -5,7 +5,6 @@
  * communicates with `runTask` through plain `TaskInput`, `ApprovalRequest`, and `TaskEvent`s.
  */
 
-import { createHash } from "node:crypto"
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { createInterface, type Interface as ReadlineInterface } from "node:readline/promises"
@@ -62,6 +61,7 @@ import {
   isValidPermissionMode,
   isWorkspaceTrusted,
   loadRunRecord,
+  listRunRecords,
   loadWorkspacePermissions,
   nextPermissionMode,
   purgeExpiredArtifacts,
@@ -2624,16 +2624,7 @@ async function handleProofCli(
       const reportsDir = path.join(dataDir, "verifier-reports")
       const bound = run.proofPack.binding?.contract
       const runWorkspace = run.proofPack.workspace ?? run.workspace
-      let runEvidenceDigest: string | undefined
-      try {
-        if (existsSync(run.proofPack.evidenceFile)) {
-          runEvidenceDigest = createHash("sha256")
-            .update(readFileSync(run.proofPack.evidenceFile))
-            .digest("hex")
-        }
-      } catch {
-        runEvidenceDigest = undefined
-      }
+      const runFinalTree = run.proofPack.binding?.finalTreeDigest
       if (existsSync(reportsDir)) {
         const candidates = readdirSync(reportsDir)
           .filter((f) => f.endsWith(".json"))
@@ -2648,14 +2639,25 @@ async function handleProofCli(
           }
           const b = parsed?.binding
           if (parsed?.independent !== true || b === undefined) continue
+          // R3-004: a report attaches ONLY to the exact run it judged — same
+          // runId, same candidate final-tree digest, same sealed evidence
+          // range. Workspace+contract+whole-file digest is not enough: a
+          // later edit must never retroactively pass an earlier failing run.
+          const runBindingOk =
+            b.runId !== undefined &&
+            b.runId === run.runId &&
+            runFinalTree !== undefined &&
+            b.candidateDigest === runFinalTree &&
+            run.evidenceRange !== undefined &&
+            b.evidenceEntries === run.evidenceRange.entries &&
+            b.evidencePrefixDigest === run.evidenceRange.prefixDigest
           if (
+            runBindingOk &&
             runWorkspace !== undefined &&
             path.resolve(b.workspace) === path.resolve(runWorkspace) &&
             bound !== undefined &&
             b.contractId === bound.id &&
-            b.contractRevision === bound.revision &&
-            runEvidenceDigest !== undefined &&
-            b.evidenceDigest === runEvidenceDigest
+            b.contractRevision === bound.revision
           ) {
             verifierReport = parsed
             break
@@ -2735,10 +2737,27 @@ async function handleProofCli(
       )
       return 3
     }
-    const candidateDir = readFlag("--candidate") ?? cwd
+    const candidateDir = path.resolve(cwd, readFlag("--candidate") ?? cwd)
     const baselineFile = readFlag("--baseline")
     const verifierDir = path.join(dataDir, "verifier-reports")
-    const evidenceFile = path.join(dataDir, "evidence", "evidence.jsonl")
+    // R3-004: bind the verification to ONE recorded run of the candidate
+    // workspace under the active contract, on the candidate's CURRENT final
+    // tree, with that run's sealed evidence range. No matching run → the
+    // report is written unbound (it can never attach to a ReviewPack) and
+    // the verdict cannot pass on unrelated shared evidence.
+    const candidateDigestNow = captureWorkspaceTreeDigest(candidateDir).digest
+    const boundRun = listRunRecords(dataDir)
+      .filter(
+        (r) =>
+          path.resolve(r.workspace) === path.resolve(candidateDir) &&
+          r.contractId === contract.id &&
+          r.contractRevision === contract.revision &&
+          r.evidenceRange !== undefined &&
+          r.proofPack?.binding?.finalTreeDigest !== undefined &&
+          r.proofPack.binding.finalTreeDigest === candidateDigestNow,
+      )
+      .at(-1)
+    const evidenceFile = boundRun?.evidenceFile ?? path.join(dataDir, "evidence", "evidence.jsonl")
     const actor = process.env["USER"] ?? process.env["USERNAME"] ?? "terminal-user"
     const { report, reportPath } = await runIndependentVerification({
       evidenceFile,
@@ -2747,7 +2766,22 @@ async function handleProofCli(
       scope: `independent:${contract.id}r${contract.revision}`,
       contract,
       baseDir: path.resolve(cwd, baseDir),
-      candidateDir: path.resolve(cwd, candidateDir),
+      candidateDir,
+      ...(boundRun?.evidenceRange !== undefined
+        ? {
+            runBinding: {
+              runId: boundRun.runId,
+              workspace: boundRun.workspace,
+              contractId: contract.id,
+              contractRevision: contract.revision,
+              ...(boundRun.proofPack!.binding!.finalTreeDigest !== undefined
+                ? { finalTreeDigest: boundRun.proofPack!.binding!.finalTreeDigest }
+                : {}),
+              evidenceEntries: boundRun.evidenceRange.entries,
+              evidencePrefixDigest: boundRun.evidenceRange.prefixDigest,
+            },
+          }
+        : {}),
       env: process.env,
       authority: { actor },
     })

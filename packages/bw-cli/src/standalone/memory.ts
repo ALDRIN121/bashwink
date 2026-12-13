@@ -12,6 +12,7 @@
  * that stops.
  */
 
+import { spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import path from "node:path"
@@ -203,6 +204,26 @@ export function scopeMatches(recordScope: string, identity: RepoIdentity): boole
   return identity.aliases.some((alias) => recordScope === `repo:${alias}`)
 }
 
+/**
+ * R3-005: THE canonical project identity resolver. Every producer (task-loop
+ * failure queueing, provider completion extraction) and consumer (CLI review,
+ * recall, benchmark) MUST resolve identity through this one function so a
+ * Git-origin repository stamps and reviews under the same remote key.
+ * Plain directories fall back to the path key.
+ */
+export function resolveProjectIdentity(workspace: string): RepoIdentity {
+  const remote = spawnSync("git", ["remote", "get-url", "origin"], {
+    cwd: workspace,
+    encoding: "utf8",
+    timeout: 5000,
+  })
+  const value = remote.status === 0 && typeof remote.stdout === "string" ? remote.stdout.trim() : ""
+  return resolveRepoScope({
+    root: workspace,
+    ...(value !== "" ? { remote: value } : {}),
+  })
+}
+
 // --- store ------------------------------------------------------------------------------------
 
 export function emptyMemoryStore(): MemoryStore {
@@ -374,6 +395,17 @@ export function parseMemoryStore(
       updatedAt: asString(record["updatedAt"], createdAt),
       ...(record["superseded"] === true ? { superseded: true } : {}),
       ...(record["conflict"] === true ? { conflict: true } : {}),
+      // R3-006: expiry must survive persistence. A malformed expiry can never
+      // become indefinitely valid: it is normalized to already-expired.
+      ...(record["expiresAt"] !== undefined
+        ? {
+            expiresAt:
+              typeof record["expiresAt"] === "string" &&
+              !Number.isNaN(Date.parse(record["expiresAt"]))
+                ? record["expiresAt"]
+                : "1970-01-01T00:00:00.000Z",
+          }
+        : {}),
     })
   }
 

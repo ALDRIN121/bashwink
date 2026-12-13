@@ -1,0 +1,421 @@
+import assert from "node:assert/strict"
+import { createHash } from "node:crypto"
+import { execFileSync } from "node:child_process"
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import path from "node:path"
+import test from "node:test"
+import { paths } from "../../src/paths.ts"
+import {
+  approveActiveContract,
+  createStandaloneContract,
+} from "../../src/standalone/contract-store.ts"
+import { captureWorkspaceBaseline } from "../../src/standalone/baseline.ts"
+import { captureWorkspaceTreeDigest } from "../../src/standalone/workspace-digest.ts"
+import { createStandaloneRecorder, evidenceRangeOf } from "../../src/standalone/security.ts"
+import { runMemoryCommand } from "../../src/standalone/memory-cli.ts"
+import {
+  addMemory,
+  emptyMemoryStore,
+  memoryStorePath,
+  parseMemoryStore,
+  resolveProjectIdentity,
+  writeMemoryStore,
+} from "../../src/standalone/memory.ts"
+import { retrievableMemories } from "../../src/standalone/memory-review.ts"
+import { compareVerificationTrees } from "../../src/standalone/verification-plan.ts"
+import { runIndependentVerification } from "../../src/standalone/verifier.ts"
+import { queuePath, writeQueue } from "../../src/standalone/memory-review.ts"
+import { memorySourceFresh } from "../../src/standalone/memory-search.ts"
+import { readMemoryStore } from "../../src/standalone/memory.ts"
+
+function sha(b: string): string {
+  return createHash("sha256").update(b).digest("hex")
+}
+
+function ioCapture() {
+  const out: string[] = []
+  return {
+    out,
+    io: {
+      write: (s: string) => {
+        out.push(s)
+      },
+      writeError: (s: string) => {
+        out.push(s)
+      },
+    },
+  }
+}
+
+test("R3-002: native WorkspaceBaseline snapshot supports genuine red-to-green", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "bw-native-base-"))
+  try {
+    const dirs = paths({ BASHWINK_HOME: path.join(root, "profile") })
+    const body =
+      'const test=require("node:test"),x=require("./value.cjs");\n' +
+      'test("required example",()=>require("node:assert/strict").equal(x,1))\n'
+    const mk = (name: string, v: number) => {
+      const dir = path.join(root, name)
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(path.join(dir, "a.test.cjs"), body)
+      writeFileSync(path.join(dir, "value.cjs"), `module.exports=${v}\n`)
+      return dir
+    }
+    const baseDir = mk("base", 0)
+    const candidateDir = mk("candidate", 1)
+    execFileSync("git", ["init", "-q"], { cwd: baseDir })
+    const native = captureWorkspaceBaseline(baseDir)
+    const baselineFile = path.join(root, "baseline.json")
+    writeFileSync(baselineFile, JSON.stringify(native))
+    const evidenceDir = path.join(root, "evidence")
+    mkdirSync(evidenceDir, { recursive: true })
+    const rec = createStandaloneRecorder(evidenceDir, "r1")
+    rec.recordTool(
+      "after",
+      { id: "x", tool: "read_file", sessionID: "r1" },
+      { status: "completed" },
+    )
+    createStandaloneContract(dirs.data, candidateDir, {
+      objective: "Verify",
+      allowedPaths: ["a.test.cjs", "value.cjs"],
+      criteria: [{ id: "example", statement: "passes", command: "node --test a.test.cjs" }],
+    })
+    const contract = approveActiveContract(dirs.data, candidateDir, "fixture")
+    const { report } = await runIndependentVerification({
+      evidenceFile: path.join(evidenceDir, "evidence.jsonl"),
+      baselineFile,
+      verifierDir: path.join(root, "verifier"),
+      scope: "fixture",
+      contract,
+      baseDir,
+      candidateDir,
+      env: { ...process.env, PATH: process.env.PATH ?? process.env.Path },
+      paths: dirs,
+      authority: { actor: "fixture" },
+    })
+    assert.equal(report.verdict, "pass", JSON.stringify(report.findings))
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("R3-002: treeDigest drift in base blocks dispatch; protected helper drift invalidates", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "bw-drift-"))
+  try {
+    const dirs = paths({ BASHWINK_HOME: path.join(root, "profile") })
+    const body =
+      'const test=require("node:test"),x=require("./value.cjs"),e=require("./expected.cjs");\n' +
+      'test("required example",()=>require("node:assert/strict").equal(x,e))\n'
+    const mk = (name: string, files: Record<string, string>) => {
+      const dir = path.join(root, name)
+      mkdirSync(dir, { recursive: true })
+      for (const [rel, content] of Object.entries(files))
+        writeFileSync(path.join(dir, rel), content)
+      return dir
+    }
+    // Helper drift: candidate weakens expected.cjs 1->0 while implementation stays 0.
+    const baseDir = mk("base", {
+      "a.test.cjs": body,
+      "value.cjs": "module.exports=0\n",
+      "expected.cjs": "module.exports=1\n",
+    })
+    const candHelper = mk("cand-helper", {
+      "a.test.cjs": body,
+      "value.cjs": "module.exports=0\n",
+      "expected.cjs": "module.exports=0\n",
+    })
+    const cmp = await compareVerificationTrees({
+      testPath: "a.test.cjs",
+      protectedPaths: ["expected.cjs"],
+      command: ["node", "--test", "a.test.cjs"],
+      baseDir,
+      candidateDir: candHelper,
+      env: { ...process.env, PATH: process.env.PATH ?? process.env.Path },
+      paths: dirs,
+      authority: { actor: "fixture", baseDir, candidateDir: candHelper },
+    })
+    assert.notEqual(cmp.classification, "fixed")
+    assert.match(cmp.reasons.join(" "), /expected\.cjs/)
+
+    // Base drift: freeze records treeDigest; base then changes; preflight refuses.
+    const frozen = {
+      files: { "a.test.cjs": sha(body) },
+      treeDigest: captureWorkspaceTreeDigest(baseDir).digest,
+    }
+    const baselineFile = path.join(root, "baseline.json")
+    writeFileSync(baselineFile, JSON.stringify(frozen))
+    writeFileSync(path.join(baseDir, "value.cjs"), "module.exports=9\n") // drift AFTER freeze
+    const evidenceDir = path.join(root, "evidence")
+    mkdirSync(evidenceDir, { recursive: true })
+    const rec = createStandaloneRecorder(evidenceDir, "r1")
+    rec.recordTool(
+      "after",
+      { id: "x", tool: "read_file", sessionID: "r1" },
+      { status: "completed" },
+    )
+    createStandaloneContract(dirs.data, candHelper, {
+      objective: "Verify",
+      allowedPaths: ["a.test.cjs", "value.cjs", "expected.cjs"],
+      criteria: [{ id: "example", statement: "passes", command: "node --test a.test.cjs" }],
+    })
+    const contract = approveActiveContract(dirs.data, candHelper, "fixture")
+    const { report } = await runIndependentVerification({
+      evidenceFile: path.join(evidenceDir, "evidence.jsonl"),
+      baselineFile,
+      verifierDir: path.join(root, "verifier"),
+      scope: "fixture",
+      contract,
+      baseDir,
+      candidateDir: candHelper,
+      env: { ...process.env, PATH: process.env.PATH ?? process.env.Path },
+      paths: dirs,
+      authority: { actor: "fixture" },
+    })
+    assert.equal(report.verdict, "unverified")
+    assert.ok(
+      report.findings.some((f) => /treeDigest/.test(f)),
+      JSON.stringify(report.findings),
+    )
+    assert.ok(!(report.comparisons ?? []).length)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("R3-003: conditionally absent required case cannot be displaced by a duplicate", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "bw-displaced-"))
+  try {
+    const dirs = paths({ BASHWINK_HOME: path.join(root, "profile") })
+    const body =
+      'const test=require("node:test"),x=require("./value.cjs");\n' +
+      'test("dup",{skip:x==="skip"},()=>require("node:assert/strict").equal(x,1))\n' +
+      'test("dup",()=>{})\n'
+    const mk = (name: string, v: unknown) => {
+      const dir = path.join(root, name)
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(path.join(dir, "a.test.cjs"), body)
+      writeFileSync(path.join(dir, "value.cjs"), `module.exports=${JSON.stringify(v)}\n`)
+      return dir
+    }
+    const baseDir = mk("base", 0)
+    const candidateDir = mk("candidate", "skip")
+    const cmp = await compareVerificationTrees({
+      testPath: "a.test.cjs",
+      command: ["node", "--test", "a.test.cjs"],
+      baseDir,
+      candidateDir,
+      env: { ...process.env, PATH: process.env.PATH ?? process.env.Path },
+      paths: dirs,
+      authority: { actor: "fixture", baseDir, candidateDir },
+    })
+    assert.notEqual(cmp.classification, "fixed", JSON.stringify(cmp.reasons))
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("R3-004: evidence from another run cannot certify this run; later tree cannot pass earlier run", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "bw-runbind-"))
+  try {
+    const dirs = paths({ BASHWINK_HOME: path.join(root, "profile") })
+    const mk = (name: string, v: number) => {
+      const dir = path.join(root, name)
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(
+        path.join(dir, "a.test.cjs"),
+        'const t=require("node:test"),x=require("./value.cjs");t("example",()=>require("node:assert/strict").equal(x,1))\n',
+      )
+      writeFileSync(path.join(dir, "value.cjs"), `module.exports=${v}\n`)
+      return dir
+    }
+    const candidateDir = mk("candidate", 0)
+    const baseDir = mk("base", 0)
+    // Evidence belongs to a DIFFERENT run (range sealed over other entries).
+    const evidenceDir = path.join(root, "evidence")
+    mkdirSync(evidenceDir, { recursive: true })
+    const rec = createStandaloneRecorder(evidenceDir, "other-run")
+    rec.recordTool(
+      "after",
+      { id: "x", tool: "read_file", sessionID: "other-run" },
+      { status: "completed" },
+    )
+    const evidenceFile = path.join(evidenceDir, "evidence.jsonl")
+    const range = evidenceRangeOf(evidenceFile)
+    createStandaloneContract(dirs.data, candidateDir, {
+      objective: "Verify",
+      allowedPaths: ["a.test.cjs", "value.cjs"],
+      criteria: [{ id: "example", statement: "passes", command: "node --test a.test.cjs" }],
+    })
+    const contract = approveActiveContract(dirs.data, candidateDir, "fixture")
+    const baselineFile = path.join(root, "baseline.json")
+    writeFileSync(
+      baselineFile,
+      JSON.stringify({
+        files: {
+          "a.test.cjs": sha(
+            'const t=require("node:test"),x=require("./value.cjs");t("example",()=>require("node:assert/strict").equal(x,1))\n',
+          ),
+        },
+      }),
+    )
+    const runBinding = {
+      runId: "run-this-one",
+      workspace: candidateDir,
+      contractId: contract.id,
+      contractRevision: contract.revision,
+      evidenceEntries: range.entries + 5, // range belongs to another run
+      evidencePrefixDigest: range.prefixDigest,
+    }
+    const { report } = await runIndependentVerification({
+      evidenceFile,
+      baselineFile,
+      verifierDir: path.join(root, "verifier"),
+      scope: "fixture",
+      contract,
+      baseDir,
+      candidateDir,
+      runBinding,
+      env: { ...process.env, PATH: process.env.PATH ?? process.env.Path },
+      paths: dirs,
+      authority: { actor: "fixture" },
+    })
+    assert.equal(report.verdict, "unverified")
+    assert.ok(
+      report.findings.some((f) => /evidence range/.test(f)),
+      JSON.stringify(report.findings),
+    )
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("R3-005/006: canonical identity (git origin) + expiry survives restart + per-note provenance", () => {
+  const root = mkdtempSync(path.join(tmpdir(), "bw-canon-"))
+  try {
+    const dirs = paths({ BASHWINK_HOME: path.join(root, "profile") })
+    const proj = path.join(root, "proj")
+    mkdirSync(proj, { recursive: true })
+    execFileSync("git", ["init", "-q"], { cwd: proj })
+    execFileSync("git", ["remote", "add", "origin", "https://github.com/example/proj.git"], {
+      cwd: proj,
+    })
+    const identity = resolveProjectIdentity(proj)
+    assert.equal(identity.key, "repo:github.com/example/proj")
+
+    // Expiry round-trip through the writer + parser (restart path).
+    const now = new Date().toISOString()
+    const past = new Date(Date.now() - 1000).toISOString()
+    const future = new Date(Date.now() + 60_000).toISOString()
+    writeFileSync(path.join(proj, "alpha.ts"), "a\n")
+    writeFileSync(path.join(proj, "beta.ts"), "b\n")
+    const mkRec = (id: string, subject: string, file: string, expiresAt?: string) => {
+      const added = addMemory(emptyMemoryStore(), {
+        kind: "convention",
+        scope: identity.key,
+        subject,
+        content: `see ${file}`,
+        provenance: {
+          branch: null,
+          commit: null,
+          capturedAt: now,
+          sourceFiles: [file],
+          hashes: { [file]: sha(file === "alpha.ts" ? "a\n" : "b\n") },
+        },
+        now,
+      })
+      return {
+        ...added.record,
+        id,
+        trust: "reviewed" as const,
+        ...(expiresAt !== undefined ? { expiresAt } : {}),
+      }
+    }
+    const store = {
+      version: 1 as const,
+      memories: [
+        mkRec("expired1", "alpha-rule", "alpha.ts", past),
+        mkRec("future1", "beta-rule", "beta.ts", future),
+        mkRec("forever", "plain", "beta.ts"),
+      ],
+    }
+    writeMemoryStore(memoryStorePath(dirs.data), store)
+    const parsed = parseMemoryStore(
+      JSON.parse(
+        // simulate restart read
+        JSON.stringify(store),
+      ),
+    )
+    assert.ok(parsed.ok)
+    const eligible = retrievableMemories(parsed.store, identity).map((m) => m.id)
+    assert.ok(!eligible.includes("expired1"), "expired record recalled after restart")
+    assert.ok(eligible.includes("future1"))
+    assert.ok(eligible.includes("forever"))
+    assert.equal(parsed.store.memories.find((m) => m.id === "expired1")?.expiresAt, past)
+
+    // Malformed expiry can never become indefinitely valid.
+    const malformed = parseMemoryStore({
+      version: 1,
+      memories: [{ ...store.memories[2], id: "badexp", expiresAt: "not-a-date" }],
+    })
+    assert.ok(malformed.ok)
+    assert.ok(
+      !retrievableMemories(malformed.store, identity).some((m) => m.id === "badexp"),
+      "malformed expiry recalled",
+    )
+    assert.ok(existsSync(memoryStorePath(dirs.data)))
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("R3-006: batch acceptance stamps per-note provenance (alpha edit keeps beta)", () => {
+  const root = mkdtempSync(path.join(tmpdir(), "bw-pernote-"))
+  try {
+    const dirs = paths({ BASHWINK_HOME: path.join(root, "profile") })
+    const proj = path.join(root, "proj")
+    mkdirSync(proj, { recursive: true })
+    writeFileSync(path.join(proj, "alpha.ts"), "alpha v1\n")
+    writeFileSync(path.join(proj, "beta.ts"), "beta v1\n")
+    const identity = resolveProjectIdentity(proj)
+    const now = new Date().toISOString()
+    const mkCand = (id: string, file: string) => ({
+      id,
+      kind: "convention",
+      subject: `rule-${file}`,
+      content: `see ${file} for details`,
+      sources: [{ kind: "file", ref: file }],
+      createdAt: now,
+      projectKey: identity.key,
+      workspace: proj,
+    })
+    writeQueue(queuePath(dirs.data), {
+      version: 1,
+      candidates: [mkCand("c-alpha", "alpha.ts") as never, mkCand("c-beta", "beta.ts") as never],
+    })
+    const cap = ioCapture()
+    const code = runMemoryCommand(["accept-all", "--by", "qa", "--evidence", "ev"], {
+      io: cap.io,
+      dataDir: dirs.data,
+      cwd: proj,
+    })
+    assert.equal(code, 0, cap.out.join(""))
+    const parsed = readMemoryStore(memoryStorePath(dirs.data))
+    assert.ok(parsed.ok)
+    const alpha = parsed.store.memories.find((m) => m.subject === "rule-alpha.ts")
+    const beta = parsed.store.memories.find((m) => m.subject === "rule-beta.ts")
+    assert.ok(alpha && beta)
+    assert.deepEqual(Object.keys(alpha.provenance.hashes), ["alpha.ts"])
+    assert.deepEqual(Object.keys(beta.provenance.hashes), ["beta.ts"])
+    // Edit alpha only; beta must stay retrievable, alpha must go stale.
+    // (Freshness is the provider's filter — apply the same composition.)
+    writeFileSync(path.join(proj, "alpha.ts"), "alpha v2 changed\n")
+    const fresh = retrievableMemories(parsed.store, identity)
+      .filter((m) => memorySourceFresh(proj, m))
+      .map((m) => m.subject)
+    assert.ok(fresh.includes("rule-beta.ts"), "beta lost when alpha changed")
+    assert.ok(!fresh.includes("rule-alpha.ts"), "stale alpha still recalled")
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})

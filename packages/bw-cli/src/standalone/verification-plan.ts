@@ -69,6 +69,11 @@ export interface TreeRunObservation {
   readonly failingCases: readonly string[]
   /** Stable passing case identities (TAP `ok` names), sorted. */
   readonly passingCases: readonly string[]
+  /**
+   * R3-003: total executed cases from the runner summary (passes + failures
+   * + skipped). Present only when the runner vocabulary was parsed.
+   */
+  readonly totalCases?: number
   readonly outputDigest: string
 }
 
@@ -93,6 +98,13 @@ export interface VerificationPlanInput {
    * Defaults to [testPath].
    */
   readonly testPaths?: readonly string[]
+  /**
+   * R3-002: additional protected inputs (expected-value helpers, fixtures,
+   * runner configuration) declared by the frozen baseline. Byte-identity is
+   * required across trees for these too; drift makes the comparison
+   * inconclusive instead of crediting a weakened assertion.
+   */
+  readonly protectedPaths?: readonly string[]
   /** The exact command tokens to run in each tree (no shell). */
   readonly command: readonly string[]
   readonly baseDir: string
@@ -323,6 +335,11 @@ async function runOnce(
     cause: classifyFailureCause(exitCode, output, observed, passing && !executionUncertain),
     failingCases: failingCaseIdentities(output),
     passingCases: passingCaseIdentities(output),
+    // R3-003: total executed cases. A displaced/absent case changes this
+    // count even when TAP numbering shifts a duplicate into its place.
+    ...(observed !== null
+      ? { totalCases: observed.passes + observed.failures + observed.skipped }
+      : {}),
     outputDigest: digestOf(Buffer.from(output)),
   }
 }
@@ -374,14 +391,17 @@ export async function compareVerificationTrees(
   if (input.command.length === 0) throw new Error("Verification command must not be empty")
   const reasons: string[] = []
   // Recheck c0551da: pin EVERY test file the command exercises, not just one.
+  // R3-002: protected inputs (helpers/fixtures/config from the frozen
+  // baseline) are pinned the same way.
   const pinnedPaths =
     input.testPaths !== undefined && input.testPaths.length > 0
       ? [...input.testPaths]
       : [input.testPath]
+  const protectedPaths = [...(input.protectedPaths ?? [])].filter((p) => !pinnedPaths.includes(p))
   const readPinned = (treeDir: string): { digests: Map<string, string>; missing: string[] } => {
     const digests = new Map<string, string>()
     const missing: string[] = []
-    for (const rel of pinnedPaths) {
+    for (const rel of [...pinnedPaths, ...protectedPaths]) {
       const full = path.join(treeDir, rel)
       if (!existsSync(full)) missing.push(rel)
       else digests.set(rel, digestOf(readFileSync(full)))
@@ -392,7 +412,11 @@ export async function compareVerificationTrees(
   const candidatePinned = readPinned(input.candidateDir)
   const combinedDigest = (digests: Map<string, string>): string =>
     digestOf(
-      Buffer.from(pinnedPaths.map((p) => `${p}:${digests.get(p) ?? "<missing>"}`).join("\n")),
+      Buffer.from(
+        [...pinnedPaths, ...protectedPaths]
+          .map((p) => `${p}:${digests.get(p) ?? "<missing>"}`)
+          .join("\n"),
+      ),
     )
   const baseDigest = combinedDigest(basePinned.digests)
   const candidateDigest = combinedDigest(candidatePinned.digests)
@@ -432,7 +456,7 @@ export async function compareVerificationTrees(
   }
 
   if (baseDigest !== candidateDigest) {
-    const drifted = pinnedPaths.filter(
+    const drifted = [...pinnedPaths, ...protectedPaths].filter(
       (p) => basePinned.digests.get(p) !== candidatePinned.digests.get(p),
     )
     const drift = (tree: "base" | "candidate", digest: string): TreeRunObservation => ({
@@ -510,9 +534,18 @@ export async function compareVerificationTrees(
       // Recheck2: fixed requires the SAME named cases that failed on base to
       // pass on candidate. A suite-level pass while the target case is skipped
       // (or absent) is not a fix — an unrelated green case proves nothing.
+      // R3-003: the executed-case COUNT must also match. A conditionally
+      // absent required case lets a duplicate inherit its TAP number; the
+      // count change exposes the displacement. Every repeated candidate run
+      // must show the same recovered identities.
       const baseFailing = base.failingCases
-      const allRecovered =
-        baseFailing.length > 0 && baseFailing.every((c) => candidate.passingCases.includes(c))
+      const countStable =
+        base.totalCases === undefined ||
+        candidateRuns.every((o) => o.totalCases === undefined || o.totalCases === base.totalCases)
+      const allRepeatsRecover =
+        baseFailing.length > 0 &&
+        candidateRuns.every((o) => baseFailing.every((c) => o.passingCases.includes(c)))
+      const allRecovered = allRepeatsRecover && countStable
       if (base.cause === "assertion" && allRecovered) {
         classification = "fixed"
         reasons.push(
@@ -523,7 +556,9 @@ export async function compareVerificationTrees(
         reasons.push(
           base.cause !== "assertion"
             ? `base failed without an identified assertion cause (${base.cause}); a red/green transition cannot be attributed`
-            : `candidate passes overall but the base failing case(s) ${JSON.stringify(baseFailing)} are not all passing on candidate (skipped/absent cases prove nothing)`,
+            : !countStable
+              ? `executed case count changed between base (${base.totalCases}) and candidate; a required case may be absent or displaced (ambiguous)`
+              : `candidate passes overall but the base failing case(s) ${JSON.stringify(baseFailing)} are not all passing on every candidate run (skipped/absent cases prove nothing)`,
         )
       }
     } else if (!observationPasses(base) && !observationPasses(candidate)) {

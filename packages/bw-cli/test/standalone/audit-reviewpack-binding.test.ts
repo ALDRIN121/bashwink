@@ -12,6 +12,7 @@ import {
 import { createBoundaryContext, grantWorkspaceTrust } from "../../src/standalone/security.ts"
 import { runStandalone } from "../../src/standalone/terminal.ts"
 import { runTask } from "../../src/standalone/task-loop.ts"
+import { loadRunRecord } from "../../src/standalone/security.ts"
 import type { StandaloneConfig } from "../../src/standalone/types.ts"
 
 const config: StandaloneConfig = {
@@ -128,10 +129,13 @@ test("RECHECK3-BW065: ReviewPack never adopts another project's independent repo
     assert.ok(!text.includes("other.test.cjs"), "foreign report leaked into A's pack")
     assert.match(text, /Independent verification: unknown/)
 
-    // Positive control: a report bound to A's run attaches.
+    // Positive control: a report bound to A's exact run attaches (R3-004:
+    // runId + candidate final-tree digest + sealed evidence range).
+    const runRecord = loadRunRecord(dirs.data, a.result.runId)!
     const digest = createHash("sha256")
       .update(readFileSync(a.result.proofPack!.evidenceFile))
       .digest("hex")
+    void digest
     const bound = a.result.proofPack!.binding!.contract!
     writeFileSync(
       path.join(reportsDir, "report-bound.json"),
@@ -145,6 +149,10 @@ test("RECHECK3-BW065: ReviewPack never adopts another project's independent repo
           contractId: bound.id,
           contractRevision: bound.revision,
           evidenceDigest: digest,
+          runId: a.result.runId,
+          candidateDigest: a.result.proofPack!.binding!.finalTreeDigest,
+          evidenceEntries: runRecord.evidenceRange!.entries,
+          evidencePrefixDigest: runRecord.evidenceRange!.prefixDigest,
         },
         verdict: "pass",
         findings: ["bound finding"],

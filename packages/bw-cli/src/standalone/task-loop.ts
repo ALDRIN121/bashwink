@@ -56,6 +56,7 @@ import {
   checkWorkspaceWritePath,
   createBoundaryContext,
   createStandaloneRecorder,
+  evidenceRangeOf,
   grantWorkspaceTrust,
   isTestPath,
   matchesPermissionRule,
@@ -77,7 +78,7 @@ import {
   type PreparedEdit,
 } from "./tools.ts"
 import { localCommandBackend, runWithBackend, type ExecutionBackend } from "./execution-backend.ts"
-import { verifiedFailureMemory, resolveRepoScope } from "./memory.ts"
+import { verifiedFailureMemory, resolveProjectIdentity } from "./memory.ts"
 import type { MemoryCandidate } from "./memory-candidates.ts"
 import { queuePath, readQueue, writeQueue, type QueuedCandidate } from "./memory-review.ts"
 import type {
@@ -860,6 +861,10 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
       baseline,
       proofPack,
       evidenceFile,
+      // R3-004: seal this run's immutable evidence range (prefix digest over
+      // the entries present at run end). Independent verification binds to
+      // this range, so unrelated later appends cannot reassign its verdict.
+      evidenceRange: evidenceRangeOf(evidenceFile),
     }
     const cleanRecord = sanitizeRunSummary(record, activeSecret)
     const runRecordFile = saveRunRecord(deps.paths.data, cleanRecord, activeSecret)
@@ -910,7 +915,7 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
           ...entry,
           id: `vf-${runId}`,
           queuedAt: new Date().toISOString(),
-          projectKey: resolveRepoScope({ root: boundary.workspace }).key,
+          projectKey: resolveProjectIdentity(boundary.workspace).key,
           workspace: boundary.workspace,
         }
         const existing = readQueue(qFile)

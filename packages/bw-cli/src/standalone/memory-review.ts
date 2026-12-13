@@ -71,9 +71,13 @@ export interface BatchResult {
   readonly auditEvents: readonly import("./memory.ts").MemoryAuditEvent[]
 }
 
-function candidateId(candidate: MemoryCandidate): string {
+function candidateId(candidate: MemoryCandidate, projectKey?: string): string {
+  // R3-005: deduplication is scoped by project — identical suggestions in two
+  // projects are independent candidates, not duplicates.
   return createHash("sha256")
-    .update(`${candidate.kind}\u0000${candidate.subject}\u0000${candidate.content}`)
+    .update(
+      `${projectKey ?? ""}\u0000${candidate.kind}\u0000${candidate.subject}\u0000${candidate.content}`,
+    )
     .digest("hex")
     .slice(0, 16)
 }
@@ -113,7 +117,7 @@ export function enqueue(
   const seen = new Set(queue.candidates.map((candidate) => candidate.id))
   const added: QueuedCandidate[] = []
   for (const candidate of candidates) {
-    const id = candidateId(candidate)
+    const id = candidateId(candidate, origin?.projectKey)
     if (seen.has(id)) continue
     seen.add(id)
     added.push({
@@ -166,12 +170,8 @@ export function applyDecision(
   }
   // Project boundary (defense in depth at the review core): a candidate whose
   // stamped project differs from the review context — or with no stamp at
-  // all — can never be decided here.
-  if (
-    context.projectKey !== undefined &&
-    decision.action !== "reject" &&
-    candidate.projectKey !== context.projectKey
-  ) {
+  // all — can never be decided here, including rejection (R3-005).
+  if (context.projectKey !== undefined && candidate.projectKey !== context.projectKey) {
     return {
       queue,
       store,

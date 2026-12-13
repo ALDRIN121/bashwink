@@ -31,7 +31,7 @@ test("BW-096: card renders level, tool, target and purpose at 40/80/120 columns"
     )
     for (const line of lines) {
       assert.ok(line.length <= width, `width ${width} overflow: ${line.length} ${line}`)
-      assert.ok(!/\x1b\[/.test(line), "card must be plain text (no ANSI)")
+      assert.ok(!line.includes(String.fromCharCode(27)), "card must be plain text (no ANSI)")
     }
   }
 })

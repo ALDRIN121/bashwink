@@ -147,7 +147,7 @@ export function classifyFailureCause(
   return "unknown"
 }
 
-function defaultConfig(env: NodeJS.ProcessEnv): StandaloneConfig {
+function defaultConfig(): StandaloneConfig {
   return {
     version: 1,
     endpointType: "local",
@@ -169,7 +169,7 @@ async function runOnce(
   const [exe, ...args] = input.command
   const env = scrubbedVerificationEnv(input.env ?? process.env)
   const dirs = input.paths ?? resolvePaths(env)
-  const config = input.config ?? defaultConfig(env)
+  const config = input.config ?? defaultConfig()
   // The comparator is an authorized QA execution, not model-initiated work:
   // grant trust for exactly this tree so preparation (which refuses untrusted
   // workspaces) can proceed under the backend seam.

@@ -1,5 +1,8 @@
 import { spawnSync } from "node:child_process"
+import { createHash } from "node:crypto"
+import { readFileSync } from "node:fs"
 import { DatabaseSync } from "node:sqlite"
+import path from "node:path"
 import {
   memoryStorePath,
   readMemoryStore,
@@ -59,6 +62,32 @@ export function searchMemories(
   }
 }
 
+/**
+ * Audit BW-025/070: a memory is fresh only while every provenance source file it
+ * recorded still hashes to the recorded value. Moved or vanished sources make the
+ * note stale — it is excluded from recall rather than served as current truth.
+ * Notes with no recorded source hashes cannot be freshness-checked and are kept
+ * (their lack of provenance is unchanged behavior, not silently upgraded).
+ */
+export function memorySourceFresh(workspace: string, memory: MemoryRecord): boolean {
+  const hashes = memory.provenance.hashes ?? {}
+  const files = Object.keys(hashes)
+  if (files.length === 0) return true
+  for (const rel of files) {
+    const absolute = path.resolve(workspace, rel)
+    const relative = path.relative(path.resolve(workspace), absolute)
+    if (relative.startsWith("..") || path.isAbsolute(relative)) return false
+    let digest: string
+    try {
+      digest = createHash("sha256").update(readFileSync(absolute)).digest("hex")
+    } catch {
+      return false
+    }
+    if (digest !== hashes[rel]) return false
+  }
+  return true
+}
+
 /** Supply reviewed project memories to the existing untrusted-context boundary. */
 export function createMemoryContextProvider(
   dataDir: string,
@@ -77,8 +106,12 @@ export function createMemoryContextProvider(
       })
       const parsed = readMemoryStore(memoryStorePath(dataDir))
       if (!parsed.ok) return []
-      const eligible = retrievableMemories(parsed.store, identity)
-      const keyword = searchMemories(parsed.store.memories, identity, prompt)
+      const eligible = retrievableMemories(parsed.store, identity).filter((memory) =>
+        memorySourceFresh(workspace, memory),
+      )
+      const keyword = searchMemories(parsed.store.memories, identity, prompt).filter((memory) =>
+        memorySourceFresh(workspace, memory),
+      )
       let semantic: readonly MemoryRecord[] = []
       try {
         semantic = await semanticRanker(prompt, eligible)

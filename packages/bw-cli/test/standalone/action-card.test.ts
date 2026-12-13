@@ -21,8 +21,14 @@ test("BW-096: card renders level, tool, target and purpose at 40/80/120 columns"
       width,
     )
     assert.ok(lines[0]!.startsWith("MEDIUM"), `width ${width}: ${lines[0]}`)
-    assert.ok(lines.some((l) => l.includes("src/csv.ts")), `width ${width} target`)
-    assert.ok(lines.some((l) => l.includes("Quote multiline")), `width ${width} purpose`)
+    assert.ok(
+      lines.some((l) => l.includes("src/csv.ts")),
+      `width ${width} target`,
+    )
+    assert.ok(
+      lines.some((l) => l.includes("Quote multiline")),
+      `width ${width} purpose`,
+    )
     for (const line of lines) {
       assert.ok(line.length <= width, `width ${width} overflow: ${line.length} ${line}`)
       assert.ok(!/\x1b\[/.test(line), "card must be plain text (no ANSI)")

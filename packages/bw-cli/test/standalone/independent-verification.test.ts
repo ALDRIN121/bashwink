@@ -75,6 +75,7 @@ test("BW-062/063: independent checker executes comparisons; fixed transition pas
       baseDir: f.baseDir,
       candidateDir: f.candDir,
       env,
+      authority: { actor: "fixture" },
     })
     assert.equal(report.verdict, "pass", JSON.stringify(report.findings))
     assert.deepEqual(
@@ -99,6 +100,7 @@ test("BW-062/063: a regression classification fails the independent verdict", as
       baseDir: f.baseDir,
       candidateDir: f.candDir,
       env,
+      authority: { actor: "fixture" },
     })
     assert.equal(report.verdict, "fail")
     assert.deepEqual(
@@ -122,6 +124,7 @@ test("BW-062/063: missing baseline keeps the verdict unverified even when compar
       baseDir: f.baseDir,
       candidateDir: f.candDir,
       env,
+      authority: { actor: "fixture" },
     })
     assert.equal(report.verdict, "unverified")
   } finally {
@@ -142,6 +145,7 @@ test("BW-062/063: inconclusive comparison (byte drift) never passes", async () =
       baseDir: f.baseDir,
       candidateDir: f.candDir,
       env,
+      authority: { actor: "fixture" },
     })
     assert.notEqual(report.verdict, "pass")
     assert.equal(report.verdict, "unverified")

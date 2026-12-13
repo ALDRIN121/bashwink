@@ -24,6 +24,7 @@ import path from "node:path"
 import { verifyEvidenceFile } from "./security.ts"
 import { compareVerificationTrees, type ComparisonClassification } from "./verification-plan.ts"
 import type { TaskContract } from "../contract.ts"
+import type { Paths } from "../paths.ts"
 
 export class ProtectedArtifactError extends Error {
   readonly code = "protected_artifact"
@@ -85,6 +86,8 @@ export interface IndependentCheckInput {
     readonly classification: string
     readonly testPath: string
   }[]
+  /** Recheck2: required criterion ids that MUST each have a comparison. */
+  readonly requiredCriterionIds?: readonly string[]
 }
 
 function digestOf(file: string): string {
@@ -172,9 +175,33 @@ export function runIndependentCheck(input: IndependentCheckInput): {
         ? "unverified"
         : "pass"
   if (verdict === "pass" && input.comparisons !== undefined) {
+    // Recheck2 BW-062/063: acceptance requires COMPLETE accounting.
+    // - every required criterion must have a comparison (missing = unverified)
+    // - `preexisting` is a diagnosis (the failure predates the candidate), NOT
+    //   acceptance of an unmet requirement — still-failing required criteria
+    //   keep the verdict unverified with the diagnosis preserved.
+    // - regression fails; inconclusive/absent/flaky unverify.
+    const requiredIds = input.requiredCriterionIds ?? []
+    const comparedIds = new Set(input.comparisons.map((c) => c.criterionId))
+    const unaccounted = requiredIds.filter((id) => !comparedIds.has(id))
     const bad = input.comparisons.filter(
       (c) => c.classification !== "fixed" && c.classification !== "preexisting",
     )
+    const stillFailing = input.comparisons.filter((c) => c.classification === "preexisting")
+    if (unaccounted.length > 0) {
+      verdict = "unverified"
+      for (const id of unaccounted) {
+        findings.push(`required criterion '${id}' has no executed comparison (unaccounted)`)
+      }
+    }
+    if (stillFailing.length > 0 && verdict === "pass") {
+      verdict = "unverified"
+      for (const c of stillFailing) {
+        findings.push(
+          `criterion '${c.criterionId}' (${c.testPath}) still fails identically on base and candidate (preexisting diagnosis, not acceptance)`,
+        )
+      }
+    }
     if (bad.length > 0) {
       verdict = bad.some((c) => c.classification === "regression") ? "fail" : "unverified"
       for (const c of bad) {
@@ -182,6 +209,10 @@ export function runIndependentCheck(input: IndependentCheckInput): {
           `comparison for criterion '${c.criterionId}' (${c.testPath}) classified ${c.classification}`,
         )
       }
+    }
+    if (input.comparisons.length === 0 && requiredIds.length > 0) {
+      verdict = "unverified"
+      findings.push("no comparisons were executed for the required criteria")
     }
   }
 
@@ -280,6 +311,14 @@ export interface IndependentVerificationInput {
   readonly env?: NodeJS.ProcessEnv
   readonly signal?: AbortSignal
   readonly now?: string
+  readonly paths?: Paths
+  /**
+   * Recheck2: explicit execution authority naming both trees and the actor.
+   * The CLI builds this only for an APPROVED contract invoked by the operator.
+   * Without it (and without pre-existing workspace trust), no comparison
+   * dispatches and nothing is persisted.
+   */
+  readonly authority?: { readonly actor: string }
 }
 
 /**
@@ -292,11 +331,28 @@ export interface IndependentVerificationInput {
 export async function runIndependentVerification(
   input: IndependentVerificationInput,
 ): Promise<{ readonly report: VerifierReport; readonly reportPath: string }> {
+  // Recheck2: a draft (unapproved) contract can never authorize verification
+  // execution. Refuse BEFORE any dispatch or permission change; the report is
+  // still written with verdict unverified so the refusal is auditable.
+  if (input.contract.approval !== "approved") {
+    return runIndependentCheck({
+      evidenceFile: input.evidenceFile,
+      ...(input.baselineFile !== undefined ? { baselineFile: input.baselineFile } : {}),
+      verifierDir: input.verifierDir,
+      scope: input.scope,
+      ...(input.now !== undefined ? { now: input.now } : {}),
+      comparisons: [],
+      requiredCriterionIds: input.contract.criteria
+        .filter((c) => c.required !== false && c.status !== "dropped")
+        .map((c) => c.id),
+    })
+  }
   const maxComparisons = input.maxComparisons ?? 16
-  const plans = planCriterionComparisons(input.contract, input.baseDir, input.candidateDir).slice(
-    0,
-    maxComparisons,
-  )
+  const allPlans = planCriterionComparisons(input.contract, input.baseDir, input.candidateDir)
+  const plans = allPlans.slice(0, maxComparisons)
+  const requiredCriterionIds = input.contract.criteria
+    .filter((c) => c.required !== false && c.status !== "dropped")
+    .map((c) => c.id)
   const comparisonResults: {
     criterionId: string
     classification: ComparisonClassification
@@ -311,6 +367,16 @@ export async function runIndependentVerification(
       ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
       ...(input.env !== undefined ? { env: input.env } : {}),
       ...(input.signal !== undefined ? { signal: input.signal } : {}),
+      ...(input.paths !== undefined ? { paths: input.paths } : {}),
+      ...(input.authority !== undefined
+        ? {
+            authority: {
+              actor: input.authority.actor,
+              baseDir: plan.baseDir,
+              candidateDir: plan.candidateDir,
+            },
+          }
+        : {}),
     })
     comparisonResults.push({
       criterionId: plan.criterionId,
@@ -318,6 +384,7 @@ export async function runIndependentVerification(
       testPath: plan.testPath,
     })
   }
+  const budgetExhausted = allPlans.length > plans.length
   return runIndependentCheck({
     evidenceFile: input.evidenceFile,
     ...(input.baselineFile !== undefined ? { baselineFile: input.baselineFile } : {}),
@@ -325,5 +392,8 @@ export async function runIndependentVerification(
     scope: input.scope,
     ...(input.now !== undefined ? { now: input.now } : {}),
     comparisons: comparisonResults,
+    requiredCriterionIds: budgetExhausted
+      ? [...requiredCriterionIds, ...allPlans.slice(plans.length).map((p) => p.criterionId)]
+      : requiredCriterionIds,
   })
 }

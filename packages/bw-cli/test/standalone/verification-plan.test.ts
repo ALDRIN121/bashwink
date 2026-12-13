@@ -40,6 +40,7 @@ test("BW-095: same test bytes fail on base, pass on candidate → fixed", async 
       baseDir: base.dir,
       candidateDir: cand.dir,
       env,
+      authority: { actor: "fixture", baseDir: base.dir, candidateDir: cand.dir },
     })
     assert.equal(cmp.classification, "fixed", JSON.stringify(cmp.reasons))
     assert.equal(cmp.base.testBytesDigest, cmp.candidate.testBytesDigest)
@@ -60,6 +61,7 @@ test("BW-095: identical failure in both trees → preexisting, never a pass", as
       baseDir: base.dir,
       candidateDir: cand.dir,
       env,
+      authority: { actor: "fixture", baseDir: base.dir, candidateDir: cand.dir },
     })
     assert.equal(cmp.classification, "preexisting")
   } finally {
@@ -78,6 +80,7 @@ test("BW-095: base passes, candidate fails → regression", async () => {
       baseDir: base.dir,
       candidateDir: cand.dir,
       env,
+      authority: { actor: "fixture", baseDir: base.dir, candidateDir: cand.dir },
     })
     assert.equal(cmp.classification, "regression", JSON.stringify(cmp.reasons))
   } finally {
@@ -96,6 +99,7 @@ test("BW-095: byte drift between trees → inconclusive", async () => {
       baseDir: base.dir,
       candidateDir: cand.dir,
       env,
+      authority: { actor: "fixture", baseDir: base.dir, candidateDir: cand.dir },
     })
     assert.equal(cmp.classification, "inconclusive")
     assert.match(cmp.reasons.join(" "), /differ/)
@@ -115,6 +119,7 @@ test("BW-095: skipped-only suite → absent, never fixed", async () => {
       baseDir: base.dir,
       candidateDir: cand.dir,
       env,
+      authority: { actor: "fixture", baseDir: base.dir, candidateDir: cand.dir },
     })
     assert.equal(cmp.classification, "absent")
   } finally {
@@ -133,6 +138,7 @@ test("BW-095: missing test file → absent", async () => {
       baseDir: base.dir,
       candidateDir: cand.dir,
       env,
+      authority: { actor: "fixture", baseDir: base.dir, candidateDir: cand.dir },
     })
     assert.equal(cmp.classification, "absent")
   } finally {
@@ -159,6 +165,7 @@ test("BW-095: candidate repeats that disagree → flaky", async () => {
       candidateDir: cand.dir,
       env,
       candidateRepeats: 3,
+      authority: { actor: "fixture", baseDir: base.dir, candidateDir: cand.dir },
     })
     assert.equal(cmp.classification, "flaky", JSON.stringify(cmp.reasons))
   } finally {
@@ -179,6 +186,7 @@ test("RECHECK-095: missing base module then passing candidate is setup, never fi
       baseDir: base.dir,
       candidateDir: cand.dir,
       env,
+      authority: { actor: "fixture", baseDir: base.dir, candidateDir: cand.dir },
     })
     assert.equal(cmp.classification, "inconclusive", JSON.stringify(cmp.reasons))
     assert.equal(cmp.base.cause, "setup")
@@ -201,6 +209,7 @@ test("RECHECK-095: base setup error and different candidate assertion is never p
       baseDir: base.dir,
       candidateDir: cand.dir,
       env,
+      authority: { actor: "fixture", baseDir: base.dir, candidateDir: cand.dir },
     })
     assert.equal(cmp.classification, "inconclusive", JSON.stringify(cmp.reasons))
     assert.equal(cmp.base.cause, "setup")
@@ -228,6 +237,7 @@ test("RECHECK-095: differing assertion causes are inconclusive, never preexistin
       baseDir: base.dir,
       candidateDir: cand.dir,
       env,
+      authority: { actor: "fixture", baseDir: base.dir, candidateDir: cand.dir },
     })
     assert.equal(cmp.classification, "inconclusive")
   } finally {
@@ -246,6 +256,7 @@ test("BW-095: both pass → inconclusive (no red/green transition demonstrated)"
       baseDir: base.dir,
       candidateDir: cand.dir,
       env,
+      authority: { actor: "fixture", baseDir: base.dir, candidateDir: cand.dir },
     })
     assert.equal(cmp.classification, "inconclusive")
   } finally {

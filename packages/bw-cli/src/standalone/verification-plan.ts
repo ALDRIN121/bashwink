@@ -37,7 +37,7 @@ import { createHash } from "node:crypto"
 import { existsSync, readFileSync } from "node:fs"
 import path from "node:path"
 import { localCommandBackend, runWithBackend, type BackendResult } from "./execution-backend.ts"
-import { createBoundaryContext, grantWorkspaceTrust } from "./security.ts"
+import { createBoundaryContext, isWorkspaceTrusted } from "./security.ts"
 import {
   isTestRunnerInvocation,
   observedResultsAffirmPass,
@@ -67,6 +67,8 @@ export interface TreeRunObservation {
   readonly cause: FailureCause
   /** Stable failing case identities (TAP `not ok` names), sorted. */
   readonly failingCases: readonly string[]
+  /** Stable passing case identities (TAP `ok` names), sorted. */
+  readonly passingCases: readonly string[]
   readonly outputDigest: string
 }
 
@@ -95,6 +97,19 @@ export interface VerificationPlanInput {
   readonly signal?: AbortSignal
   readonly config?: StandaloneConfig
   readonly paths?: Paths
+  /**
+   * Execution authority for BOTH trees (recheck2 BW-062): the caller must name
+   * the authorizing actor. Verification NEVER grants workspace trust itself —
+   * compareVerificationTrees refuses to dispatch unless both trees are already
+   * trusted in the supplied profile, or this authority explicitly covers them
+   * (operator-invoked CLI with an approved contract). Missing authority yields
+   * `inconclusive` with zero execution and zero trust-file changes.
+   */
+  readonly authority?: {
+    readonly actor: string
+    readonly baseDir: string
+    readonly candidateDir: string
+  }
 }
 
 function digestOf(bytes: Buffer): string {
@@ -127,10 +142,24 @@ const SETUP_PATTERNS: readonly RegExp[] = [
 export function failingCaseIdentities(output: string): readonly string[] {
   const names = new Set<string>()
   for (const match of output.matchAll(/^not ok\s+\d+\s+-\s*(.+?)\s*$/gm)) {
-    const name = match[1]!.replace(/\s+#.*$/, "").trim()
+    const name = caseNameOf(match[1]!)
     if (name !== "") names.add(name)
   }
   return [...names].sort()
+}
+
+/** Extract stable PASSING case identities from TAP output (recheck2). */
+export function passingCaseIdentities(output: string): readonly string[] {
+  const names = new Set<string>()
+  for (const match of output.matchAll(/^ok\s+\d+\s+-\s*(.+?)\s*$/gm)) {
+    const name = caseNameOf(match[1]!)
+    if (name !== "") names.add(name)
+  }
+  return [...names].sort()
+}
+
+function caseNameOf(raw: string): string {
+  return raw.replace(/\s+#.*$/, "").trim()
 }
 
 export function classifyFailureCause(
@@ -170,11 +199,45 @@ async function runOnce(
   const env = scrubbedVerificationEnv(input.env ?? process.env)
   const dirs = input.paths ?? resolvePaths(env)
   const config = input.config ?? defaultConfig()
-  // The comparator is an authorized QA execution, not model-initiated work:
-  // grant trust for exactly this tree so preparation (which refuses untrusted
-  // workspaces) can proceed under the backend seam.
-  grantWorkspaceTrust(dirs.config, dir, "verification-plan")
-  const boundary = createBoundaryContext(dir, dirs, config)
+  // Recheck2 BW-062: verification NEVER persists workspace trust. Dispatch
+  // requires prior authority: both trees already trusted in this profile, or
+  // an explicit authority object naming exactly these two dirs. Otherwise the
+  // run is uncertain/setup with zero execution and zero trust-file changes.
+  const authorityCovers =
+    input.authority !== undefined &&
+    input.authority.actor.trim() !== "" &&
+    path.resolve(input.authority.baseDir) === path.resolve(input.baseDir) &&
+    path.resolve(input.authority.candidateDir) === path.resolve(input.candidateDir)
+  const trusted =
+    isWorkspaceTrusted(dirs.config, dir) ||
+    (authorityCovers &&
+      (path.resolve(dir) === path.resolve(input.baseDir) ||
+        path.resolve(dir) === path.resolve(input.candidateDir)))
+  if (!trusted) {
+    return {
+      tree,
+      label,
+      exitCode: null,
+      timedOut: false,
+      cancelled: false,
+      executionUncertain: true,
+      ...(testBytesDigest !== undefined ? { testBytesDigest } : {}),
+      observed: null,
+      cause: "setup",
+      failingCases: [],
+      passingCases: [],
+      outputDigest: digestOf(
+        Buffer.from(
+          `verification tree ${dir} lacks execution authority (not trusted, no covering authority)`,
+        ),
+      ),
+    }
+  }
+  // In-memory trust synthesis for explicitly authorized trees: the trust FILE
+  // is never written; preparation sees a trusted boundary for this run only.
+  const boundary = authorityCovers
+    ? { ...createBoundaryContext(dir, dirs, config), trusted: true }
+    : createBoundaryContext(dir, dirs, config)
   const preparedPrep = prepareRunCommand(boundary, { command: exe, args }, env)
   if (!preparedPrep.ok) {
     return {
@@ -188,6 +251,7 @@ async function runOnce(
       observed: null,
       cause: "setup",
       failingCases: [],
+      passingCases: [],
       outputDigest: digestOf(Buffer.from(preparedPrep.reason)),
     }
   }
@@ -226,6 +290,7 @@ async function runOnce(
     ...(isRunner && observed === null && !executionUncertain ? { observedUnparsed: true } : {}),
     cause: classifyFailureCause(exitCode, output, observed, passing && !executionUncertain),
     failingCases: failingCaseIdentities(output),
+    passingCases: passingCaseIdentities(output),
     outputDigest: digestOf(Buffer.from(output)),
   }
 }
@@ -299,6 +364,7 @@ export async function compareVerificationTrees(
       observed: null,
       cause: "setup",
       failingCases: [],
+      passingCases: [],
       outputDigest: digestOf(Buffer.from("absent")),
     })
     return {
@@ -329,6 +395,7 @@ export async function compareVerificationTrees(
       observed: null,
       cause: "unknown",
       failingCases: [],
+      passingCases: [],
       outputDigest: digestOf(Buffer.from("drift")),
     })
     return {
@@ -389,15 +456,23 @@ export async function compareVerificationTrees(
       classification = "regression"
       reasons.push("base passed and candidate fails")
     } else if (!observationPasses(base) && observationPasses(candidate)) {
-      if (base.cause === "assertion") {
+      // Recheck2: fixed requires the SAME named cases that failed on base to
+      // pass on candidate. A suite-level pass while the target case is skipped
+      // (or absent) is not a fix — an unrelated green case proves nothing.
+      const baseFailing = base.failingCases
+      const allRecovered =
+        baseFailing.length > 0 && baseFailing.every((c) => candidate.passingCases.includes(c))
+      if (base.cause === "assertion" && allRecovered) {
         classification = "fixed"
         reasons.push(
-          `base failed with an identified assertion cause on case(s) ${JSON.stringify(base.failingCases)}; candidate passes affirmatively`,
+          `base failed with an identified assertion cause on case(s) ${JSON.stringify(baseFailing)}; the same case(s) pass on candidate`,
         )
       } else {
         classification = "inconclusive"
         reasons.push(
-          `base failed without an identified assertion cause (${base.cause}); a red/green transition cannot be attributed`,
+          base.cause !== "assertion"
+            ? `base failed without an identified assertion cause (${base.cause}); a red/green transition cannot be attributed`
+            : `candidate passes overall but the base failing case(s) ${JSON.stringify(baseFailing)} are not all passing on candidate (skipped/absent cases prove nothing)`,
         )
       }
     } else if (!observationPasses(base) && !observationPasses(candidate)) {

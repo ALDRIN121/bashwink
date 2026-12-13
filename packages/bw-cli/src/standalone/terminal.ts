@@ -2630,10 +2630,18 @@ async function handleProofCli(
       )
       return 1
     }
+    // Recheck2: a draft contract cannot authorize verification execution.
+    if (contract.approval !== "approved") {
+      io.writeError(
+        `Active contract ${contract.id} r${contract.revision} is ${contract.approval}, not approved; refusing to run independent verification.\n`,
+      )
+      return 3
+    }
     const candidateDir = readFlag("--candidate") ?? cwd
     const baselineFile = readFlag("--baseline")
     const verifierDir = path.join(dataDir, "verifier-reports")
     const evidenceFile = path.join(dataDir, "evidence", "evidence.jsonl")
+    const actor = process.env["USER"] ?? process.env["USERNAME"] ?? "terminal-user"
     const { report, reportPath } = await runIndependentVerification({
       evidenceFile,
       ...(baselineFile !== undefined ? { baselineFile } : {}),
@@ -2643,6 +2651,7 @@ async function handleProofCli(
       baseDir: path.resolve(cwd, baseDir),
       candidateDir: path.resolve(cwd, candidateDir),
       env: process.env,
+      authority: { actor },
     })
     io.write(
       `Independent verification: verdict=${report.verdict} comparisons=${(report.comparisons ?? []).map((c) => `${c.criterionId}:${c.classification}`).join(", ") || "none"} report=${reportPath}\n`,

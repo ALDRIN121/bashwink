@@ -110,6 +110,18 @@ export function parseObservedTestResults(output: string): ObservedTestResults | 
     }
   }
 
+  // Bun test summary footer: " 3 pass" / " 1 fail" / " 2 skip" on their own lines.
+  const bunPass = lastMatchGroup(output, /^\s*(\d+)\s+pass\s*$/gm, 1)
+  const bunFail = lastMatchGroup(output, /^\s*(\d+)\s+fail\s*$/gm, 1)
+  const bunSkip = lastMatchGroup(output, /^\s*(\d+)\s+skip\s*$/gm, 1)
+  if (bunPass !== undefined || bunFail !== undefined) {
+    return {
+      passes: bunPass ?? 0,
+      failures: bunFail ?? 0,
+      skipped: bunSkip ?? 0,
+    }
+  }
+
   return null
 }
 

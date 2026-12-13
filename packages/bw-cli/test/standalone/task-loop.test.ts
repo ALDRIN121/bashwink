@@ -83,6 +83,41 @@ test("ported pendingCalls & stepMessages: skips providerExecuted, replays invali
 })
 
 // --- Full loop, tools, approvals, scope, redaction, budgets, cancellation, context provider ---
+test("streams bounded redacted response preview before the model finishes", async () => {
+  const f = setupFixture()
+  try {
+    const events: TaskEvent[] = []
+    const result = await runTask(
+      { workspace: f.workspace, prompt: "Explain", trusted: true, config: f.config },
+      {
+        paths: f.paths,
+        env: { ...process.env, TEST_PROVIDER_KEY: "secret-val" },
+        confirmAction: async () => false,
+        onEvent: (event) => events.push(event),
+        completeImpl: async (request) => {
+          assert.equal(typeof request.onDelta, "function")
+          request.onDelta?.("Checking the workspace. ".repeat(12) + "secret-")
+          request.onDelta?.("val " + "more details. ".repeat(12))
+          assert.ok(
+            events.some(
+              (event) => event.type === "assistant_preview" && event.text.includes("Checking"),
+            ),
+          )
+          assert.ok(
+            events.every(
+              (event) => event.type !== "assistant_preview" || !event.text.includes("secret-val"),
+            ),
+          )
+          return { text: "Final answer.", finishReason: "stop", toolCalls: [], toolInputErrors: [] }
+        },
+      },
+    )
+    assert.equal(result.finalText, "Final answer.")
+  } finally {
+    f.cleanup()
+  }
+})
+
 test("a response with no observed checks remains unverified", async () => {
   const f = setupFixture()
   try {
@@ -190,7 +225,7 @@ test("a failed git status in a non-git workspace is reported as exploratory", as
                 {
                   id: "test",
                   name: "run_command",
-                  input: { command: process.execPath, args: ["--test", "sample.test.cjs"] },
+                  input: { command: "node", args: ["--test", "sample.test.cjs"] },
                 },
               ],
               toolInputErrors: [],

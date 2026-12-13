@@ -179,6 +179,7 @@ export interface ProofCheckRecord {
   readonly superseded?: boolean
   readonly exploratory?: boolean
   readonly stale?: boolean
+  readonly treeDigest?: string
 }
 
 export interface CriterionOutcomeRecord {
@@ -188,10 +189,34 @@ export interface CriterionOutcomeRecord {
   readonly status: "passed" | "failed" | "not_run" | "dropped"
   readonly checkId?: string
   readonly reason?: string
+  /** How the claim was established. `manual` reviews are attributed observations, never executed tests. */
+  readonly via?: "command" | "manual"
+  readonly reviewedBy?: string
+  readonly reviewedAt?: string
+}
+
+/**
+ * A trusted human observation bound to one criterion, the approved contract revision and the
+ * final tree digest. Recorded by the operator through `bashwink proof review`; a model, a
+ * workspace file or a Guardian never creates one. Unkeyed like the evidence chain itself: it
+ * detects edits to an export, not an owner rewriting the whole log.
+ */
+export interface ManualReviewRecord {
+  readonly criterionId: string
+  readonly contractId: string
+  readonly contractRevision: number
+  readonly reviewer: string
+  readonly reviewedAt: string
+  readonly verdict: "pass" | "fail"
+  readonly note?: string
+  readonly runId: string
+  readonly finalTreeDigest?: string
+  readonly evidenceSeq?: number
+  readonly evidenceHash?: string
 }
 
 export interface ProofPackManifest {
-  readonly version: 1
+  readonly version: 1 | 2
   readonly runId: string
   readonly workspace?: string
   readonly baseline?: WorkspaceBaseline
@@ -205,6 +230,13 @@ export interface ProofPackManifest {
   readonly evidenceFile: string
   readonly evidenceEntries: number
   readonly evidenceChainOk: boolean
+  readonly manualReviews?: readonly ManualReviewRecord[]
+  readonly binding?: {
+    readonly contract?: import("../contract.ts").TaskContract
+    readonly finalTreeDigest?: string
+    readonly anchorSeq: number
+    readonly anchorHash: string
+  }
 }
 
 export interface WorkspaceContextChunk {
@@ -246,11 +278,14 @@ export interface CommandOutcomeRecord {
   readonly exitCode: number | null
   readonly signal: string | null
   readonly timedOut: boolean
+  /** The process outcome cannot establish success when backend execution or cleanup is uncertain. */
+  readonly executionUncertain?: boolean
   readonly zeroTestsDetected?: boolean
   readonly outputDigest?: string
   readonly evidenceSeq?: number
   readonly evidenceHash?: string
   readonly actionOrder?: number
+  readonly treeDigest?: string
 }
 
 export interface RunSummaryRecord {
@@ -333,6 +368,7 @@ export type TaskEvent =
       readonly afterTokens: number
     }
   | { readonly type: "assistant_progress"; readonly text: string }
+  | { readonly type: "assistant_preview"; readonly text: string }
   | { readonly type: "model_delta"; readonly text: string }
   | {
       readonly type: "model_retrying"
@@ -361,6 +397,17 @@ export type TaskEvent =
       readonly tool: string
       readonly verdict: "APPROVE" | "DENY" | "ESCALATE"
       readonly reason?: string
+    }
+  | {
+      readonly type: "policy_decision"
+      readonly callId: string
+      readonly tool: string
+      readonly risk: "low" | "medium" | "high"
+      readonly decision: "allow" | "review" | "ask" | "block"
+      readonly level: "green" | "yellow" | "red" | "blocked"
+      readonly fingerprint: string
+      readonly reasons: readonly string[]
+      readonly source: string
     }
   | {
       readonly type: "test_guard_triggered"
@@ -397,6 +444,8 @@ export interface TaskInput {
   readonly budgets?: Partial<TaskBudgets>
   readonly contract?: TaskContract
   readonly requireContract?: boolean
+  readonly planApproval?: import("./planner.ts").ContractPlanApproval
+  readonly plan?: import("./planner.ts").PlanDraft
   readonly signal?: AbortSignal
 }
 

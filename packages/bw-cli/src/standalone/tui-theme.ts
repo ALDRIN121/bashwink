@@ -229,7 +229,7 @@ export function renderActivityLine(
   const prefix = `  ${frame}  `
   const room = Math.max(4, cols - visibleWidth(prefix) - visibleWidth(suffix) - 2)
   const fitted = truncatePlain(label, room)
-  return `${style.violet(`${prefix}${fitted}`)}${" ".repeat(
+  return `${style.muted(`${prefix}${fitted}`)}${" ".repeat(
     Math.max(1, cols - visibleWidth(prefix) - visibleWidth(fitted) - visibleWidth(suffix)),
   )}${style.muted(suffix)}`
 }

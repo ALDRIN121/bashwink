@@ -15,11 +15,27 @@ import { existsSync, openSync, readdirSync, readSync, closeSync, statSync } from
 import path from "node:path"
 import type { Paths } from "../paths.ts"
 import { LimitConfigError, parseLimits } from "../usage-guard.ts"
-import { captureWorkspaceBaseline, collectProtectedFileHashes } from "./baseline.ts"
+import { captureWorkspaceBaseline, collectProtectedFileHashesBounded } from "./baseline.ts"
 import { resolveCredentialSecret } from "./config.ts"
 import { evaluateContractGate } from "./contract-store.ts"
-import { buildProofPack, renderProofSummary } from "./proof.ts"
+import {
+  buildProofPack,
+  proofBindingDigest,
+  renderProofSummary,
+  sanitizeProofMaterial,
+  sealProofPack,
+  verifyProofPack,
+} from "./proof.ts"
+import { captureWorkspaceTreeDigest } from "./workspace-digest.ts"
 import { complete as defaultComplete, ProviderRequestError } from "./provider.ts"
+import { planScopePaths, verifyPlanForContract, type PlanDraft } from "./planner.ts"
+import {
+  ApprovalTokenStore,
+  assessAction,
+  type Assessment,
+  type PolicyContext,
+  type PreparedAction,
+} from "./action-policy.ts"
 import {
   formatTestGuardWarning,
   inspectShellProtectedFileDelta,
@@ -44,13 +60,14 @@ import {
   applyPreparedEdit,
   BUILTIN_TOOL_DEFINITIONS,
   executeListFiles,
-  executePreparedCommand,
   executeReadFile,
   prepareEditFile,
   prepareRunCommand,
+  type CommandRunResult,
   type PreparedCommand,
   type PreparedEdit,
 } from "./tools.ts"
+import { localCommandBackend, runWithBackend, type ExecutionBackend } from "./execution-backend.ts"
 import type {
   ApprovalDecision,
   AssistantMessage,
@@ -148,6 +165,9 @@ export type ApprovalRequest =
       readonly smartDenied?: boolean
       readonly integrityWarning?: string
       readonly reason?: string
+      readonly risk?: "low" | "medium" | "high"
+      readonly level?: "green" | "yellow" | "red" | "blocked"
+      readonly fingerprint?: string
     }
   | {
       readonly kind: "run_command"
@@ -160,6 +180,9 @@ export type ApprovalRequest =
       readonly suggestedSummary?: string
       readonly smartDenied?: boolean
       readonly reason?: string
+      readonly risk?: "low" | "medium" | "high"
+      readonly level?: "green" | "yellow" | "red" | "blocked"
+      readonly fingerprint?: string
     }
 
 export interface TaskLoopDeps {
@@ -173,6 +196,7 @@ export interface TaskLoopDeps {
   readonly onEvent?: (event: TaskEvent) => void
   readonly contextProvider?: ContextProvider
   readonly env?: NodeJS.ProcessEnv
+  readonly commandBackend?: ExecutionBackend<PreparedCommand, CommandRunResult>
 }
 
 function newRunId(): string {
@@ -774,7 +798,10 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
           }
         : {}),
     }
-    const proofPack = buildProofPack({
+    const finalTreeDigest = input.contract
+      ? captureWorkspaceTreeDigest(boundary.workspace).digest
+      : undefined
+    let proofPack = buildProofPack({
       runId,
       outcome,
       finalText,
@@ -787,8 +814,37 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
       ...(unobservableMutations ? { unobservableMutations: true } : {}),
       testIntegrity: testIntegrityFindings,
       ...(input.contract ? { contract: input.contract } : {}),
+      ...(finalTreeDigest ? { finalTreeDigest } : {}),
       evidenceFile,
     })
+    try {
+      const safe = sanitizeProofMaterial(proofPack, input.contract, activeSecret)
+      proofPack = safe.manifest
+      const sanitizedContract = safe.contract
+      const digest = proofBindingDigest(proofPack, sanitizedContract, finalTreeDigest)
+      const anchor = recorder.recordTool(
+        "after",
+        { id: "proof-binding", tool: "proof_binding", sessionID: runId },
+        {
+          status: "completed",
+          input: { digest },
+        },
+      )
+      proofPack = sealProofPack(proofPack, sanitizedContract, finalTreeDigest, anchor)
+      if (proofPack.verified && !verifyProofPack(proofPack).ok)
+        throw new Error("Proof binding failed verification")
+    } catch {
+      proofPack = {
+        ...proofPack,
+        verified: false,
+        claimStatus:
+          proofPack.claimStatus === "verified" ? "done_unverified" : proofPack.claimStatus,
+        unverifiedReasons: [
+          ...proofPack.unverifiedReasons,
+          "Proof binding could not be recorded safely.",
+        ],
+      }
+    }
     const record: RunSummaryRecord = {
       version: 1,
       runId,
@@ -884,6 +940,34 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
     stopReason = contractGate.reason
     return await finishAndPersist()
   }
+
+  // BW-093: an approved plan is dispatch authority only while its contract, content and
+  // snapshot still match. A stale plan refuses the run before any tool executes.
+  const approvedPlan: PlanDraft | undefined = input.plan
+  if (input.plan !== undefined || input.planApproval !== undefined) {
+    const planCheck =
+      input.plan !== undefined && input.planApproval !== undefined && input.contract !== undefined
+        ? verifyPlanForContract(
+            deps.paths.data,
+            boundary.workspace,
+            input.planApproval,
+            input.contract,
+          )
+        : {
+            ok: false as const,
+            reason: "Plan approval requires an approved contract and a stored plan",
+          }
+    if (
+      !planCheck.ok ||
+      input.plan === undefined ||
+      input.plan.contract.id !== input.contract?.id
+    ) {
+      outcome = "failed"
+      stopReason = `Plan gate refused execution: ${planCheck.ok ? "plan does not match the active contract" : planCheck.reason}`
+      return await finishAndPersist()
+    }
+  }
+  const planScope = approvedPlan ? new Set(planScopePaths(approvedPlan).allPaths) : undefined
 
   if (envBudgetResult.error !== undefined) {
     outcome = "budget_stopped"
@@ -1238,6 +1322,79 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
     }
   }
 
+  const approvalTokens = new ApprovalTokenStore()
+  const pendingApprovalFingerprints = new Map<string, string>()
+
+  /**
+   * BW-094: runtime policy assessment for one prepared action. Hard blocks are final and
+   * never reach a prompt, a saved rule or the Guardian. The fingerprint binds actor, target,
+   * content, executable/argv, cwd, mode, trust, workspace and plan revision.
+   */
+  const assessPrepared = (
+    tool: "edit_file" | "run_command",
+    callId: string,
+    safetyTarget: string,
+    safetyArgs: readonly string[],
+    guardianDetail: string,
+    integrityFindings: readonly TestIntegrityFinding[],
+    scopeAllows: boolean | undefined,
+    scopeReason: string | undefined,
+  ): Assessment => {
+    const isEdit = tool === "edit_file"
+    const action: PreparedAction = {
+      actor: "main",
+      origin: "model",
+      tool,
+      ...(isEdit ? { target: safetyTarget } : {}),
+      contentHash: createHash("sha256").update(guardianDetail).digest("hex"),
+      ...(isEdit ? {} : { executable: safetyTarget, argv: safetyArgs }),
+      cwd: boundary.workspace,
+      ...(approvedPlan ? { planRevision: approvedPlan.revision } : {}),
+      ...(input.contract ? { contractRevision: input.contract.revision } : {}),
+    }
+    const context: PolicyContext = {
+      workspace: boundary.workspace,
+      trusted: boundary.trusted,
+      mode: permissionMode,
+      ...(scopeAllows !== undefined ? { scopeAllows } : {}),
+      ...(scopeReason !== undefined ? { scopeReason } : {}),
+      ...(integrityFindings.length > 0
+        ? { testGuardBlocked: true, testGuardReason: formatTestGuardWarning(integrityFindings) }
+        : {}),
+      ...(isEdit
+        ? {}
+        : (() => {
+            const s = assessActionSafety(tool, safetyTarget, safetyArgs)
+            return s.hardBlockedFromAuto
+              ? {
+                  hardBlockedCommand: true,
+                  ...(s.riskReason !== undefined ? { hardBlockedReason: s.riskReason } : {}),
+                }
+              : {}
+          })()),
+      ...(planScope
+        ? { planScope, ...(approvedPlan?.id !== undefined ? { planId: approvedPlan.id } : {}) }
+        : {}),
+      ...(boundary.maxFiles !== undefined
+        ? { maxFiles: boundary.maxFiles, cumulativePaths: [...changedFilesSet] }
+        : {}),
+    }
+    const assessment = assessAction(action, context)
+    pendingApprovalFingerprints.set(callId, assessment.fingerprint)
+    deps.onEvent?.({
+      type: "policy_decision",
+      callId,
+      tool,
+      risk: assessment.risk,
+      decision: assessment.decision,
+      level: assessment.level,
+      fingerprint: assessment.fingerprint,
+      reasons: assessment.reasons,
+      source: "runtime-policy",
+    })
+    return assessment
+  }
+
   const authorizeAction = async (
     tool: "edit_file" | "run_command",
     callId: string,
@@ -1252,6 +1409,9 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
       smartDenied?: boolean
       integrityWarning?: string
       reason?: string
+      risk?: "low" | "medium" | "high"
+      level?: "green" | "yellow" | "red" | "blocked"
+      fingerprint?: string
     }) => ApprovalRequest,
     integrityFindings: readonly TestIntegrityFinding[] = [],
   ): Promise<{
@@ -1260,9 +1420,6 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
     readonly budgetStopped?: string
   }> => {
     const modeAtAuthorization = permissionMode
-    if (permissionMode === "ask") {
-      return { approved: false, source: "ask" }
-    }
 
     const baseSafety = assessActionSafety(tool, safetyTarget, safetyArgs)
     const testGuardWarning =
@@ -1277,27 +1434,56 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
       : baseSafety
     const suggestion = suggestPermissionPattern(tool, safetyTarget, safetyArgs)
 
-    if (
-      !safety.hardBlockedFromAuto &&
-      matchesPermissionRule(sessionRules, tool, candidateForRule)
-    ) {
-      return { approved: true, source: "rule" }
+    // BW-094: runtime policy first. ScopeFence is already enforced by prepare* (hard deny
+    // before authorization); the assessment re-checks trust, plan scope, cumulative files,
+    // TestGuard and hard command patterns so a single authority decides dispatch.
+    const assessment = assessPrepared(
+      tool,
+      callId,
+      safetyTarget,
+      safetyArgs,
+      guardianDetail,
+      integrityFindings,
+      undefined,
+      undefined,
+    )
+    if (assessment.decision === "block") {
+      // ask-mode edits/commands still surface as a prompt-free refusal with source "ask"
+      // for compatibility; every other block is policy-blocked with no override offered.
+      pendingApprovalFingerprints.delete(callId)
+      return {
+        approved: false,
+        source: permissionMode === "ask" ? "ask" : "policy-blocked",
+      }
     }
 
     let smartDenied = false
     let reasonNote: string | undefined = safety.riskReason
 
-    if (permissionMode === "accept-edits" && tool === "edit_file" && !safety.hardBlockedFromAuto) {
-      return { approved: true, source: "accept-edits" }
+    // Saved rules may auto-approve only where policy already allows the risk class.
+    // High risk never auto-approves, even with a matching saved rule (T094-02).
+    const ruleMatches =
+      !safety.hardBlockedFromAuto && matchesPermissionRule(sessionRules, tool, candidateForRule)
+    if (ruleMatches && assessment.risk !== "high") {
+      return { approved: true, source: "rule" }
+    }
+    if (ruleMatches && assessment.risk === "high") {
+      reasonNote = "Saved rule does not cover high-risk actions; a fresh decision is required."
     }
 
-    if (permissionMode === "auto" && !safety.hardBlockedFromAuto) {
-      if (tool === "edit_file" || safety.autoSafeReadOnly) {
+    if (assessment.decision === "allow") {
+      if (permissionMode === "accept-edits" && tool === "edit_file") {
+        return { approved: true, source: "accept-edits" }
+      }
+      if (permissionMode === "auto") {
+        return { approved: true, source: "auto" }
+      }
+      if (permissionMode === "manual" && assessment.risk === "low") {
         return { approved: true, source: "auto" }
       }
     }
 
-    if ((permissionMode === "smart" || permissionMode === "auto") && !safety.hardBlockedFromAuto) {
+    if (assessment.decision === "review" && !safety.hardBlockedFromAuto) {
       if (guardianDenialStreak >= GUARDIAN_DENIAL_BREAKER_LIMIT) {
         reasonNote = `Smart guardian paused after ${GUARDIAN_DENIAL_BREAKER_LIMIT} consecutive denials; manual approval required.`
       } else {
@@ -1324,7 +1510,9 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
       }
     }
 
-    const allowAlways = safety.allowAlways && !smartDenied && !safety.hardBlockedFromAuto
+    const allowAlways =
+      safety.allowAlways && !smartDenied && !testGuardWarning && assessment.risk !== "high"
+    const approvalToken = approvalTokens.issue(assessment.fingerprint)
     const rawDecision = await deps.confirmAction(
       buildPromptReq({
         allowAlways,
@@ -1333,10 +1521,33 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
         ...(smartDenied ? { smartDenied: true } : {}),
         ...(testGuardWarning ? { integrityWarning: testGuardWarning } : {}),
         ...(reasonNote ? { reason: reasonNote } : {}),
+        risk: assessment.risk,
+        level: assessment.level,
+        fingerprint: assessment.fingerprint,
       }),
     )
     if (deps.getPermissionMode && deps.getPermissionMode() !== modeAtAuthorization) {
+      pendingApprovalFingerprints.delete(callId)
       return { approved: false, source: "mode-changed" }
+    }
+    // Revalidate the exact action after the prompt: any change (mode, cwd, argv, bytes,
+    // actor, plan revision) produces a different fingerprint and the approval is refused.
+    const revalidated = assessPrepared(
+      tool,
+      callId,
+      safetyTarget,
+      safetyArgs,
+      guardianDetail,
+      integrityFindings,
+      undefined,
+      undefined,
+    )
+    if (
+      revalidated.fingerprint !== assessment.fingerprint ||
+      !approvalTokens.redeem(approvalToken, revalidated.fingerprint)
+    ) {
+      pendingApprovalFingerprints.delete(callId)
+      return { approved: false, source: "fingerprint-changed" }
     }
     const normalized = normalizeApprovalDecision(rawDecision, allowAlways)
     if (normalized === "reject") {
@@ -1429,11 +1640,25 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
             : budgets.requestTimeoutMs
 
         try {
+          let previewText = ""
           completion = await completeFn({
             config: input.config,
             messages,
             tools: BUILTIN_TOOL_DEFINITIONS,
             env,
+            ...(deps.onEvent
+              ? {
+                  onDelta: (delta: string) => {
+                    previewText += delta
+                    const safeText = sanitizeSecretText(previewText, activeSecret)
+                    const reserve = Math.max(128, activeSecret?.length ?? 0)
+                    const preview = safeText
+                      .slice(0, Math.max(0, safeText.length - reserve))
+                      .slice(-160)
+                    deps.onEvent?.({ type: "assistant_preview", text: preview })
+                  },
+                }
+              : {}),
             ...(requestMaxOutputTokens !== undefined
               ? { maxOutputTokens: requestMaxOutputTokens }
               : {}),
@@ -1896,6 +2121,33 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
             continue
           }
 
+          if (planScope && !planScope.has(prep.prepared.relativePath)) {
+            const fenceMsg = `PlanScopeFence: '${prep.prepared.relativePath}' is outside the approved plan scope. Revise and re-approve the plan before editing it.`
+            recorder.recordTool("denied", ref, { input: call.input, note: fenceMsg })
+            const fenceRes: ToolDispatchResult = {
+              callId: call.id,
+              tool: call.name,
+              status: "denied",
+              output: fenceMsg,
+            }
+            actions.push({
+              callId: call.id,
+              tool: call.name,
+              summary: prep.prepared.relativePath,
+              decision: "deny",
+              approvalSource: "plan-scope",
+              target: prep.prepared.relativePath,
+            })
+            results.push(fenceRes)
+            deps.onEvent?.({
+              type: "tool_denied",
+              callId: call.id,
+              tool: call.name,
+              reason: fenceMsg,
+            })
+            deps.onEvent?.({ type: "tool_completed", result: fenceRes })
+            continue
+          }
           const testFindings = inspectTestEdit(
             prep.prepared.relativePath,
             prep.prepared.originalNormalized,
@@ -2043,6 +2295,7 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
           if (applied.ok) {
             lastMutationOrder = editOrder
             guardianCache.clear()
+            approvalTokens.invalidateAll()
           }
           if (applied.ok && testFindings.length > 0) {
             testIntegrityFindings.push(...testFindings)
@@ -2052,7 +2305,9 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
             (isTestPath(applied.changedFile) ||
               path.posix.basename(applied.changedFile.replace(/\\/g, "/")) === "package.json")
           ) {
-            currentProtectedHashes = collectProtectedFileHashes(boundary.workspace)
+            const scan = collectProtectedFileHashesBounded(boundary.workspace)
+            if (scan.partial) unobservableMutations = true
+            else currentProtectedHashes = scan.hashes
           }
           const cleanDiff = sanitizeSecretText(prep.prepared.diffPreview, activeSecret)
           const res: ToolDispatchResult = {
@@ -2240,16 +2495,54 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
           const cmdOrder = actionOrder
           const beforeCmdHashes = currentProtectedHashes
           const beforeMutationSnapshot = captureWorkspaceMutationSnapshot(boundary.workspace)
+          const beforeTree = input.contract
+            ? captureWorkspaceTreeDigest(boundary.workspace)
+            : undefined
           const commandStartedAt = performance.now()
-          const run = await executePreparedCommand(prep.prepared, input.config, {
-            timeoutMs: effectiveCmdTimeoutMs,
-            ...(input.signal ? { signal: input.signal } : {}),
-            baseEnv: env,
-            ...(activeSecret ? { activeSecret } : {}),
-          })
+          const authorizedMode = permissionMode
+          const backendResult = await runWithBackend(
+            deps.commandBackend ??
+              localCommandBackend(input.config, {
+                baseEnv: env,
+                ...(activeSecret ? { activeSecret } : {}),
+              }),
+            prep.prepared,
+            {
+              authorize: () =>
+                !input.signal?.aborted &&
+                (!deps.getPermissionMode || deps.getPermissionMode() === authorizedMode),
+              timeoutMs: effectiveCmdTimeoutMs,
+              ...(input.signal ? { signal: input.signal } : {}),
+            },
+          )
+          const observed = "value" in backendResult ? backendResult.value : undefined
+          const backendUncertain =
+            backendResult.outcome === "failed" ||
+            backendResult.outcome === "cleanup_failed" ||
+            backendResult.outcome === "denied"
+          const run: CommandRunResult = {
+            exitCode: observed?.exitCode ?? null,
+            signal: observed?.signal ?? null,
+            timedOut: backendResult.outcome === "timed_out" || (observed?.timedOut ?? false),
+            cancelled:
+              backendResult.outcome === "cancelled" ||
+              (backendResult.outcome !== "timed_out" && (observed?.cancelled ?? false)),
+            output: [
+              observed?.output ?? "",
+              backendUncertain
+                ? `Backend ${backendResult.outcome}: ${backendResult.detail ?? "action not completed"}`
+                : "",
+            ]
+              .filter(Boolean)
+              .join("\n"),
+            truncated: observed?.truncated ?? false,
+          }
           const durationMs = performance.now() - commandStartedAt
 
           const afterMutationSnapshot = captureWorkspaceMutationSnapshot(boundary.workspace)
+          const afterTree = input.contract
+            ? captureWorkspaceTreeDigest(boundary.workspace)
+            : undefined
           const mutationDelta = diffWorkspaceMutationSnapshots(
             beforeMutationSnapshot,
             afterMutationSnapshot,
@@ -2260,6 +2553,7 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
           if (mutationDelta.mutatedFiles.length > 0) {
             lastMutationOrder = cmdOrder
             guardianCache.clear()
+            approvalTokens.invalidateAll()
             for (const rel of mutationDelta.mutatedFiles) {
               changedFilesSet.add(rel)
               const scopeCheck = checkWorkspaceWritePath(boundary, rel)
@@ -2333,7 +2627,8 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
             }
           }
 
-          const succeeded = !run.cancelled && !run.timedOut && run.exitCode === 0
+          const succeeded =
+            !backendUncertain && !run.cancelled && !run.timedOut && run.exitCode === 0
           const zeroTestsDetected =
             succeeded &&
             /(?:\b0\s+(?:tests?|specs?|suites?|examples?|files?)\b|\b(?:tests?|examples?|specs?)\s*[:=]?\s*0\b|\bno tests found\b|\bcollected\s+0\s+(?:tests?|items?)\b)/i.test(
@@ -2365,6 +2660,7 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
               exitCode: run.exitCode,
               signal: run.signal,
               timedOut: run.timedOut,
+              ...(backendUncertain ? { executionUncertain: true } : {}),
               actionOrder: cmdOrder,
             })
             outcome = "uncertain"
@@ -2381,7 +2677,11 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
             exitCode: run.exitCode,
             signal: run.signal,
             timedOut: run.timedOut,
+            ...(backendUncertain ? { executionUncertain: true } : {}),
             ...(zeroTestsDetected ? { zeroTestsDetected: true } : {}),
+            ...(beforeTree?.digest && beforeTree.digest === afterTree?.digest
+              ? { treeDigest: beforeTree.digest }
+              : {}),
             actionOrder: cmdOrder,
             ...(afterCmdEntry.payload.fullDigest !== undefined
               ? { outputDigest: afterCmdEntry.payload.fullDigest }
@@ -2417,6 +2717,12 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
           results.push(res)
           deps.onEvent?.({ type: "tool_completed", result: res })
 
+          if (backendUncertain) {
+            outcome = "uncertain"
+            stopReason = `Command backend ${backendResult.outcome}: ${backendResult.detail ?? "action not completed"}`
+            abortedOrUncertain = true
+            break
+          }
           if (run.cancelled) {
             outcome = "cancelled"
             stopReason = "Task cancelled while running command."

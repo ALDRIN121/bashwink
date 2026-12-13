@@ -2,7 +2,10 @@
 
 **Target:** v0.1 / standalone `v0.2.0-alpha.2` (`darwin-arm64`)
 **Tasks:** 16
+
 **Status:** **16/16 Done on `darwin-arm64`** (`ADR-018` / `ADR-019`); Phase 2 gate evaluated as **CONDITIONAL PASS (`darwin-arm64`)** — cross-platform (`linux-x64`, `linux-arm64`, `darwin-x64`, `win32-x64`) and live paid-provider Phase 2 verification open.
+
+**Regression follow-up (closed 2026-12-13)** — [BW-092](../superpowers/plans/2026-12-13-bashwink-harness.md#bw-092-criterion-evidence) reproduced a false pass when a required criterion had no command. The negative control now passes locally (missing/unrelated/filtered/stale/substituted proof cannot verify; trusted attributed manual review via `bashwink proof review`); see [TEST_EVIDENCE](TEST_EVIDENCE.md#2026-12-13--bw-092--bw-093--bw-094-completion-local-darwin-arm64). Earlier fixture results stand as recorded for their revision.
 
 ## Objective
 
@@ -33,7 +36,9 @@ Implement TaskContract/IntentLock, immutable baseline, TestGuard, ScopeFence, Tr
 
 - [x] Zero false-verified receipts, unauthorized protected-test weakening, or canary leaks in the fixture suite.
 
-- [x] Required unrun tests are `not_run`/`unverified`, never marked passed.
+- [x] The original fixtures marked missing declared commands `not_run`. BW-092 covers missing bindings separately.
+
+- [x] Required unrun tests stay unverified for every criterion, including one with no command binding. T092-01 through T092-04 pass locally 2026-12-13.
 
 - [x] Untrusted repository text cannot obtain elevated tool permissions.
 
@@ -77,6 +82,7 @@ Implement TaskContract/IntentLock, immutable baseline, TestGuard, ScopeFence, Tr
 
 - [ ] **BW-020 — v0.1 documentation and packaged alpha** (P0, M)
 
+- [x] **BW-091 — Provider configuration, model selection and evidence attribution** ([standalone card](PHASE-02-PROOF-SECURITY.md#07b-bw-091--provider-configuration-model-selection-and-evidence-attribution))
 
 ## Implementation task cards
 

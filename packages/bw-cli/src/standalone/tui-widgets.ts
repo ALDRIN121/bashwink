@@ -164,6 +164,13 @@ export const SLASH_COMMANDS: readonly SlashCommandSpec[] = [
     category: "Workspace",
   },
   {
+    name: "plan",
+    aliases: [],
+    description: "Draft, review and approve a read-only execution plan",
+    category: "Workspace",
+    argumentHint: "[draft|show|approve|reject|resume] [text|planId]",
+  },
+  {
     name: "proof",
     aliases: [],
     description: "Show ProofPack summary and ClaimGuard status for a run",

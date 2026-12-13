@@ -1,8 +1,9 @@
 # Phase 3 — Project brain & independent QA
 
 **Target:** v0.2 gate  
-**Tasks:** 19  
-**Status:** All proposed / not started
+**Tasks:** 24
+
+**Status:** In progress on standalone macOS. Gate open.
 
 ## Objective
 
@@ -10,7 +11,7 @@ Make cross-session knowledge reviewable and stale-aware, and run verification th
 
 ## Implementation focus
 
-Define repo-scoped memory and skills lifecycle, conflict and deletion controls, branch/hash provenance, lightweight ImpactMap, independent verifier and risk-tier test plans. Introduce execution backend interface ahead of Docker.
+Define repo-scoped memory and skills lifecycle, conflict and deletion controls, branch/hash provenance, lightweight ImpactMap, independent verifier and risk-tier test plans. Introduce the standalone execution backend before enabling isolated programs.
 
 ## Concrete deliverables
 
@@ -29,6 +30,10 @@ Define repo-scoped memory and skills lifecycle, conflict and deletion controls, 
 
 ## Release / exit gate
 
+- [x] BW-092 binds every required criterion to fresh evidence (met locally 2026-12-13). BW-095 generated-test binding remains open. Missing, unrelated, filtered or stale checks cannot produce a verified result.
+- [x] BW-093 planning has zero effects in read-only mode. Changes to scope or checks invalidate earlier approvals (met locally 2026-12-13).
+- [x] BW-094 enforces the mode matrix before dispatch; hard denials cannot be overridden (met locally 2026-12-13). BW-096 accessible presentation remains open.
+
 - [ ] A stale memory is rejected/flagged after a branch/source change.
 
 - [ ] Verifier cannot silently modify author evidence or protected baseline.
@@ -44,6 +49,18 @@ Define repo-scoped memory and skills lifecycle, conflict and deletion controls, 
 
 **Key risk / mitigation:** Memory pollution, correlation between author and checker, retrieval staleness; use pinned provenance and separate verifier artifacts.
 
+
+## Standalone harness work
+
+BW-092, BW-093 and BW-094 are complete locally (2026-12-13; see [TEST_EVIDENCE](TEST_EVIDENCE.md#2026-12-13--bw-092--bw-093--bw-094-completion-local-darwin-arm64)). Keep memory and backend work active; BW-095 and BW-096 and the terminal notices precede independent QA. [Implementation steps and test cases](../superpowers/plans/2026-12-13-bashwink-harness.md#phase-3--plan-and-verify-one-task) · [Behavior and policy](HARNESS_ROADMAP.md)
+
+| Task | Deliverable | Prerequisites |
+| --- | --- | --- |
+| [BW-092](../superpowers/plans/2026-12-13-bashwink-harness.md#bw-092-criterion-evidence) | Criterion evidence and false verification regression | BW-055, BW-060, BW-061 |
+| [BW-093](../superpowers/plans/2026-12-13-bashwink-harness.md#bw-093-adaptive-planning) | Adaptive read-only planning and revisions | BW-013, BW-019, BW-056, BW-092 |
+| [BW-094](../superpowers/plans/2026-12-13-bashwink-harness.md#bw-094-guardian-policy) | Guardian policy and cumulative risk assessment | BW-018, BW-030, BW-058, BW-059, BW-075, BW-093 |
+| [BW-095](../superpowers/plans/2026-12-13-bashwink-harness.md#bw-095-test-planning-and-reproduction) | Test generation and reproducible verification plans | BW-057, BW-058, BW-076, BW-092, BW-093, BW-094 |
+| [BW-096](../superpowers/plans/2026-12-13-bashwink-harness.md#bw-096-risk-notices-and-approvals) | Pre-execution risk notices and accessible approvals | BW-014, BW-017, BW-067, BW-094 |
 
 ## Ordered issue checklist
 
@@ -352,7 +369,7 @@ Mock backend can run and be terminated; policy check occurs before backend execu
 ### 11. BW-062 — Independent checker isolated from author
 
 **Priority / effort:** P1 / L  
-**Dependencies:** BW-030, BW-060  
+**Dependencies:** BW-030, BW-060, BW-095<br>
 **Area/owner:** TBD (assign at planning)  
 **Source:** v2
 
@@ -404,7 +421,7 @@ Fixture with preexisting failing test reported without blaming patch; newly fail
 ### 13. BW-064 — Risk-based verification governor
 
 **Priority / effort:** P1 / M  
-**Dependencies:** BW-055, BW-062  
+**Dependencies:** BW-055, BW-062, BW-094<br>
 **Area/owner:** TBD (assign at planning)  
 **Source:** v2
 
@@ -430,7 +447,7 @@ Auth-change fixture forces independent security review and user confirmation for
 ### 14. BW-065 — ReviewPack navigable change explanation
 
 **Priority / effort:** P1 / M  
-**Dependencies:** BW-060, BW-063  
+**Dependencies:** BW-060, BW-063, BW-096<br>
 **Area/owner:** TBD (assign at planning)  
 **Source:** v2
 

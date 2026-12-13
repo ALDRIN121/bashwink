@@ -489,7 +489,7 @@ export function renderContractSummary(contract: TaskContract): string {
   }
   for (const c of contract.criteria) {
     lines.push(
-      `  [${c.status ?? "pending"}] ${c.id}${c.required ? "" : " (optional)"}: ${c.statement}${c.command ? ` ($ ${c.command})` : ""}`,
+      `  [${c.status ?? "pending"}] ${c.id}${c.required ? "" : " (optional)"}: ${c.statement}${c.command ? ` ($ ${c.command})` : c.status === "dropped" ? "" : " (no verification command)"}`,
     )
   }
   for (const a of contract.assumptions ?? []) {

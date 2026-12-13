@@ -1,5 +1,13 @@
 # Phase 3 — macOS Apple Silicon progress ledger
 
+> **2026-12-14 update (branch `phase3-audit-fixes-2026-12-14`, HEAD at time of writing `cb475fb`).**
+> The register now records 15 Done / 9 In progress of 24 Phase 3 tasks. The table below is the
+> preserved 2026-12-13 ledger (6/19 at `ef265d9`); it is history, not current state. Current
+> evidence: `TEST_EVIDENCE.md` 2026-12-14 entries. Open: BW-026/027 (skill generation/loading
+> production paths), BW-062/063/064/065/071/095 (test generation + final-tree verification
+> integration), BW-077 (evaluation harness wiring). Gate remains OPEN.
+
+
 **Gate status: OPEN.** 6 of 19 tickets complete (`BW-021`, `BW-022`, `BW-023`, `BW-024`, `BW-030`, `BW-062`). Phase 3 is not finished; this ledger
 records what is verified and what is not, so nothing below is read as a pass it did not earn.
 

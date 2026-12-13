@@ -2397,3 +2397,40 @@ passes the unit suites had missed. Fixes, each with a permanent regression:
 - **Test-profile isolation.** All suite runs in this pass used disposable
   `BASHWINK_HOME`/`HOME`; the real profile trust file digest was verified
   unchanged after every run.
+
+## 2026-12-14 — Recheck of c0551da: memory isolation, case identity, bound reports (local, darwin-arm64)
+
+Third independent audit (`audit/phase3-c0551da`, 12 correlated expectations, 1 pass at start).
+All reproduced findings fixed with permanent regressions and positive controls:
+
+- **Cross-project memory isolation (BW-023/029/071).** Candidates are stamped with project
+  identity + workspace at creation; unstamped legacy candidates are quarantined (hidden from
+  list, refused by edit/reject/accept, never deleted). List/show/delete/trust refuse foreign
+  records; acceptance binds scope to the candidate's origin project and hashes its own sources;
+  batch review skips foreign candidates by name in the review core; recall stays scope-matched.
+  Export scrubs provenance hash KEYS as well as values. New `memory show` prints one owned
+  record with provenance.
+- **Verification correctness (BW-062/063/095).** Case identities are file-subtest + TAP number +
+  title (duplicate titles cannot recover a skipped target). The planner pins EVERY test file in
+  a criterion command; any pinned-file byte drift invalidates the comparison. Preflight
+  (approved contract, frozen baseline digests matching the base tree, verifiable non-empty
+  evidence) runs BEFORE any spawn; the backend authorize callback is restricted to
+  authorized/trusted trees instead of unconditional. Genuine red-to-green control retained.
+- **Bound ReviewPack (BW-065).** Verifier reports stamp workspace + contract id/revision +
+  evidence digest; `proof review-pack` attaches only a matching report (never latest-by-date),
+  otherwise prints explicit "Independent verification: unknown". ImpactMap renders only for the
+  reviewed run's own workspace, else labelled unavailable.
+- **BW-022/025 production paths.** The memory context provider implements `recordCompletion`:
+  successful-work extraction enqueues project-stamped candidates from completed runs. Expiry
+  (`expiresAt`) is enforced on the active JSON recall path.
+- **BW-028 benchmark** reopens the persisted store (JSON round-trip) before second-session
+  recall; prevented-count semantics corrected (naive-served ∩ guarded-excluded).
+- **BW-096** cards render actor/impact/boundary/recovery at prompted, automatic, and blocked
+  sites; real-PTY evidence: the accept-edits multi-turn scenario now waits for the automatic
+  card's Actor/Recovery fields before the approval line.
+- **Register reassessment.** BW-022/023/025/028/029/096 remain Done on fresh evidence above;
+  BW-026/027/062/063/064/065/071/077/095 remain In progress (test generation, skill
+  generation/loading production paths, evaluation harness wiring unfinished). NEXT_STEPS,
+  PHASE3_PROGRESS (dated note prepended, history preserved), and PHASE_GATE_CHECKLIST reconciled.
+- **Isolation.** Every suite run used disposable `BASHWINK_HOME`/`HOME`; the real profile trust
+  file digest `44530c09a6983680` verified unchanged throughout.

@@ -230,3 +230,13 @@ Clean-checkout local-engine source build, first-use TUI isolation (`OPENCODE_DIS
 2. Verify native desktop/host builds for Windows 11 x64 (`python scripts/build_npm_package.py --install` in PowerShell), macOS Intel (`darwin-x64`), and Linux x64/ARM64 (`glibc` and `musl`) — currently marked **UNVERIFIED**.
 3. Complete live-model smoke check with owner API key (`fixtures/release/npm_live.py`) and licensing sign-off before wider distribution.
 4. Keep `BW-031`, `BW-032`, `BW-075`, `BW-076` open in their respective phase gates (`AGENTS.md`).
+
+
+**14 December 2026 correction pass (branch `phase3-audit-fixes-2026-12-14`).** Three independent
+audits drove fixes: affirmative-evidence proof sealing, plan latch recovery, live-byte Guardian
+revalidation, cause-aware comparisons with complete criterion accounting and preflight validation,
+uniform governor gating, project-bound memory isolation (creation-stamped candidates, scoped
+commands, hash-key scrubbing), bound ReviewPack reports, and complete BW-096 risk fields with PTY
+evidence. Register: 15 Done / 9 In progress (BW-026/027/062/063/064/065/071/077/095). The gate
+remains open on test generation, skill production paths, evaluation wiring, and hosted
+qualification. See `TEST_EVIDENCE.md` 2026-12-14 entries.

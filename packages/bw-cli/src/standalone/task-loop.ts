@@ -77,9 +77,9 @@ import {
   type PreparedEdit,
 } from "./tools.ts"
 import { localCommandBackend, runWithBackend, type ExecutionBackend } from "./execution-backend.ts"
-import { verifiedFailureMemory } from "./memory.ts"
+import { verifiedFailureMemory, resolveRepoScope } from "./memory.ts"
 import type { MemoryCandidate } from "./memory-candidates.ts"
-import { enqueue, queuePath, readQueue, writeQueue } from "./memory-review.ts"
+import { queuePath, readQueue, writeQueue, type QueuedCandidate } from "./memory-review.ts"
 import type {
   ApprovalDecision,
   AssistantMessage,
@@ -885,7 +885,6 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
             hashes: {},
           },
         })
-        const qFile = queuePath(deps.paths.data)
         const entry: MemoryCandidate = {
           kind: candidate.kind,
           subject: candidate.subject,
@@ -904,7 +903,23 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
           ],
           proposedAt: new Date().toISOString(),
         }
-        writeQueue(qFile, enqueue(readQueue(qFile), [entry], new Date().toISOString()))
+        // Stamp project identity at creation: candidate lifecycle is bound to
+        // the project that produced it; another project can never adopt it.
+        const qFile = queuePath(deps.paths.data)
+        const stamped: QueuedCandidate = {
+          ...entry,
+          id: `vf-${runId}`,
+          queuedAt: new Date().toISOString(),
+          projectKey: resolveRepoScope({ root: boundary.workspace }).key,
+          workspace: boundary.workspace,
+        }
+        const existing = readQueue(qFile)
+        if (!existing.candidates.some((c) => c.id === stamped.id)) {
+          writeQueue(qFile, {
+            version: existing.version,
+            candidates: [...existing.candidates, stamped],
+          })
+        }
       }
     } catch {
       // Failure-memory queueing is best-effort; it must never disturb a run.

@@ -23,6 +23,13 @@ export const MEMORY_QUEUE_VERSION = 1
 export interface QueuedCandidate extends MemoryCandidate {
   readonly id: string
   readonly queuedAt: string
+  /**
+   * Project identity stamped at creation (recheck c0551da BW-023/029/071).
+   * Absent = legacy/ambiguous: quarantined from ordinary review and recall.
+   */
+  readonly projectKey?: string
+  /** Canonical workspace path at creation, for audit display. */
+  readonly workspace?: string
 }
 
 export interface MemoryQueue {
@@ -46,6 +53,12 @@ export interface ReviewContext {
   readonly approvedBy: string
   readonly evidence: readonly string[]
   readonly now?: string
+  /**
+   * Project key the reviewer is acting for. Candidates stamped with a
+   * different project (or unstamped legacy candidates) are skipped, never
+   * adopted — batch review cannot reassign foreign failures.
+   */
+  readonly projectKey?: string
 }
 
 export interface BatchResult {
@@ -95,6 +108,7 @@ export function enqueue(
   queue: MemoryQueue,
   candidates: readonly MemoryCandidate[],
   now: string,
+  origin?: { readonly projectKey: string; readonly workspace: string },
 ): MemoryQueue {
   const seen = new Set(queue.candidates.map((candidate) => candidate.id))
   const added: QueuedCandidate[] = []
@@ -102,7 +116,14 @@ export function enqueue(
     const id = candidateId(candidate)
     if (seen.has(id)) continue
     seen.add(id)
-    added.push({ ...candidate, id, queuedAt: now })
+    added.push({
+      ...candidate,
+      id,
+      queuedAt: now,
+      ...(origin !== undefined
+        ? { projectKey: origin.projectKey, workspace: origin.workspace }
+        : {}),
+    })
   }
   return { version: queue.version, candidates: [...queue.candidates, ...added] }
 }
@@ -142,6 +163,20 @@ export function applyDecision(
   const candidate = queue.candidates.find((entry) => entry.id === decision.id)
   if (candidate === undefined) {
     return { queue, store, reason: `no candidate '${decision.id}' in the review queue` }
+  }
+  // Project boundary (defense in depth at the review core): a candidate whose
+  // stamped project differs from the review context — or with no stamp at
+  // all — can never be decided here.
+  if (
+    context.projectKey !== undefined &&
+    decision.action !== "reject" &&
+    candidate.projectKey !== context.projectKey
+  ) {
+    return {
+      queue,
+      store,
+      reason: `candidate '${decision.id}' belongs to another project (or has no stamped project identity)`,
+    }
   }
   if (decision.action === "reject") {
     return {

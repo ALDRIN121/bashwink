@@ -36,15 +36,18 @@ import {
   retrievableMemories,
   reviewBatch,
   writeQueue,
+  type QueuedCandidate,
   type ReviewDecision,
 } from "./memory-review.ts"
 import {
   memoryStorePath,
   readMemoryStore,
   resolveRepoScope,
+  scopeMatches,
   setMemoryTrust,
   writeMemoryStore,
   type MemoryProvenance,
+  type MemoryRecord,
   type MemoryStore,
   type RepoIdentity,
 } from "./memory.ts"
@@ -157,6 +160,7 @@ function describe(store: MemoryStore, identity: RepoIdentity): string[] {
   ]
   const retrievable = new Set(retrievableMemories(store, identity).map((memory) => memory.id))
   for (const memory of store.memories) {
+    if (!ownsRecord(memory, identity)) continue
     const state = memory.superseded
       ? "superseded"
       : memory.conflict
@@ -167,6 +171,19 @@ function describe(store: MemoryStore, identity: RepoIdentity): string[] {
     lines.push(`  ${memory.id}  ${memory.kind}  ${memory.subject}  [${state}]  ${memory.content}`)
   }
   return lines
+}
+
+/** Project-boundary ownership (recheck c0551da BW-023/029/071). */
+function ownsRecord(memory: MemoryRecord, identity: RepoIdentity): boolean {
+  return scopeMatches(memory.scope, identity)
+}
+
+function ownsCandidate(candidate: QueuedCandidate, identity: RepoIdentity): boolean {
+  if (candidate.projectKey === undefined) return false // legacy/ambiguous: quarantined
+  return (
+    candidate.projectKey === identity.key ||
+    identity.aliases.some((alias) => candidate.projectKey === `repo:${alias}`)
+  )
 }
 
 export function runMemoryCommand(argv: readonly string[], deps: MemoryCliDeps): number {
@@ -187,9 +204,10 @@ export function runMemoryCommand(argv: readonly string[], deps: MemoryCliDeps): 
   switch (command) {
     case "list": {
       io.write(`${describe(store, identity).join("\n")}\n`)
-      if (queue.candidates.length > 0) {
-        io.write(`Candidates (${queue.candidates.length}):\n`)
-        for (const candidate of queue.candidates) {
+      const owned = queue.candidates.filter((c) => ownsCandidate(c, identity))
+      if (owned.length > 0) {
+        io.write(`Candidates (${owned.length}):\n`)
+        for (const candidate of owned) {
           io.write(
             `  ${candidate.id}  ${candidate.kind}  ${candidate.subject}  ${candidate.content}\n`,
           )
@@ -197,12 +215,42 @@ export function runMemoryCommand(argv: readonly string[], deps: MemoryCliDeps): 
       } else {
         io.write("Candidates (0)\n")
       }
+      const quarantined = queue.candidates.length - owned.length
+      if (quarantined > 0) {
+        io.write(
+          `(${quarantined} candidate(s) from other projects or without a stamped project are quarantined and not actionable here.)\n`,
+        )
+      }
+      return 0
+    }
+    case "show": {
+      const [id] = positional(argv.slice(1))
+      if (id === undefined) {
+        io.writeError("usage: bashwink memory show <id>\n")
+        return 2
+      }
+      const record = store.memories.find((m) => m.id === id)
+      if (record === undefined || !ownsRecord(record, identity)) {
+        io.writeError(`bashwink memory: no memory '${id}' in this project\n`)
+        return 2
+      }
+      io.write(
+        `${record.id}  ${record.kind}  ${record.subject}  [trust=${record.trust}${record.superseded ? ", superseded" : ""}${record.conflict ? ", conflict" : ""}]\n` +
+          `  scope: ${record.scope}\n  content: ${record.content}\n` +
+          `  provenance: branch=${record.provenance.branch ?? "unknown"} commit=${record.provenance.commit ?? "unknown"} captured=${record.provenance.capturedAt}\n` +
+          `  sources: ${(record.provenance.sourceFiles ?? []).join(", ") || "(none recorded)"}\n`,
+      )
       return 0
     }
     case "edit": {
       const [id, content] = positional(argv.slice(1))
       if (id === undefined || content === undefined) {
         io.writeError("usage: bashwink memory edit <id> <content>\n")
+        return 2
+      }
+      const target = queue.candidates.find((c) => c.id === id)
+      if (target === undefined || !ownsCandidate(target, identity)) {
+        io.writeError(`bashwink memory: no candidate '${id}' in this project\n`)
         return 2
       }
       writeQueue(qFile, editCandidate(queue, id, { content }))
@@ -213,6 +261,11 @@ export function runMemoryCommand(argv: readonly string[], deps: MemoryCliDeps): 
       const [id] = positional(argv.slice(1))
       if (id === undefined) {
         io.writeError("usage: bashwink memory reject <id>\n")
+        return 2
+      }
+      const target = queue.candidates.find((c) => c.id === id)
+      if (target === undefined || !ownsCandidate(target, identity)) {
+        io.writeError(`bashwink memory: no candidate '${id}' in this project\n`)
         return 2
       }
       const outcome = applyDecision(
@@ -240,8 +293,16 @@ export function runMemoryCommand(argv: readonly string[], deps: MemoryCliDeps): 
         io.writeError("usage: bashwink memory delete <id>\n")
         return 2
       }
-      const inStore = store.memories.some((memory) => memory.id === id)
-      const inQueue = queue.candidates.some((candidate) => candidate.id === id)
+      const record = store.memories.find((memory) => memory.id === id)
+      const candidate = queue.candidates.find((c) => c.id === id)
+      const recordOwned = record !== undefined && ownsRecord(record, identity)
+      const candidateOwned = candidate !== undefined && ownsCandidate(candidate, identity)
+      if ((record !== undefined && !recordOwned) || (candidate !== undefined && !candidateOwned)) {
+        io.writeError(`bashwink memory: '${id}' belongs to another project; refusing to delete\n`)
+        return 2
+      }
+      const inStore = recordOwned
+      const inQueue = candidateOwned
       if (!inStore && !inQueue) {
         io.writeError(`bashwink memory: no memory '${id}'\n`)
         return 2
@@ -286,6 +347,13 @@ export function runMemoryCommand(argv: readonly string[], deps: MemoryCliDeps): 
                 : memory.provenance.branch,
             commit: memory.provenance.commit,
             sourceFiles: (memory.provenance.sourceFiles ?? []).map((f) => scrubForExport(f)),
+            // Hash KEYS are filenames too — scrub keys as well as values.
+            hashes: Object.fromEntries(
+              Object.entries(memory.provenance.hashes ?? {}).map(([k, v]) => [
+                scrubForExport(k),
+                v,
+              ]),
+            ),
           },
         })),
       }
@@ -320,14 +388,31 @@ export function runMemoryCommand(argv: readonly string[], deps: MemoryCliDeps): 
         io.write("No candidates to accept.\n")
         return 0
       }
-      const decisions: ReviewDecision[] = ids.map((id) => ({ id, action: "accept" }))
+      // Project boundary: only this project's stamped candidates are decidable
+      // here. Foreign and unstamped legacy candidates are skipped by name and
+      // stay queued (quarantined, never adopted, never deleted).
+      const decidable = ids.filter((id) => {
+        const c = queue.candidates.find((entry) => entry.id === id)
+        return c !== undefined && ownsCandidate(c, identity)
+      })
+      const skippedForeign = ids.filter((id) => !decidable.includes(id))
+      for (const id of skippedForeign) {
+        io.writeError(
+          `skipped ${id}: candidate belongs to another project or has no stamped project identity\n`,
+        )
+      }
+      if (decidable.length === 0) return skippedForeign.length > 0 ? 1 : 0
+      const head = queue.candidates.find((c) => c.id === decidable[0])!
+      const decisions: ReviewDecision[] = decidable.map((id) => ({ id, action: "accept" }))
       const contentHint = queue.candidates
-        .filter((c) => ids.includes(c.id))
+        .filter((c) => decidable.includes(c.id))
         .map((c) => c.content)
         .join("\n")
       const batch = reviewBatch(queue, store, decisions, {
-        scope: identity.key,
-        provenance: provenanceFor(cwd, contentHint),
+        // Scope binds to the candidate's origin project, never the reviewer's cwd.
+        scope: head.projectKey ?? identity.key,
+        projectKey: identity.key,
+        provenance: provenanceFor(head.workspace ?? cwd, contentHint),
         approvedBy: by,
         evidence,
       })
@@ -346,7 +431,7 @@ export function runMemoryCommand(argv: readonly string[], deps: MemoryCliDeps): 
         io.write(`Accepted ${record.id}  ${record.kind}  ${record.subject}\n`)
       }
       for (const skip of batch.skipped) io.writeError(`skipped ${skip.id}: ${skip.reason}\n`)
-      return batch.skipped.length === 0 ? 0 : 1
+      return batch.skipped.length === 0 && skippedForeign.length === 0 ? 0 : 1
     }
     case "trust": {
       // Trusting a record is a separate, evidence-bearing action; it is never implied by accept.
@@ -357,6 +442,11 @@ export function runMemoryCommand(argv: readonly string[], deps: MemoryCliDeps): 
         return 2
       }
       try {
+        const record = store.memories.find((m) => m.id === id)
+        if (record === undefined || !ownsRecord(record, identity)) {
+          io.writeError(`bashwink memory: no memory '${id}' in this project\n`)
+          return 2
+        }
         store = setMemoryTrust(store, id, "trusted", evidence)
       } catch (error) {
         io.writeError(`bashwink memory: ${(error as Error).message}\n`)
@@ -368,7 +458,7 @@ export function runMemoryCommand(argv: readonly string[], deps: MemoryCliDeps): 
     }
     default:
       io.writeError(
-        `bashwink memory: unknown command '${command}' (list, accept, accept-all, edit, reject, delete, trust, export)\n`,
+        `bashwink memory: unknown command '${command}' (list, show, accept, accept-all, edit, reject, delete, trust, export)\n`,
       )
       return 2
   }

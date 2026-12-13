@@ -152,6 +152,9 @@ export function failingCaseIdentities(output: string): readonly string[] {
 export function passingCaseIdentities(output: string): readonly string[] {
   const names = new Set<string>()
   for (const match of output.matchAll(/^ok\s+\d+\s+-\s*(.+?)\s*$/gm)) {
+    // A skipped/TODO case prints `ok` with a `# SKIP`/`# TODO` directive — it did
+    // not pass, and must never count as recovering a base failure.
+    if (/#\s*(?:SKIP|TODO)\b/i.test(match[1]!)) continue
     const name = caseNameOf(match[1]!)
     if (name !== "") names.add(name)
   }

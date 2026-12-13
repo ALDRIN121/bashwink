@@ -134,8 +134,10 @@ test("RECHECK2: skipped required case never classifies fixed", async () => {
       candidateDir: f.candidateDir,
       env: f.env,
       paths: f.dirs,
+      authority: { actor: "fixture", baseDir: f.baseDir, candidateDir: f.candidateDir },
     })
     assert.notEqual(cmp.classification, "fixed", JSON.stringify(cmp.reasons))
+    assert.ok(!cmp.candidate.passingCases.includes("required example"))
   } finally {
     f.cleanup()
   }

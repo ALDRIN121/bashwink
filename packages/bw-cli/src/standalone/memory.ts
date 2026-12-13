@@ -28,6 +28,7 @@ export const MEMORY_KINDS = [
   "gotcha",
   "command",
   "test",
+  "verified-failure",
 ] as const
 
 export type MemoryKind = (typeof MEMORY_KINDS)[number]
@@ -475,6 +476,39 @@ export function addMemory(store: MemoryStore, input: NewMemoryInput): AddMemoryR
     record,
     conflict: conflicts.length > 0,
     auditEvents,
+  }
+}
+
+/**
+ * BW-071: promote an observed failure into retrievable memory ONLY when it is
+ * verified — a sealed failing check on the run's final tree. Assistant guesses
+ * about failures (unverified trust, no failing evidence) can never promote:
+ * the gate requires an evidence reference and a failing-check digest, and the
+ * resulting record enters the candidate flow as `unverified` trust like every
+ * other memory; review still decides retrievability.
+ */
+export function verifiedFailureMemory(input: {
+  readonly scope: string
+  readonly subject: string
+  readonly content: string
+  readonly checkDigest: string
+  readonly evidenceRef: string
+  readonly provenance: MemoryProvenance
+  readonly now?: string
+}): NewMemoryInput {
+  if (!/^[a-f0-9]{64}$/.test(input.checkDigest)) {
+    throw new Error("verified-failure memory requires a 64-hex failing-check digest")
+  }
+  if (input.evidenceRef.trim() === "") {
+    throw new Error("verified-failure memory requires an evidence reference")
+  }
+  return {
+    kind: "verified-failure",
+    scope: input.scope,
+    subject: input.subject,
+    content: `${input.content} [evidence: ${input.evidenceRef}, check: ${input.checkDigest.slice(0, 12)}]`,
+    provenance: input.provenance,
+    ...(input.now !== undefined ? { now: input.now } : {}),
   }
 }
 

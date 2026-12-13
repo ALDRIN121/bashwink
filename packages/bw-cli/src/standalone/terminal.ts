@@ -2506,10 +2506,15 @@ async function handleProofCli(
     const stillUnmet = attached.criteria.some(
       (c) => c.required && (c.status === "failed" || c.status === "not_run"),
     )
+    // Recheck2 BW-064: the governor gates reviewed upgrades exactly as it
+    // gates initial claims. Governor blockers survive in unverifiedReasons
+    // via attachManualReviews; an upgrade requires them absent.
+    const governorBlocks = attached.unverifiedReasons.some((r) => /governor/i.test(r))
     const upgraded =
       verdictRaw === "pass" &&
       scope === "current" &&
       !stillUnmet &&
+      !governorBlocks &&
       !attached.checks.some((c) => c.status === "failed" && !c.superseded && !c.exploratory) &&
       attached.testIntegrity.length === 0 &&
       attached.evidenceChainOk &&

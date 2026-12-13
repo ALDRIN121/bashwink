@@ -609,6 +609,11 @@ export function buildProofPack(input: BuildProofPackInput): ProofPackManifest {
     verified: claimStatus === "verified",
     claimStatus,
     unverifiedReasons,
+    governorEvidence: {
+      independent: input.independentEvidence === true,
+      confirmed: input.userConfirmed === true,
+    },
+    changedFiles: input.changedFiles,
     ...(input.unobservableMutations ? { unobservableMutations: true } : {}),
     ...(input.manualReviews && input.manualReviews.length > 0
       ? { manualReviews: [...input.manualReviews] }
@@ -634,29 +639,47 @@ export function attachManualReviews(
     throw new Error("Manual reviews can only attach to a sealed (version 2) proof")
   }
   const allReviews = [...(manifest.manualReviews ?? []), ...reviews]
+  const criteria: ProofPackManifest["criteria"] = manifest.criteria.map((criterion) => {
+    if (!contract) return criterion
+    const review = effectiveManualReview(
+      allReviews,
+      criterion.id,
+      contract,
+      manifest.runId,
+      manifest.binding?.finalTreeDigest,
+    )
+    if (!review || criterion.status === "dropped") return criterion
+    if (criterion.via === "command" && criterion.status === "passed") return criterion
+    const { reason: _oldReason, ...rest } = criterion
+    return {
+      ...rest,
+      status: review.verdict === "pass" ? "passed" : "failed",
+      via: "manual" as const,
+      reviewedBy: review.reviewer,
+      reviewedAt: review.reviewedAt,
+      ...(review.note ? { reason: review.note } : {}),
+    }
+  })
+  // Recheck2 BW-064: manual review NEVER satisfies the risk governor. The
+  // stamped governor evidence (or its absence) is re-applied here so a
+  // review cannot erase below-tier blockers; the terminal's upgrade path
+  // additionally requires governor allowance before verifying.
+  const governor = governVerification({
+    changedFiles: manifest.changedFiles,
+    hasBoundCheckEvidence: manifest.checks.some((c) => c.status === "passed" && !c.stale),
+    hasIndependentEvidence: manifest.governorEvidence?.independent === true,
+    hasUserConfirmation: manifest.governorEvidence?.confirmed === true,
+  })
+  const governorReasons = governor.allowsVerified
+    ? []
+    : governor.reasons
+        .filter((r) => r !== `evidence satisfies tier '${governor.tier}'`)
+        .map((r) => `Verification governor: ${r}`)
+  const keptReasons = manifest.unverifiedReasons.filter((r) => !/governor/i.test(r))
   return {
     ...manifest,
-    criteria: manifest.criteria.map((criterion) => {
-      if (!contract) return criterion
-      const review = effectiveManualReview(
-        allReviews,
-        criterion.id,
-        contract,
-        manifest.runId,
-        manifest.binding?.finalTreeDigest,
-      )
-      if (!review || criterion.status === "dropped") return criterion
-      if (criterion.via === "command" && criterion.status === "passed") return criterion
-      const { reason: _oldReason, ...rest } = criterion
-      return {
-        ...rest,
-        status: review.verdict === "pass" ? "passed" : "failed",
-        via: "manual" as const,
-        reviewedBy: review.reviewer,
-        reviewedAt: review.reviewedAt,
-        ...(review.note ? { reason: review.note } : {}),
-      }
-    }),
+    criteria,
+    unverifiedReasons: [...keptReasons, ...governorReasons],
     manualReviews: allReviews,
   }
 }
@@ -926,6 +949,24 @@ export function verifyProofPack(manifest: ProofPackManifest): {
     }
     if (manifest.unverifiedReasons.length > 0) {
       issues.push("ProofPack claims verified=true despite non-empty unverifiedReasons.")
+    }
+    // Recheck2 BW-064: offline verification re-applies the SAME governor.
+    // A verified claim over high-risk changed files requires stamped
+    // independent evidence plus run confirmation; missing either fails.
+    {
+      const gov = governVerification({
+        changedFiles: manifest.changedFiles ?? [],
+        hasBoundCheckEvidence: manifest.checks.some((c) => c.status === "passed" && !c.stale),
+        hasIndependentEvidence: manifest.governorEvidence?.independent === true,
+        hasUserConfirmation: manifest.governorEvidence?.confirmed === true,
+      })
+      if (!gov.allowsVerified) {
+        for (const r of gov.reasons) {
+          if (r !== `evidence satisfies tier '${gov.tier}'`) {
+            issues.push(`Verification governor: ${r}`)
+          }
+        }
+      }
     }
     if (manifest.baseline?.partial) {
       issues.push("ProofPack claims verified=true despite partial baseline scan.")

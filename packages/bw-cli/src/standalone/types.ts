@@ -237,6 +237,17 @@ export interface ProofPackManifest {
   readonly verified: boolean
   readonly claimStatus: ClaimStatus
   readonly unverifiedReasons: readonly string[]
+  /**
+   * BW-064 governor evidence stamped at build time. Manual review never
+   * synthesizes independent evidence or run confirmation; offline
+   * verification re-derives the tier from `changedFiles` + this stamp.
+   */
+  readonly governorEvidence?: {
+    readonly independent: boolean
+    readonly confirmed: boolean
+  }
+  /** Sealed changed-file set (BW-064 governor re-derivation offline). */
+  readonly changedFiles: readonly string[]
   readonly unobservableMutations?: boolean
   readonly evidenceFile: string
   readonly evidenceEntries: number

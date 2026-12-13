@@ -22,6 +22,8 @@ import {
 } from "node:fs"
 import path from "node:path"
 import { verifyEvidenceFile } from "./security.ts"
+import { compareVerificationTrees, type ComparisonClassification } from "./verification-plan.ts"
+import type { TaskContract } from "../contract.ts"
 
 export class ProtectedArtifactError extends Error {
   readonly code = "protected_artifact"
@@ -54,6 +56,17 @@ export interface VerifierReport {
    * conditions yield `unverified`, never `pass`; a broken chain yields `fail`.
    */
   readonly verdict: "pass" | "fail" | "unverified"
+  /**
+   * BW-095 comparisons executed by the independent checker (when requested).
+   * Present only when the caller supplied comparison inputs; a `pass` verdict
+   * additionally requires every comparison to be classified without regression
+   * or ambiguity.
+   */
+  readonly comparisons?: readonly {
+    readonly criterionId: string
+    readonly classification: string
+    readonly testPath: string
+  }[]
 }
 
 export interface IndependentCheckInput {
@@ -62,6 +75,16 @@ export interface IndependentCheckInput {
   readonly verifierDir: string
   readonly scope: string
   readonly now?: string
+  /**
+   * Optional BW-095 comparisons the checker executes itself (separate budget).
+   * When supplied, `pass` requires every classification to be conclusive
+   * (`fixed`/`preexisting`) with no `regression`.
+   */
+  readonly comparisons?: readonly {
+    readonly criterionId: string
+    readonly classification: string
+    readonly testPath: string
+  }[]
 }
 
 function digestOf(file: string): string {
@@ -142,12 +165,25 @@ export function runIndependentCheck(input: IndependentCheckInput): {
 
   // Audit BW-062: the verdict is derived from structured conditions, never from
   // finding prefixes. A valid log alone cannot establish that requirements passed.
-  const verdict: VerifierReport["verdict"] =
+  let verdict: VerifierReport["verdict"] =
     evidenceReason !== undefined
       ? "fail"
       : baseline === null || evidence.entries === 0
         ? "unverified"
         : "pass"
+  if (verdict === "pass" && input.comparisons !== undefined) {
+    const bad = input.comparisons.filter(
+      (c) => c.classification !== "fixed" && c.classification !== "preexisting",
+    )
+    if (bad.length > 0) {
+      verdict = bad.some((c) => c.classification === "regression") ? "fail" : "unverified"
+      for (const c of bad) {
+        findings.push(
+          `comparison for criterion '${c.criterionId}' (${c.testPath}) classified ${c.classification}`,
+        )
+      }
+    }
+  }
 
   const report: VerifierReport = {
     version: 1,
@@ -164,6 +200,7 @@ export function runIndependentCheck(input: IndependentCheckInput): {
     baseline,
     findings,
     verdict,
+    ...(input.comparisons !== undefined ? { comparisons: input.comparisons } : {}),
   }
 
   const reportPath = path.join(input.verifierDir, `report-${now.replace(/[:.]/g, "-")}.json`)
@@ -185,4 +222,108 @@ export function runIndependentCheck(input: IndependentCheckInput): {
   }
 
   return { report, reportPath }
+}
+
+/**
+ * BW-095 planning half: map each bound criterion command to a reproducible
+ * comparison input. The test file is the last argv token that looks like a
+ * test file; criteria without a command, or whose command does not name a
+ * test file, produce no comparison (they cannot be red/green verified).
+ */
+export function planCriterionComparisons(
+  contract: TaskContract,
+  baseDir: string,
+  candidateDir: string,
+): readonly {
+  readonly criterionId: string
+  readonly testPath: string
+  readonly command: readonly string[]
+  readonly baseDir: string
+  readonly candidateDir: string
+}[] {
+  const plans: {
+    criterionId: string
+    testPath: string
+    command: readonly string[]
+    baseDir: string
+    candidateDir: string
+  }[] = []
+  for (const criterion of contract.criteria) {
+    if (criterion.status === "dropped" || criterion.command === undefined) continue
+    const tokens = criterion.command.trim().split(/\s+/).filter(Boolean)
+    const testToken = [...tokens]
+      .reverse()
+      .find((t) => /\.(?:test|spec)\.[cm]?[jt]sx?$/.test(t) || t.endsWith(".test.cjs"))
+    if (testToken === undefined) continue
+    plans.push({
+      criterionId: criterion.id,
+      testPath: testToken,
+      command: tokens,
+      baseDir,
+      candidateDir,
+    })
+  }
+  return plans
+}
+
+export interface IndependentVerificationInput {
+  readonly evidenceFile: string
+  readonly baselineFile?: string
+  readonly verifierDir: string
+  readonly scope: string
+  readonly contract: TaskContract
+  readonly baseDir: string
+  readonly candidateDir: string
+  /** Separate checker budget: max comparisons executed (default 16). */
+  readonly maxComparisons?: number
+  readonly timeoutMs?: number
+  readonly env?: NodeJS.ProcessEnv
+  readonly signal?: AbortSignal
+  readonly now?: string
+}
+
+/**
+ * BW-062/BW-063 integration: the independent checker executes BW-095
+ * comparisons itself (separate context, restricted backend execution, its own
+ * report in a separate directory) and only then judges. Missing baseline,
+ * empty evidence, or any inconclusive/absent comparison keeps the verdict
+ * `unverified`; a `regression` classification fails it.
+ */
+export async function runIndependentVerification(
+  input: IndependentVerificationInput,
+): Promise<{ readonly report: VerifierReport; readonly reportPath: string }> {
+  const maxComparisons = input.maxComparisons ?? 16
+  const plans = planCriterionComparisons(input.contract, input.baseDir, input.candidateDir).slice(
+    0,
+    maxComparisons,
+  )
+  const comparisonResults: {
+    criterionId: string
+    classification: ComparisonClassification
+    testPath: string
+  }[] = []
+  for (const plan of plans) {
+    const cmp = await compareVerificationTrees({
+      testPath: plan.testPath,
+      command: plan.command,
+      baseDir: plan.baseDir,
+      candidateDir: plan.candidateDir,
+      ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
+      ...(input.env !== undefined ? { env: input.env } : {}),
+      ...(input.signal !== undefined ? { signal: input.signal } : {}),
+    })
+    comparisonResults.push({
+      criterionId: plan.criterionId,
+      classification: cmp.classification,
+      testPath: plan.testPath,
+    })
+  }
+  return runIndependentCheck({
+    evidenceFile: input.evidenceFile,
+    ...(input.baselineFile !== undefined ? { baselineFile: input.baselineFile } : {}),
+    verifierDir: input.verifierDir,
+    scope: input.scope,
+    ...(input.now !== undefined ? { now: input.now } : {}),
+    comparisons: comparisonResults,
+  })
 }

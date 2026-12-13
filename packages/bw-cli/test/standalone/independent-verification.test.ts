@@ -1,0 +1,151 @@
+import assert from "node:assert/strict"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import path from "node:path"
+import test from "node:test"
+import type { TaskContract } from "../../src/contract.ts"
+import { createStandaloneRecorder } from "../../src/standalone/security.ts"
+import { runIndependentVerification } from "../../src/standalone/verifier.ts"
+
+const env = { ...process.env, PATH: process.env.PATH ?? process.env.Path }
+
+function contractWith(command: string): TaskContract {
+  return {
+    v: 1,
+    id: "ctr_verify00",
+    planId: "plan_x",
+    objective: "Check",
+    revision: 1,
+    allowedPaths: ["a.test.cjs"],
+    forbiddenPaths: [],
+    negativeRequirements: [],
+    criteria: [{ id: "works", statement: "works", required: true, status: "active", command }],
+    constraints: {},
+    approval: "approved",
+  } as unknown as TaskContract
+}
+
+function fixture(testBody: string, extra: Record<string, string> = {}) {
+  const root = mkdtempSync(path.join(tmpdir(), "bw-indep-verify-"))
+  const mk = (name: string, files: Record<string, string>) => {
+    const dir = path.join(root, name)
+    mkdirSync(dir, { recursive: true })
+    for (const [rel, content] of Object.entries(files)) {
+      writeFileSync(path.join(dir, rel), content)
+    }
+    return dir
+  }
+  const evidenceDir = path.join(root, "evidence")
+  mkdirSync(evidenceDir, { recursive: true })
+  const recorder = createStandaloneRecorder(evidenceDir, "run-1")
+  recorder.recordTool(
+    "after",
+    { id: "c1", tool: "run_command", sessionID: "run-1" },
+    { status: "completed" },
+  )
+  const evidenceFile = path.join(evidenceDir, "evidence.jsonl")
+  const baselineFile = path.join(root, "baseline.json")
+  writeFileSync(baselineFile, "{}\n")
+  return {
+    root,
+    evidenceFile,
+    baselineFile,
+    verifierDir: path.join(root, "verifier"),
+    baseDir: mk("base", { "a.test.cjs": testBody, ...extra }),
+    candDir: mk("candidate", { "a.test.cjs": testBody, ...extra }),
+    cleanup: () => rmSync(root, { recursive: true, force: true }),
+  }
+}
+
+const marker =
+  'const fs = require("node:fs");\n' +
+  'require("node:test")("marker", () => require("node:assert").equal(fs.existsSync("FIXED"), true))\n'
+
+test("BW-062/063: independent checker executes comparisons; fixed transition passes", async () => {
+  const f = fixture(marker)
+  try {
+    // Candidate gains the marker the identical test requires.
+    writeFileSync(path.join(f.candDir, "FIXED"), "")
+    const { report } = await runIndependentVerification({
+      evidenceFile: f.evidenceFile,
+      baselineFile: f.baselineFile,
+      verifierDir: f.verifierDir,
+      scope: "fixture",
+      contract: contractWith("node --test a.test.cjs"),
+      baseDir: f.baseDir,
+      candidateDir: f.candDir,
+      env,
+    })
+    assert.equal(report.verdict, "pass", JSON.stringify(report.findings))
+    assert.deepEqual(
+      report.comparisons?.map((c) => c.classification),
+      ["fixed"],
+    )
+  } finally {
+    f.cleanup()
+  }
+})
+
+test("BW-062/063: a regression classification fails the independent verdict", async () => {
+  const f = fixture(marker, { FIXED: "" })
+  try {
+    rmSync(path.join(f.candDir, "FIXED"))
+    const { report } = await runIndependentVerification({
+      evidenceFile: f.evidenceFile,
+      baselineFile: f.baselineFile,
+      verifierDir: f.verifierDir,
+      scope: "fixture",
+      contract: contractWith("node --test a.test.cjs"),
+      baseDir: f.baseDir,
+      candidateDir: f.candDir,
+      env,
+    })
+    assert.equal(report.verdict, "fail")
+    assert.deepEqual(
+      report.comparisons?.map((c) => c.classification),
+      ["regression"],
+    )
+  } finally {
+    f.cleanup()
+  }
+})
+
+test("BW-062/063: missing baseline keeps the verdict unverified even when comparisons pass", async () => {
+  const f = fixture(marker)
+  try {
+    writeFileSync(path.join(f.candDir, "FIXED"), "")
+    const { report } = await runIndependentVerification({
+      evidenceFile: f.evidenceFile,
+      verifierDir: f.verifierDir,
+      scope: "fixture",
+      contract: contractWith("node --test a.test.cjs"),
+      baseDir: f.baseDir,
+      candidateDir: f.candDir,
+      env,
+    })
+    assert.equal(report.verdict, "unverified")
+  } finally {
+    f.cleanup()
+  }
+})
+
+test("BW-062/063: inconclusive comparison (byte drift) never passes", async () => {
+  const f = fixture(marker)
+  try {
+    writeFileSync(path.join(f.candDir, "a.test.cjs"), marker + "// drift\n")
+    const { report } = await runIndependentVerification({
+      evidenceFile: f.evidenceFile,
+      baselineFile: f.baselineFile,
+      verifierDir: f.verifierDir,
+      scope: "fixture",
+      contract: contractWith("node --test a.test.cjs"),
+      baseDir: f.baseDir,
+      candidateDir: f.candDir,
+      env,
+    })
+    assert.notEqual(report.verdict, "pass")
+    assert.equal(report.verdict, "unverified")
+  } finally {
+    f.cleanup()
+  }
+})

@@ -34,6 +34,7 @@ import {
 } from "./contract-store.ts"
 import { renderActionCard } from "./action-card.ts"
 import { captureWorkspaceTreeDigest } from "./workspace-digest.ts"
+import { runIndependentVerification } from "./verifier.ts"
 import {
   attachManualReviews,
   exportProofBundle,
@@ -2362,12 +2363,12 @@ function handleContractCli(
   return 2
 }
 
-function handleProofCli(
+async function handleProofCli(
   subArgs: readonly string[],
   cwd: string,
   dataDir: string,
   io: TerminalIO,
-): number {
+): Promise<number> {
   const action = subArgs[0] ?? "show"
   const target = subArgs[1]
   if (action === "show") {
@@ -2598,7 +2599,59 @@ function handleProofCli(
     return 0
   }
 
-  io.writeError(`Unknown proof subcommand '${action}'. Use: show, verify, review.\n`)
+  if (action === "independent") {
+    // BW-062/063: `proof independent <baseDir> [--baseline <file>] [--candidate <dir>]`
+    // runs the independent checker: it executes BW-095 red/green comparisons
+    // itself (separate budget/evidence) against the active contract, then
+    // judges. baseDir is the frozen baseline tree; candidate defaults to cwd.
+    const baseDir = target
+    const readFlag = (flag: string): string | undefined => {
+      const idx = subArgs.indexOf(flag)
+      if (idx >= 0 && subArgs[idx + 1] !== undefined) return subArgs[idx + 1]
+      const eq = subArgs.find((a) => a.startsWith(`${flag}=`))
+      return eq === undefined ? undefined : eq.slice(flag.length + 1)
+    }
+    if (!baseDir) {
+      io.writeError(
+        "Usage: bashwink proof independent <baseDir> [--baseline <file>] [--candidate <dir>]\n",
+      )
+      return 2
+    }
+    let contract
+    try {
+      contract = loadActiveContract(dataDir, canonicalWorkspace(cwd))
+    } catch (err) {
+      io.writeError(`${err instanceof Error ? err.message : String(err)}\n`)
+      return 1
+    }
+    if (!contract) {
+      io.writeError(
+        "No active approved contract for this workspace; independent verification needs one.\n",
+      )
+      return 1
+    }
+    const candidateDir = readFlag("--candidate") ?? cwd
+    const baselineFile = readFlag("--baseline")
+    const verifierDir = path.join(dataDir, "verifier-reports")
+    const evidenceFile = path.join(dataDir, "evidence", "evidence.jsonl")
+    const { report, reportPath } = await runIndependentVerification({
+      evidenceFile,
+      ...(baselineFile !== undefined ? { baselineFile } : {}),
+      verifierDir,
+      scope: `independent:${contract.id}r${contract.revision}`,
+      contract,
+      baseDir: path.resolve(cwd, baseDir),
+      candidateDir: path.resolve(cwd, candidateDir),
+      env: process.env,
+    })
+    io.write(
+      `Independent verification: verdict=${report.verdict} comparisons=${(report.comparisons ?? []).map((c) => `${c.criterionId}:${c.classification}`).join(", ") || "none"} report=${reportPath}\n`,
+    )
+    for (const finding of report.findings) io.write(`  finding: ${finding}\n`)
+    return report.verdict === "pass" ? 0 : report.verdict === "fail" ? 1 : 3
+  }
+
+  io.writeError(`Unknown proof subcommand '${action}'. Use: show, verify, review, independent.\n`)
   return 2
 }
 
@@ -2806,7 +2859,7 @@ export async function runStandalone(
     }
     if (firstRaw === "proof") {
       ensurePaths(resolved)
-      return handleProofCli(argv.slice(1), cwd, resolved.data, io)
+      return await handleProofCli(argv.slice(1), cwd, resolved.data, io)
     }
     if (firstRaw === "evidence") {
       const sub = argv[1]
@@ -3717,7 +3770,7 @@ export async function runStandalone(
           return "continue"
         }
         if (cmdName === "proof") {
-          handleProofCli(["show", ...(cmdArgs ? [cmdArgs] : [])], cwd, resolved.data, io)
+          await handleProofCli(["show", ...(cmdArgs ? [cmdArgs] : [])], cwd, resolved.data, io)
           return "continue"
         }
         return "continue"

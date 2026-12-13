@@ -275,6 +275,7 @@ export function runMemoryCommand(argv: readonly string[], deps: MemoryCliDeps): 
           provenance: provenanceFor(cwd),
           approvedBy: "cli",
           evidence: [],
+          projectKey: identity.key,
         },
       )
       if (outcome.reason !== undefined) {

@@ -54,11 +54,13 @@ export interface ReviewContext {
   readonly evidence: readonly string[]
   readonly now?: string
   /**
-   * Project key the reviewer is acting for. Candidates stamped with a
-   * different project (or unstamped legacy candidates) are skipped, never
-   * adopted — batch review cannot reassign foreign failures.
+   * R3-005 (round-1): project key the reviewer is acting for — MANDATORY.
+   * An omitted context must never silently disable ownership checks:
+   * candidates stamped with a different project (or unstamped legacy
+   * candidates) are skipped, never adopted, for every action including
+   * reject — batch review cannot reassign foreign failures.
    */
-  readonly projectKey?: string
+  readonly projectKey: string
 }
 
 export interface BatchResult {
@@ -171,7 +173,8 @@ export function applyDecision(
   // Project boundary (defense in depth at the review core): a candidate whose
   // stamped project differs from the review context — or with no stamp at
   // all — can never be decided here, including rejection (R3-005).
-  if (context.projectKey !== undefined && candidate.projectKey !== context.projectKey) {
+  // projectKey is REQUIRED on ReviewContext; this is now unconditional.
+  if (candidate.projectKey !== context.projectKey) {
     return {
       queue,
       store,
@@ -262,6 +265,12 @@ export function deleteMemory(store: MemoryStore, id: string): MemoryStore {
   return { version: store.version, memories: store.memories.filter((memory) => memory.id !== id) }
 }
 
+/** R3-006: canonical UTC numeric expiry check. Unparseable expiries are expired. */
+export function expiryInFuture(expiresAt: string): boolean {
+  const t = Date.parse(expiresAt)
+  return !Number.isNaN(t) && t > Date.now()
+}
+
 /**
  * What retrieval is allowed to see: reviewed or trusted records for this scope. Unverified
  * (never reviewed) records, superseded copies, and contradicted records (BW-025: both
@@ -276,7 +285,9 @@ export function retrievableMemories(
     (memory) =>
       // BW-025 expiry on the active JSON recall path: expired records never
       // enter recall (enforced here, not assumed from the SQLite prototype).
-      (memory.expiresAt === undefined || memory.expiresAt > new Date().toISOString()) &&
+      // R3-006 (round-1): numeric canonical-UTC expiry compare — string
+      // comparison breaks on non-Z offsets. Unparseable = expired.
+      (memory.expiresAt === undefined || expiryInFuture(memory.expiresAt)) &&
       scopeMatches(memory.scope, identity) &&
       memory.superseded !== true &&
       memory.conflict !== true &&

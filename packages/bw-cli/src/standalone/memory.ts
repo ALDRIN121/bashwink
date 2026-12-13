@@ -395,14 +395,16 @@ export function parseMemoryStore(
       updatedAt: asString(record["updatedAt"], createdAt),
       ...(record["superseded"] === true ? { superseded: true } : {}),
       ...(record["conflict"] === true ? { conflict: true } : {}),
-      // R3-006: expiry must survive persistence. A malformed expiry can never
-      // become indefinitely valid: it is normalized to already-expired.
+      // R3-006 (round-1): expiry must survive persistence AND compare
+      // canonically. Valid expiries normalize to canonical UTC ISO; a
+      // malformed expiry can never become indefinitely valid — it is
+      // normalized to already-expired.
       ...(record["expiresAt"] !== undefined
         ? {
             expiresAt:
               typeof record["expiresAt"] === "string" &&
               !Number.isNaN(Date.parse(record["expiresAt"]))
-                ? record["expiresAt"]
+                ? new Date(record["expiresAt"]).toISOString()
                 : "1970-01-01T00:00:00.000Z",
           }
         : {}),

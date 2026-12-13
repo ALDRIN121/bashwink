@@ -82,12 +82,24 @@ test("R3-002: native WorkspaceBaseline snapshot supports genuine red-to-green", 
       criteria: [{ id: "example", statement: "passes", command: "node --test a.test.cjs" }],
     })
     const contract = approveActiveContract(dirs.data, candidateDir, "fixture")
+    const range = evidenceRangeOf(path.join(evidenceDir, "evidence.jsonl"))
     const { report } = await runIndependentVerification({
       evidenceFile: path.join(evidenceDir, "evidence.jsonl"),
       baselineFile,
       verifierDir: path.join(root, "verifier"),
       scope: "fixture",
       contract,
+      runBinding: {
+        runId: "r1",
+        workspace: candidateDir,
+        contractId: contract.id,
+        contractRevision: contract.revision,
+        ...(captureWorkspaceTreeDigest(candidateDir).digest !== undefined
+          ? { finalTreeDigest: captureWorkspaceTreeDigest(candidateDir).digest }
+          : {}),
+        evidenceEntries: range.entries,
+        evidencePrefixDigest: range.prefixDigest,
+      },
       baseDir,
       candidateDir,
       env: { ...process.env, PATH: process.env.PATH ?? process.env.Path },
@@ -425,6 +437,138 @@ test("R3-007/BW-022: completed run extracts a review-only procedure candidate; f
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
+})
+
+test("R3-005: review ownership is mandatory — foreign candidates skipped for every action", async () => {
+  const { enqueue, reviewBatch, emptyQueue } = await import("../../src/standalone/memory-review.ts")
+  const NOW = new Date().toISOString()
+  const future = new Date(Date.now() + 3600_000).toISOString()
+  // Foreign candidate (stamped project B) reviewed under project A context.
+  let queue = enqueue(
+    emptyQueue(),
+    [
+      {
+        kind: "convention",
+        subject: "foreign",
+        content: "belongs to B",
+        sources: [{ kind: "message", ref: "x" }],
+        proposedAt: NOW,
+      },
+    ],
+    NOW,
+    { projectKey: "project-b", workspace: "/tmp/b" },
+  )
+  const ctx = {
+    scope: "project-a",
+    provenance: {
+      branch: null,
+      commit: null,
+      capturedAt: NOW,
+      sourceFiles: [],
+      hashes: {},
+    },
+    approvedBy: "fixture",
+    evidence: ["e"],
+    projectKey: "project-a",
+  }
+  const id = queue.candidates[0]!.id
+  const accept = reviewBatch(queue, emptyMemoryStore(), [{ id, action: "accept" }], ctx)
+  assert.equal(accept.accepted.length, 0, "foreign candidate accepted")
+  assert.equal(accept.skipped.length, 1)
+  const reject = reviewBatch(queue, emptyMemoryStore(), [{ id, action: "reject" }], ctx)
+  assert.equal(reject.queue.candidates.length, 1, "foreign candidate rejectable cross-project")
+  assert.equal(reject.skipped.length, 1)
+  // Same-project candidate under its own context decides normally.
+  queue = enqueue(
+    emptyQueue(),
+    [
+      {
+        kind: "convention",
+        subject: "own",
+        content: "belongs to A",
+        sources: [{ kind: "message", ref: "x" }],
+        proposedAt: NOW,
+      },
+    ],
+    NOW,
+    { projectKey: "project-a", workspace: "/tmp/a" },
+  )
+  const own = reviewBatch(
+    queue,
+    emptyMemoryStore(),
+    [{ id: queue.candidates[0]!.id, action: "accept" }],
+    ctx,
+  )
+  assert.equal(own.accepted.length, 1)
+  void future
+})
+
+test("R3-006: non-Z offset expiry compares canonically after persistence", () => {
+  const identity = resolveProjectIdentity(process.cwd())
+  const now = new Date()
+  const mk = (expiresAt: string) => {
+    const rec = addMemory(emptyMemoryStore(), {
+      kind: "convention",
+      scope: identity.key,
+      subject: `exp-${expiresAt}`,
+      content: "x",
+      provenance: {
+        branch: null,
+        commit: null,
+        capturedAt: now.toISOString(),
+        sourceFiles: [],
+        hashes: {},
+      },
+      now: now.toISOString(),
+    }).record
+    return { ...rec, trust: "reviewed" as const, expiresAt }
+  }
+  // Express an instant in +05:30 wall-clock form (digits shifted by +5:30).
+  const inOffset = (t: number) => new Date(t + 5.5 * 3600_000).toISOString().replace("Z", "+05:30")
+  const offsetFuture = inOffset(now.getTime() + 3600_000)
+  const offsetPast = inOffset(now.getTime() - 3600_000)
+  const s1 = addMemory(emptyMemoryStore(), {
+    kind: "convention",
+    scope: identity.key,
+    subject: "exp-future",
+    content: "x",
+    provenance: {
+      branch: null,
+      commit: null,
+      capturedAt: now.toISOString(),
+      sourceFiles: [],
+      hashes: {},
+    },
+    now: now.toISOString(),
+  })
+  const s2 = addMemory(s1.store, {
+    kind: "convention",
+    scope: identity.key,
+    subject: "exp-past",
+    content: "x",
+    provenance: {
+      branch: null,
+      commit: null,
+      capturedAt: now.toISOString(),
+      sourceFiles: [],
+      hashes: {},
+    },
+    now: now.toISOString(),
+  })
+  const store = {
+    ...s2.store,
+    memories: s2.store.memories.map((m) => ({
+      ...m,
+      trust: "reviewed" as const,
+      expiresAt: m.subject === "exp-future" ? offsetFuture : offsetPast,
+    })),
+  }
+  void mk
+  const parsed = parseMemoryStore(store)
+  assert.ok(parsed.ok, parsed.ok ? "" : parsed.reason)
+  const kept = retrievableMemories(parsed.store, identity)
+  assert.equal(kept.length, 1, "offset expiries must compare by instant, not string")
+  assert.ok(kept[0]!.expiresAt!.endsWith("Z"), "expiry normalized to canonical UTC")
 })
 
 test("R3-006: batch acceptance stamps per-note provenance (alpha edit keeps beta)", () => {

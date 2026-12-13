@@ -9,7 +9,12 @@ import {
   approveActiveContract,
   createStandaloneContract,
 } from "../../src/standalone/contract-store.ts"
-import { createStandaloneRecorder, isWorkspaceTrusted } from "../../src/standalone/security.ts"
+import {
+  createStandaloneRecorder,
+  evidenceRangeOf,
+  isWorkspaceTrusted,
+} from "../../src/standalone/security.ts"
+import { captureWorkspaceTreeDigest } from "../../src/standalone/workspace-digest.ts"
 import { compareVerificationTrees } from "../../src/standalone/verification-plan.ts"
 import { runIndependentVerification } from "../../src/standalone/verifier.ts"
 import type { TaskContract } from "../../src/contract.ts"
@@ -68,6 +73,20 @@ function fixture(valueBase: unknown, valueCandidate: unknown, command = "node --
     verifierDir: path.join(root, "verifier"),
     env,
     contractFor,
+    // R3-004 (round-1): acceptance requires a valid run binding. The
+    // binding is sealed over this fixture's evidence range and the
+    // candidate's CURRENT tree digest (computed per call).
+    bindingFor: (contract: { id: string; revision: number }) => ({
+      runId: "run-1",
+      workspace: candidateDir,
+      contractId: contract.id,
+      contractRevision: contract.revision,
+      ...(captureWorkspaceTreeDigest(candidateDir).digest !== undefined
+        ? { finalTreeDigest: captureWorkspaceTreeDigest(candidateDir).digest }
+        : {}),
+      evidenceEntries: evidenceRangeOf(path.join(evidenceDir, "evidence.jsonl")).entries,
+      evidencePrefixDigest: evidenceRangeOf(path.join(evidenceDir, "evidence.jsonl")).prefixDigest,
+    }),
     cleanup: () => rmSync(root, { recursive: true, force: true }),
   }
 }
@@ -89,6 +108,7 @@ test("RECHECK2: verification grants NO persistent trust to either tree", async (
       verifierDir: f.verifierDir,
       scope: "fixture",
       contract,
+      runBinding: f.bindingFor(contract),
       baseDir: f.baseDir,
       candidateDir: f.candidateDir,
       env: f.env,
@@ -116,6 +136,7 @@ test("RECHECK2: empty comparison set never passes (unmapped command)", async () 
       verifierDir: f.verifierDir,
       scope: "fixture",
       contract,
+      runBinding: f.bindingFor(contract),
       baseDir: f.baseDir,
       candidateDir: f.candidateDir,
       env: f.env,
@@ -160,6 +181,7 @@ test("RECHECK2: still-failing required test is not an accepted pass", async () =
       verifierDir: f.verifierDir,
       scope: "fixture",
       contract,
+      runBinding: f.bindingFor(contract),
       baseDir: f.baseDir,
       candidateDir: f.candidateDir,
       env: f.env,
@@ -193,6 +215,7 @@ test("RECHECK2: required criterion without comparison accounting never passes", 
       verifierDir: f.verifierDir,
       scope: "fixture",
       contract,
+      runBinding: f.bindingFor(contract),
       baseDir: f.baseDir,
       candidateDir: f.candidateDir,
       env: f.env,
@@ -282,6 +305,7 @@ test("RECHECK3: absent and unfrozen baselines block dispatch (preflight)", async
       verifierDir: f.verifierDir,
       scope: "fixture",
       contract,
+      runBinding: f.bindingFor(contract),
       baseDir: f.baseDir,
       candidateDir: f.candidateDir,
       env: f.env,
@@ -300,6 +324,7 @@ test("RECHECK3: absent and unfrozen baselines block dispatch (preflight)", async
       verifierDir: f.verifierDir,
       scope: "fixture",
       contract,
+      runBinding: f.bindingFor(contract),
       baseDir: f.baseDir,
       candidateDir: f.candidateDir,
       env: f.env,

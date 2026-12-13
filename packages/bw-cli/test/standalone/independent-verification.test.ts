@@ -5,7 +5,8 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import test from "node:test"
 import type { TaskContract } from "../../src/contract.ts"
-import { createStandaloneRecorder } from "../../src/standalone/security.ts"
+import { createStandaloneRecorder, evidenceRangeOf } from "../../src/standalone/security.ts"
+import { captureWorkspaceTreeDigest } from "../../src/standalone/workspace-digest.ts"
 import { runIndependentVerification } from "../../src/standalone/verifier.ts"
 
 const env = { ...process.env, PATH: process.env.PATH ?? process.env.Path }
@@ -62,6 +63,18 @@ function fixture(testBody: string, extra: Record<string, string> = {}) {
     baseDir,
     candDir: mk("candidate", { "a.test.cjs": testBody, ...extra }),
     cleanup: () => rmSync(root, { recursive: true, force: true }),
+    // R3-004: a run binding over this fixture's sealed evidence range.
+    bindingFor: (contract: { id: string; revision: number }, candidateDir: string) => ({
+      runId: "fixture-run",
+      workspace: candidateDir,
+      contractId: contract.id,
+      contractRevision: contract.revision,
+      ...(captureWorkspaceTreeDigest(candidateDir).digest !== undefined
+        ? { finalTreeDigest: captureWorkspaceTreeDigest(candidateDir).digest }
+        : {}),
+      evidenceEntries: evidenceRangeOf(evidenceFile).entries,
+      evidencePrefixDigest: evidenceRangeOf(evidenceFile).prefixDigest,
+    }),
   }
 }
 
@@ -80,6 +93,7 @@ test("BW-062/063: independent checker executes comparisons; fixed transition pas
       verifierDir: f.verifierDir,
       scope: "fixture",
       contract: contractWith("node --test a.test.cjs"),
+      runBinding: f.bindingFor(contractWith("node --test a.test.cjs"), f.candDir),
       baseDir: f.baseDir,
       candidateDir: f.candDir,
       env,
@@ -105,6 +119,7 @@ test("BW-062/063: a regression classification fails the independent verdict", as
       verifierDir: f.verifierDir,
       scope: "fixture",
       contract: contractWith("node --test a.test.cjs"),
+      runBinding: f.bindingFor(contractWith("node --test a.test.cjs"), f.candDir),
       baseDir: f.baseDir,
       candidateDir: f.candDir,
       env,
@@ -129,6 +144,7 @@ test("BW-062/063: missing baseline keeps the verdict unverified even when compar
       verifierDir: f.verifierDir,
       scope: "fixture",
       contract: contractWith("node --test a.test.cjs"),
+      runBinding: f.bindingFor(contractWith("node --test a.test.cjs"), f.candDir),
       baseDir: f.baseDir,
       candidateDir: f.candDir,
       env,
@@ -150,6 +166,7 @@ test("BW-062/063: inconclusive comparison (byte drift) never passes", async () =
       verifierDir: f.verifierDir,
       scope: "fixture",
       contract: contractWith("node --test a.test.cjs"),
+      runBinding: f.bindingFor(contractWith("node --test a.test.cjs"), f.candDir),
       baseDir: f.baseDir,
       candidateDir: f.candDir,
       env,

@@ -321,6 +321,75 @@ export function freezeVerificationSnapshot(
   }
 }
 
+/**
+ * R3-002 (round-1): derive the protected test-dependency closure — the
+ * static relative-import graph rooted at the pinned test files. Bounded
+ * (depth + fanout), cycle-safe, extension-resolving. Dynamic or unresolved
+ * specifiers are reported as uncertain rather than silently dropped.
+ * The verifier intersects this closure with the baseline's declared
+ * protected list and the approved contract scope: dependencies inside the
+ * approved change scope are the implementation under verification; those
+ * outside it (assertion helpers, fixtures) must stay byte-identical.
+ */
+export function deriveTestDependencyClosure(
+  treeDir: string,
+  testPaths: readonly string[],
+): { files: string[]; uncertain: string[] } {
+  const found = new Set<string>()
+  const uncertain: string[] = []
+  const queue: Array<{ rel: string; depth: number }> = testPaths.map((rel) => ({ rel, depth: 0 }))
+  const seen = new Set<string>()
+  const exts = [
+    "",
+    ".cjs",
+    ".js",
+    ".mjs",
+    ".ts",
+    ".mts",
+    "/index.cjs",
+    "/index.js",
+    "/index.mjs",
+    "/index.ts",
+  ]
+  while (queue.length > 0 && found.size < 256) {
+    const { rel, depth } = queue.shift()!
+    if (seen.has(rel)) continue
+    seen.add(rel)
+    const full = path.join(treeDir, rel)
+    if (!existsSync(full)) continue
+    let text: string
+    try {
+      text = readFileSync(full, "utf8")
+    } catch {
+      continue
+    }
+    const specs = new Map<string, string>()
+    for (const m of text.matchAll(/require\(\s*["']([^"']+)["']\s*\)/g)) specs.set(m[1]!, "require")
+    for (const m of text.matchAll(/(?:import|export)\s+(?:[^"']*?\s+from\s+)?["']([^"']+)["']/g))
+      specs.set(m[1]!, "import")
+    if (/import\(\s*[^"']/.test(text)) uncertain.push(`${rel}: dynamic import`)
+    for (const spec of specs.keys()) {
+      if (!spec.startsWith(".")) continue
+      const baseRel = path.posix.normalize(path.posix.join(path.posix.dirname(rel), spec))
+      let resolved: string | undefined
+      for (const ext of exts) {
+        const cand = ext === "" ? baseRel : `${baseRel}${ext}`
+        if (existsSync(path.join(treeDir, cand))) {
+          resolved = cand
+          break
+        }
+      }
+      if (resolved === undefined) {
+        uncertain.push(`${rel}: unresolved '${spec}'`)
+        continue
+      }
+      found.add(resolved)
+      if (depth < 8) queue.push({ rel: resolved, depth: depth + 1 })
+    }
+  }
+  return { files: [...found].sort(), uncertain }
+}
+
 export function planCriterionComparisons(
   contract: TaskContract,
   baseDir: string,
@@ -515,6 +584,22 @@ export async function runIndependentVerification(
             }
           }
         }
+        // R3-002 (round-1): EVERY declared frozen file must match the base
+        // tree — a partial/stale snapshot that silently omits drifted inputs
+        // is not a frozen baseline. Missing declared files fail preflight.
+        for (const [rel, frozen] of Object.entries(frozenFiles)) {
+          const baseFile = path.join(input.baseDir, rel)
+          if (!existsSync(baseFile)) {
+            preflight.push(`declared baseline file '${rel}' is absent in the base tree`)
+            continue
+          }
+          const actual = createHash("sha256").update(readFileSync(baseFile)).digest("hex")
+          if (actual !== frozen) {
+            preflight.push(
+              `baseline digest for declared file '${rel}' does not match the base tree`,
+            )
+          }
+        }
       }
     } catch {
       preflight.push("baseline artifact is not valid JSON")
@@ -523,6 +608,14 @@ export async function runIndependentVerification(
   const evidenceCheck = verifyEvidenceFile(input.evidenceFile)
   if (!evidenceCheck.ok) preflight.push(`evidence chain is not verifiable: ${evidenceCheck.reason}`)
   else if (evidenceCheck.entries === 0) preflight.push("evidence contains no entries")
+  // R3-004 (round-1 tightening): an unbound verification can produce
+  // diagnostic comparisons but can NEVER earn an acceptance pass. Without a
+  // selected run there is nothing to attribute the verdict to.
+  if (input.runBinding === undefined) {
+    preflight.push(
+      "no run binding supplied: verification without a selected run cannot produce an acceptance verdict",
+    )
+  }
   // R3-004: run binding — the verification must judge THIS run on THIS tree
   // with THIS run's evidence range. A later edit, another project's run, or
   // a merely nonempty shared ledger can never earn the verdict.
@@ -544,10 +637,43 @@ export async function runIndependentVerification(
       preflight.push("evidence does not contain the run's sealed evidence range")
     }
   }
+  // R3-002 (round-1): derive the protected test-dependency closure BEFORE
+  // the preflight return so closure uncertainty blocks dispatch.
+  const derivedClosure = deriveTestDependencyClosure(
+    input.baseDir,
+    plansAll.flatMap((p) => p.testPaths),
+  )
+  if (derivedClosure.uncertain.length > 0) {
+    preflight.push(
+      `test-dependency closure is uncertain: ${derivedClosure.uncertain.slice(0, 3).join("; ")}`,
+    )
+  }
   if (preflight.length > 0) return unverifiedReport(preflight)
 
   const maxComparisons = input.maxComparisons ?? 16
   const allPlans = plansAll
+  // R3-002 (round-1): effective protected set = baseline-declared protected
+  // ∪ derived test-dependency closure, MINUS files inside the approved
+  // contract scope that actually changed between the trees (the
+  // implementation under verification). Assertion helpers outside the
+  // approved scope stay protected even if the candidate rewrote them.
+  const allowed = new Set(input.contract.allowedPaths ?? [])
+  const changedInScope = new Set<string>()
+  for (const rel of [...frozenProtectedPaths, ...derivedClosure.files]) {
+    if (!allowed.has(rel)) continue
+    const b = path.join(input.baseDir, rel)
+    const c = path.join(input.candidateDir, rel)
+    const bd = existsSync(b)
+      ? createHash("sha256").update(readFileSync(b)).digest("hex")
+      : undefined
+    const cd = existsSync(c)
+      ? createHash("sha256").update(readFileSync(c)).digest("hex")
+      : undefined
+    if (bd !== cd) changedInScope.add(rel)
+  }
+  const effectiveProtected: string[] = [
+    ...new Set([...frozenProtectedPaths, ...derivedClosure.files]),
+  ].filter((p) => !changedInScope.has(p))
   const plans = allPlans.slice(0, maxComparisons)
   const comparisonResults: {
     criterionId: string
@@ -562,7 +688,7 @@ export async function runIndependentVerification(
       // in the baseline) require byte-identity across trees. Files merely
       // present in the frozen snapshot are base-drift-checked only — the
       // implementation under verification may legitimately change.
-      protectedPaths: frozenProtectedPaths.filter((p) => !plan.testPaths.includes(p)),
+      protectedPaths: effectiveProtected.filter((p) => !plan.testPaths.includes(p)),
       command: plan.command,
       baseDir: plan.baseDir,
       candidateDir: plan.candidateDir,

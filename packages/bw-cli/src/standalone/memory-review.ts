@@ -218,7 +218,9 @@ export function deleteMemory(store: MemoryStore, id: string): MemoryStore {
 
 /**
  * What retrieval is allowed to see: reviewed or trusted records for this scope. Unverified
- * (never reviewed) records and superseded copies never enter a prompt.
+ * (never reviewed) records, superseded copies, and contradicted records (BW-025: both
+ * sides of a live conflict) never enter a prompt. When the workspace branch is known
+ * (BW-068), records captured on a different branch are not recalled as current facts.
  */
 export function retrievableMemories(
   store: MemoryStore,
@@ -228,6 +230,18 @@ export function retrievableMemories(
     (memory) =>
       scopeMatches(memory.scope, identity) &&
       memory.superseded !== true &&
-      (memory.trust === "reviewed" || memory.trust === "trusted"),
+      memory.conflict !== true &&
+      (memory.trust === "reviewed" || memory.trust === "trusted") &&
+      branchAllowsRecall(memory, identity.branch),
   )
+}
+
+function branchAllowsRecall(
+  memory: MemoryRecord,
+  currentBranch: string | null | undefined,
+): boolean {
+  if (currentBranch === undefined || currentBranch === null) return true
+  const captured = memory.provenance.branch
+  if (captured === null || captured === undefined) return true
+  return captured === currentBranch
 }

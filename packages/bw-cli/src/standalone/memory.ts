@@ -81,6 +81,12 @@ export interface RepoIdentity {
   readonly remote?: string
   readonly root: string
   readonly aliases: readonly string[]
+  /**
+   * Current branch of the workspace at retrieval time (BW-068). When known,
+   * memories recorded on a different branch are not recalled as current code
+   * facts; they remain browsable via `memory list`.
+   */
+  readonly branch?: string | null
 }
 
 export type MemoryParseResult =
@@ -101,6 +107,17 @@ export interface AddMemoryResult {
   readonly record: MemoryRecord
   /** True when this write revealed a disagreement; both records are marked. */
   readonly conflict: boolean
+  /** BW-025: audit events describing supersession/conflict outcomes of this write. */
+  readonly auditEvents: readonly MemoryAuditEvent[]
+}
+
+export interface MemoryAuditEvent {
+  /** BW-025 audit trail: what happened to which record, and when. */
+  readonly at: string
+  readonly kind: "superseded" | "conflict" | "added"
+  readonly subject: string
+  readonly memoryId: string
+  readonly detail?: string
 }
 
 // --- scope resolution -------------------------------------------------------------------------
@@ -160,6 +177,7 @@ export function resolveRepoScope(input: {
   readonly root: string
   readonly remote?: string
   readonly aliases?: readonly string[]
+  readonly branch?: string | null
 }): RepoIdentity {
   const remote = normalizeRemoteUrl(input.remote)
   const aliases = (input.aliases ?? [])
@@ -172,6 +190,7 @@ export function resolveRepoScope(input: {
     ...(remote === undefined ? {} : { remote }),
     root,
     aliases,
+    ...(input.branch !== undefined ? { branch: input.branch } : {}),
   }
 }
 
@@ -431,10 +450,31 @@ export function addMemory(store: MemoryStore, input: NewMemoryInput): AddMemoryR
         : memory,
   )
 
+  // BW-025: record supersession/conflict decisions in an audit trail so a
+  // reviewer can see why an entry stopped (or failed) to be preferred.
+  const auditEvents: MemoryAuditEvent[] = [
+    { at: now, kind: "added", subject: input.subject, memoryId: record.id },
+    ...supersedable.map((candidate) => ({
+      at: now,
+      kind: "superseded" as const,
+      subject: input.subject,
+      memoryId: candidate.id,
+      detail: `superseded by ${record.id} (identical content)`,
+    })),
+    ...conflicts.map((candidate) => ({
+      at: now,
+      kind: "conflict" as const,
+      subject: input.subject,
+      memoryId: candidate.id,
+      detail: `contradicted by ${record.id} (different content); neither side is preferred`,
+    })),
+  ]
+
   return {
     store: { version: store.version, memories: [...memories, record] },
     record,
     conflict: conflicts.length > 0,
+    auditEvents,
   }
 }
 

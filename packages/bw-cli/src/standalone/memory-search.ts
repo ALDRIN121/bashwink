@@ -11,6 +11,7 @@ import {
   type RepoIdentity,
 } from "./memory.ts"
 import { retrievableMemories } from "./memory-review.ts"
+import { detectGitBranch } from "./session.ts"
 import { rankSemanticMemories } from "./memory-semantic.ts"
 import type { ContextProvider } from "./types.ts"
 
@@ -100,9 +101,11 @@ export function createMemoryContextProvider(
         encoding: "utf8",
         timeout: 5000,
       })
+      const branch = detectGitBranch(workspace)
       const identity = resolveRepoScope({
         root: workspace,
         ...(remote.status === 0 && remote.stdout.trim() ? { remote: remote.stdout.trim() } : {}),
+        ...(branch !== undefined ? { branch } : {}),
       })
       const parsed = readMemoryStore(memoryStorePath(dataDir))
       if (!parsed.ok) return []

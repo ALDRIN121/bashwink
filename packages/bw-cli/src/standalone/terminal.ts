@@ -32,6 +32,7 @@ import {
   renderContractSummary,
   reviseActiveContract,
 } from "./contract-store.ts"
+import { renderActionCard } from "./action-card.ts"
 import { captureWorkspaceTreeDigest } from "./workspace-digest.ts"
 import {
   attachManualReviews,
@@ -4269,6 +4270,25 @@ export async function runStandalone(
                         const cleanPatch = sanitizeTerminalText(
                           sanitizeSecretText(req.prepared.diffPreview, cred.secret),
                         )
+                        // BW-096: accessible risk notice before the decision. Plain text;
+                        // identical at every width and under NO_COLOR.
+                        for (const line of renderActionCard(
+                          {
+                            level: req.level ?? "yellow",
+                            ...(req.risk ? { risk: req.risk } : {}),
+                            tool: "edit_file",
+                            target: sanitizeTerminalText(
+                              sanitizeSecretText(req.prepared.relativePath, cred.secret),
+                            ),
+                            purpose: sanitizeTerminalText(
+                              sanitizeSecretText(req.purpose ?? "", cred.secret),
+                            ),
+                            reasons: req.reason ? [req.reason] : [],
+                          },
+                          terminalCols(io),
+                        )) {
+                          io.write(`  ${line}\n`)
+                        }
                         renderEditPreview(
                           io,
                           cleanPatch,
@@ -4314,6 +4334,25 @@ export async function runStandalone(
                           cred.secret,
                         ),
                       )
+                      // BW-096: accessible risk notice before the decision.
+                      for (const line of renderActionCard(
+                        {
+                          level: req.level ?? "yellow",
+                          ...(req.risk ? { risk: req.risk } : {}),
+                          tool: "run_command",
+                          purpose: sanitizeTerminalText(
+                            sanitizeSecretText(req.purpose ?? "", cred.secret),
+                          ),
+                          commandLine: cmdLine,
+                          cwd: sanitizeTerminalText(
+                            sanitizeSecretText(req.prepared.cwd, cred.secret),
+                          ),
+                          reasons: req.reason ? [req.reason] : [],
+                        },
+                        terminalCols(io),
+                      )) {
+                        io.write(`  ${line}\n`)
+                      }
                       io.write(
                         `\n  ${style.yellow("┃")} ${style.bold("$")} ${style.bold(cmdLine)}\n`,
                       )

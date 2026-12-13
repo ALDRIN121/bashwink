@@ -2300,3 +2300,56 @@ New test files: `manual-review.test.ts` (bound/wrong-run/wrong-revision/wrong-tr
 End-to-end CLI check (scratch harness, real `runTask` + `runStandalone` dispatch): a run with an unbound manual criterion starts `done_unverified`; `proof review --verdict pass` records, re-seals v2 and upgrades to `verified` with attribution; `--verdict fail` on a second run leaves the claim `done_unverified` with the criterion `failed`. The evidence chain remains unkeyed (detects edited exports, not an owner rewriting the whole log) and the workspace digest still refuses symlinks/oversize/incomplete scans, which can leave ordinary projects `done_unverified` — fail-safe by design.
 
 **Phase 3 gate evaluation (2026-12-13):** BW-092 criterion — met locally (missing/unrelated/filtered/stale/substituted proof cannot verify; BW-095's generated-test binding remains open). BW-093 criterion — met locally (zero effects while planning; scope/check changes invalidate approvals; stale approvals cannot launch work). BW-094 criterion — met locally at the policy + dispatch layer (five-mode matrix enforced before dispatch with backend call counts; hard denials have no override; Guardian cannot exceed policy); BW-096's accessible severity/purpose presentation remains open. Memory freshness, verifier isolation, baseline-versus-candidate comparison and ImpactMap criteria are **not met** — the gate stays open. Cross-platform and live-provider qualification remain open for the whole phase.
+
+## 2026-12-14 — Phase 3 audit corrective pass + recheck (local, darwin-arm64)
+
+Branch `phase3-audit-fixes-2026-12-14` from `14edb78`. Two independent audits
+(`audit/phase3-2026-12-14`, `audit/phase3-recheck-2026-12-14`) reproduced, then
+the fixes below closed each finding with a permanent regression test.
+
+- **BW-092 false verification.** Affirmative-evidence rule for recognized test
+  runners in producer AND offline verifier (`test-results.ts`, sealed observed
+  counts): skipped-only/TODO-only/filtered-to-zero suites fail the check.
+  Recheck fixes: dot-reporter/unparsed output records `observedUnparsed` and
+  fails; Jest segment counts read independently (was reading the skipped group
+  as passes); TAP ok-line/skipped+todo counting corrected; manual review
+  requires an intact original seal for all receipts and a live-digest scope
+  (`current` may upgrade, `historical` never can).
+- **BW-093 plan enforcement.** Stored approved revision is the scope source
+  (caller copies must match exactly); plan request cap binds as strictest
+  limit; failed resume latches with zero provider calls, successful approve
+  clears the latch (PTY-verified); rejections persist and invalidate;
+  revise keeps id/revision lineage; summary shows budget/exclusions/risks/steps.
+- **BW-094 Guardian integrity.** Live-byte fingerprint revalidation refuses
+  dispatch after changes during approval; unknown commands classify high;
+  BLOCKED (block/blocked, never prompts) separated from human-only HIGH
+  (ask/red); saved rules no longer skip manual prompts (documented migration).
+- **BW-095 reproducible verification.** Cause-aware comparator through the
+  authorized backend (`prepareRunCommand` + `runWithBackend`) with scrubbed
+  env, timeouts, cancellation; byte identity before dispatch; setup errors and
+  differing causes classify inconclusive; `fixed` requires an identified
+  assertion cause; criterion→comparison mapping in `planCriterionComparisons`.
+- **BW-062/063 independent verification.** Structured verdict (pass requires
+  verifiable chain + non-empty evidence + baseline artifact); checker executes
+  BW-095 comparisons itself under a separate budget; `proof independent` CLI.
+- **BW-064 governor.** High-risk changed files require independent evidence +
+  explicit user confirmation before any `verified` claim (auth fixture test).
+- **BW-065 ReviewPack.** Every claim links to evidence/output/manual review or
+  is explicitly unverified; proof/verifier disagreements surface as risks.
+- **BW-096 notices.** Plain-text LOW/MEDIUM/HIGH/BLOCKED cards at 40/80/120
+  columns for prompted, automatic, and blocked actions.
+- **Memory (BW-025/068/069/070/071/029).** Contradicted records excluded from
+  recall with a supersession audit trail; branch-aware recall; source-hash
+  freshness on the active JSON path; verified-failure promotion gate;
+  total deletion (store + queue); scrubbed explicit `memory export`
+  (canary-tested); ImpactMap with stated uncertainty.
+- **BW-026/027 skills.** Proposal engine (≥2 origin runs, immutable proposals,
+  explicit evidence-bearing acceptance) and untrusted-by-default trust with
+  untrusted-boundary rendering.
+
+Register reconciliation: `verify_bashwink_docs.py` now rejects Done tasks with
+unfinished dependencies. BW-028 (10-case second-session benchmark fixture) and
+BW-077 (skill evaluation gate harness) remain **Not started**; the installed
+Phase 3 CSV PTY flow and hosted clean-machine qualification remain open, so
+the Phase 3 gate stays **open** on those items. Historical entries above are
+preserved; superseded claims are labelled by their own revision sections.

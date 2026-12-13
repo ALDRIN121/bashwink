@@ -27,6 +27,7 @@ import {
   verifyProofPack,
 } from "./proof.ts"
 import { captureWorkspaceTreeDigest } from "./workspace-digest.ts"
+import { isTestRunnerInvocation, parseObservedTestResults } from "./test-results.ts"
 import { complete as defaultComplete, ProviderRequestError } from "./provider.ts"
 import { planScopePaths, verifyPlanForContract, type PlanDraft } from "./planner.ts"
 import {
@@ -2544,6 +2545,13 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
 
           const succeeded =
             !backendUncertain && !run.cancelled && !run.timedOut && run.exitCode === 0
+          // Audit BW-092: a recognized test runner exiting 0 is not proof anything ran.
+          // Parse the runner's own summary; a skipped/TODO/filtered-to-zero suite
+          // records non-affirmative observed results so proof building cannot pass it.
+          const observedResults =
+            succeeded && isTestRunnerInvocation(prep.prepared.command, prep.prepared.args)
+              ? parseObservedTestResults(run.output)
+              : null
           const zeroTestsDetected =
             succeeded &&
             /(?:\b0\s+(?:tests?|specs?|suites?|examples?|files?)\b|\b(?:tests?|examples?|specs?)\s*[:=]?\s*0\b|\bno tests found\b|\bcollected\s+0\s+(?:tests?|items?)\b)/i.test(
@@ -2594,6 +2602,7 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
             timedOut: run.timedOut,
             ...(backendUncertain ? { executionUncertain: true } : {}),
             ...(zeroTestsDetected ? { zeroTestsDetected: true } : {}),
+            ...(observedResults ? { observedResults } : {}),
             ...(beforeTree?.digest && beforeTree.digest === afterTree?.digest
               ? { treeDigest: beforeTree.digest }
               : {}),

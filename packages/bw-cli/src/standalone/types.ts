@@ -173,6 +173,15 @@ export interface ProofCheckRecord {
   readonly exploratory?: boolean
   readonly stale?: boolean
   readonly treeDigest?: string
+  /**
+   * Test-runner results parsed from the command's own output and sealed with the
+   * proof. A recognized test-runner check passes only when `observedPasses > 0`
+   * and `observedFailures === 0` — a skipped-only or filtered-to-zero suite that
+   * exits 0 is not affirmative evidence that any check ran.
+   */
+  readonly observedPasses?: number
+  readonly observedFailures?: number
+  readonly observedSkipped?: number
 }
 
 export interface CriterionOutcomeRecord {
@@ -204,6 +213,13 @@ export interface ManualReviewRecord {
   readonly note?: string
   readonly runId: string
   readonly finalTreeDigest?: string
+  /**
+   * Whether the reviewer attested to the run's final tree as it stood at the run,
+   * or to a historical snapshot after the tree had already changed. Only `current`
+   * reviews can support a `verified` claim. Records sealed before this field
+   * existed are treated as historical by the verifier (fail-closed).
+   */
+  readonly scope?: "current" | "historical"
   readonly evidenceSeq?: number
   readonly evidenceHash?: string
 }
@@ -274,6 +290,12 @@ export interface CommandOutcomeRecord {
   /** The process outcome cannot establish success when backend execution or cleanup is uncertain. */
   readonly executionUncertain?: boolean
   readonly zeroTestsDetected?: boolean
+  /** Runner-observed counts parsed from this command's output (see test-results.ts). */
+  readonly observedResults?: {
+    readonly passes: number
+    readonly failures: number
+    readonly skipped: number
+  }
   readonly outputDigest?: string
   readonly evidenceSeq?: number
   readonly evidenceHash?: string

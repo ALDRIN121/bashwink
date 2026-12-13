@@ -32,6 +32,7 @@ import {
   renderContractSummary,
   reviseActiveContract,
 } from "./contract-store.ts"
+import { captureWorkspaceTreeDigest } from "./workspace-digest.ts"
 import {
   attachManualReviews,
   exportProofBundle,
@@ -2434,8 +2435,30 @@ function handleProofCli(
       return 1
     }
     const evidenceDir = path.dirname(run.proofPack.evidenceFile)
+    // Audit BW-092: verify the original seal before attaching anything. A tampered
+    // or superseded receipt must never gain a review.
+    const originalCheck = verifyProofPack(run.proofPack)
+    if (!originalCheck.ok && run.proofPack.verified) {
+      io.writeError(
+        `Run '${runId}' proof does not verify (${originalCheck.issues[0] ?? "unknown issue"}); refusing to attach a manual review.\\n`,
+      )
+      return 1
+    }
     const recorder = createStandaloneRecorder(evidenceDir, run.runId)
     const reviewedAt = new Date().toISOString()
+    // Audit BW-092: the review attests to the bytes the reviewer actually sees now.
+    // Compare the live tree digest with the run's sealed final digest. A match is a
+    // current-tree review that may support verification; a mismatch (or an
+    // incomputable digest) is recorded as historical-only and can never upgrade.
+    // The original seal is also re-verified before anything is attached.
+    const sealedDigest = run.proofPack.binding.finalTreeDigest
+    const liveDigest = captureWorkspaceTreeDigest(canonicalWorkspace(cwd))
+    const scope: "current" | "historical" =
+      sealedDigest !== undefined &&
+      liveDigest.digest !== undefined &&
+      liveDigest.digest === sealedDigest
+        ? "current"
+        : "historical"
     const draft: ManualReviewRecord = {
       criterionId,
       contractId: contract.id,
@@ -2445,6 +2468,7 @@ function handleProofCli(
       verdict: verdictRaw,
       ...(note !== undefined && note.trim() !== "" ? { note: note.trim() } : {}),
       runId: run.runId,
+      scope,
       ...(run.proofPack.binding.finalTreeDigest
         ? { finalTreeDigest: run.proofPack.binding.finalTreeDigest }
         : {}),
@@ -2477,12 +2501,17 @@ function handleProofCli(
     )
     const upgraded =
       verdictRaw === "pass" &&
+      scope === "current" &&
       !stillUnmet &&
       !attached.checks.some((c) => c.status === "failed" && !c.superseded && !c.exploratory) &&
       attached.testIntegrity.length === 0 &&
       attached.evidenceChainOk &&
       !attached.baseline?.partial &&
       !attached.unobservableMutations
+    const historicalReason =
+      scope === "historical"
+        ? `Manual review for '${criterionId}' is historical: the workspace changed after the run, so it attests to the run's final tree only and cannot verify the current bytes.`
+        : undefined
     const candidate: ProofPackManifest = {
       ...attached,
       verified: upgraded,
@@ -2491,7 +2520,11 @@ function handleProofCli(
         : attached.claimStatus === "verified"
           ? "done_unverified"
           : attached.claimStatus,
-      unverifiedReasons: upgraded ? [] : reasons,
+      unverifiedReasons: upgraded
+        ? []
+        : historicalReason
+          ? [...reasons, historicalReason]
+          : reasons,
     }
     const digest = proofBindingDigest(candidate, contract, run.proofPack.binding.finalTreeDigest)
     const anchor = recorder.recordTool(

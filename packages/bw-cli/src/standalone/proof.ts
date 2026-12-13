@@ -13,6 +13,7 @@ import {
   type EvidenceEntry,
 } from "../../../bw-evidence/src/recorder.ts"
 import { validateContract, type TaskContract } from "../contract.ts"
+import { observedResultsAffirmPass } from "./test-results.ts"
 import type {
   ClaimStatus,
   CommandOutcomeRecord,
@@ -289,12 +290,20 @@ export function buildProofPack(input: BuildProofPackInput): ProofPackManifest {
       })
       continue
     }
+    // Audit BW-092: for a recognized test-runner invocation, exit 0 alone is not a
+    // pass. The runner's observed summary (parsed at execution, sealed here) must
+    // affirmatively show executed passes and no failures; skipped-only, TODO-only
+    // and filtered-to-zero suites fail the check instead of certifying.
+    const observed = cmd.observedResults
+    const testRunnerNoAffirmativeResults =
+      kind === "test" && observed !== undefined && !observedResultsAffirmPass(observed)
     const passed =
       !cmd.timedOut &&
       cmd.signal === null &&
       cmd.exitCode === 0 &&
       !cmd.zeroTestsDetected &&
-      !cmd.executionUncertain
+      !cmd.executionUncertain &&
+      !testRunnerNoAffirmativeResults
     const isStale =
       passed &&
       lastMutationOrder !== undefined &&
@@ -325,6 +334,13 @@ export function buildProofPack(input: BuildProofPackInput): ProofPackManifest {
       ...(cmd.evidenceHash ? { evidenceHash: cmd.evidenceHash } : {}),
       ...(isStale ? { stale: true } : {}),
       ...(cmd.treeDigest ? { treeDigest: cmd.treeDigest } : {}),
+      ...(cmd.observedResults
+        ? {
+            observedPasses: cmd.observedResults.passes,
+            observedFailures: cmd.observedResults.failures,
+            observedSkipped: cmd.observedResults.skipped,
+          }
+        : {}),
     })
   }
 
@@ -776,6 +792,15 @@ export function verifyProofPack(manifest: ProofPackManifest): {
               `Criterion '${criterion.id}' claims a manual pass without a matching bound review.`,
             )
           }
+          // Audit BW-092: a historical-scope review attests to bytes as they stood
+          // at the run, not to the current tree. It may record the observation but
+          // can never support a verified claim. Fail closed for legacy records
+          // sealed before scope existed.
+          if (manifest.verified && review && review.scope !== "current") {
+            issues.push(
+              `Criterion '${criterion.id}' relies on a historical manual review; verified requires a current-tree review.`,
+            )
+          }
           if (review && typeof review.evidenceSeq === "number" && review.evidenceHash) {
             const entry = entriesBySeq.get(review.evidenceSeq)
             if (
@@ -802,6 +827,18 @@ export function verifyProofPack(manifest: ProofPackManifest): {
               !binding.finalTreeDigest ||
               !/^[a-f0-9]{64}$/.test(binding.finalTreeDigest) ||
               check.treeDigest !== binding.finalTreeDigest
+            )
+              return false
+            // Audit BW-092: sealed observed counts are part of the binding. A
+            // test-runner check whose sealed summary shows no executed passes
+            // (or any failures) can never satisfy a criterion, however it was sealed.
+            if (
+              check.observedPasses !== undefined &&
+              !observedResultsAffirmPass({
+                passes: check.observedPasses,
+                failures: check.observedFailures ?? 0,
+                skipped: check.observedSkipped ?? 0,
+              })
             )
               return false
             const parsed = tokenizeCommandLine(check.command)

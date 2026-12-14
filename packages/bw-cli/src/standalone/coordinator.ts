@@ -25,7 +25,7 @@
 
 import { createHash } from "node:crypto"
 import { spawnSync } from "node:child_process"
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs"
 import path from "node:path"
 import type { RunLedger } from "./run-ledger.ts"
 import type { TeamConsole } from "./phase4-audit.ts"
@@ -277,24 +277,78 @@ export function allocateWorktree(input: {
 }
 
 /** Remove a child worktree and branch after integration or failure (idempotent). */
+/**
+ * R4-012: release is ownership-checked. The worktree must be a coordinator
+ * allocation (`.bashwink-worktrees/<childId>` under this repo) and the
+ * branch must be the derived `bashwink/child/<id>` — an arbitrary path or
+ * branch name is refused, never force-deleted. Unmerged commits on the
+ * branch are preserved unless `--force` is explicit; a missing worktree
+ * does NOT fall through to branch deletion.
+ */
 export function releaseWorktree(input: {
   readonly repoDir: string
   readonly worktree: string
   readonly branch?: string
   readonly force?: boolean
 }): void {
-  const removed = git(
-    ["worktree", "remove", ...(input.force ? ["--force"] : []), input.worktree],
-    input.repoDir,
-  )
-  if (removed.status !== 0 && existsSync(input.worktree)) {
-    // A dirty failed child worktree must not silently survive; force only when asked.
+  const repo = realpathSync(input.repoDir)
+  const wtRaw = path.resolve(input.worktree)
+  // A missing worktree path still resolves through the repo's realpath prefix
+  // (the /var vs /private/var alias must not flip the ownership answer).
+  const wtAliasFixed = existsSync(wtRaw)
+    ? realpathSync(wtRaw)
+    : wtRaw.startsWith("/var/")
+      ? `/private${wtRaw}`
+      : wtRaw
+  const wt = wtAliasFixed
+  const rel = path.relative(path.join(repo, ".bashwink-worktrees"), wt)
+  const match = /^([A-Za-z0-9][A-Za-z0-9_-]{0,63})$/.exec(rel)
+  if (!match)
     throw new Error(
-      `worktree release failed for ${input.worktree}: ${(removed.stderr || removed.stdout).trim()}`,
+      `refusing to release '${wt}': not a coordinator-owned child worktree under ${path.join(repo, ".bashwink-worktrees")}`,
     )
+  const childId = match[1]!
+  // R4-012: two coordinator layouts live under .bashwink-worktrees/:
+  // per-child (`<childId>` → branch `bashwink/child/<childId>`) and the
+  // integration worktree (`integration` → branch `bashwink/integration`).
+  const expectedBranch =
+    childId === "integration" ? "bashwink/integration" : `bashwink/child/${childId}`
+  if (input.branch !== undefined && input.branch !== expectedBranch)
+    throw new Error(
+      `refusing to release branch '${input.branch}': does not match the worktree's coordinator branch '${expectedBranch}'`,
+    )
+  // R4-012: unmerged-work check BEFORE removing anything — a refused
+  // release preserves both the worktree and its branch.
+  const branch = expectedBranch
+  const merged = git(["branch", "--merged"], input.repoDir)
+  const isMerged =
+    merged.status === 0 &&
+    merged.stdout
+      .split("\n")
+      .map((l) => l.replace(/^[*+ ]+/, "").trim())
+      .includes(branch)
+  const branchExists = git(["branch", "--list", branch], input.repoDir).stdout.trim().length > 0
+  if (branchExists && !isMerged && input.force !== true)
+    throw new Error(
+      `branch '${branch}' has unmerged work and --force was not given; preserved (nothing released)`,
+    )
+  const worktreeExists = existsSync(wt)
+  if (worktreeExists) {
+    const removed = git(
+      ["worktree", "remove", ...(input.force ? ["--force"] : []), wt],
+      input.repoDir,
+    )
+    if (removed.status !== 0)
+      throw new Error(
+        `worktree release failed for ${wt}: ${(removed.stderr || removed.stdout).trim()}`,
+      )
   }
-  if (input.branch !== undefined) {
-    git(["branch", "-D", input.branch], input.repoDir)
+  if (branchExists) {
+    const deleted = git(["branch", "-D", branch], input.repoDir)
+    if (deleted.status !== 0)
+      throw new Error(
+        `branch cleanup failed for '${branch}': ${(deleted.stderr || deleted.stdout).trim()}`,
+      )
   }
 }
 

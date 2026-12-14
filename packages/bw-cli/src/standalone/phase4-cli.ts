@@ -73,6 +73,7 @@ import {
 import { RunLedger } from "./run-ledger.ts"
 import { SkillCandidateStore } from "./skill-store.ts"
 import { ToolTrustStore } from "./tool-trust.ts"
+import { planDelegation, runDelegated } from "./delegation.ts"
 import { classifySkillTrust } from "./skill-proposals.ts"
 import type { SkillOrigin } from "./skill-proposals.ts"
 import type { EvalTask } from "./skill-evaluation.ts"
@@ -600,6 +601,98 @@ function loadBudget(
     return RunLedger.open({ dir })
   } catch {
     return undefined
+  }
+}
+
+/**
+ * BW-099 production caller: `team delegate --file <team.json> [--run <id>]`
+ * plans delegation (single vs parallel, serialized overlaps, widened-grant
+ * rejections) and prints each child's isolated brief. With `--run` it also
+ * executes accepted children through runDelegated (ledger + board wired).
+ */
+async function handleTeamDelegate(
+  args: readonly string[],
+  ctx: Phase4CliContext,
+  io: Phase4CliIO,
+): Promise<number> {
+  const file = readFlag(args, "--file")
+  if (!file) {
+    io.writeError("usage: bashwink team delegate --file <team.json> [--run <id>] [--repo <dir>]\n")
+    return 2
+  }
+  const spec = readJsonFile(path.resolve(ctx.cwd, file)) as TeamSpec
+  const parent = spec.parent ?? defaultParentGrant(ctx.config)
+  const runId = readFlag(args, "--run")
+  const wantsRun = runId !== undefined
+  try {
+    if (!wantsRun) {
+      const plan = planDelegation({ parent, children: spec.children })
+      for (const b of plan.briefs) {
+        io.write(
+          `--- brief ${b.childId} (${b.mode}${b.serializedAfter ? `, serialized after ${b.serializedAfter}` : ""}) ---\n`,
+        )
+        io.write(b.prompt)
+      }
+      for (const r of plan.rejections) {
+        io.writeError(`rejected ${r.childId}: ${r.reasons.join("; ")}\n`)
+      }
+      return plan.rejections.length > 0 ? 1 : 0
+    }
+    const ledger = openRunLedger(ctx, runId)
+    const boardMembers = ["coordinator", "parent", ...spec.children.map((c) => c.id)]
+    const board = loadBoard(ctx, runId, boardMembers)
+    const repoDir = readFlag(args, "--repo") ?? ctx.cwd
+    const executor = async (input: {
+      envelope: ChildEnvelope
+      worktree: string | null
+      branch: string | null
+    }): Promise<ChildArtifact> => {
+      if (spec.executor?.kind !== "shell")
+        throw new Error("team delegate --run requires a shell executor in the spec")
+      const subst = (s: string): string =>
+        s
+          .replaceAll("{{childId}}", input.envelope.id)
+          .replaceAll("{{worktree}}", input.worktree ?? repoDir)
+      const r = spawnSync(spec.executor.command, spec.executor.args.map(subst), {
+        cwd: input.worktree ?? repoDir,
+        encoding: "utf8",
+        timeout: input.envelope.budget.timeoutMs,
+      })
+      return {
+        childId: input.envelope.id,
+        changedPaths: input.worktree !== null ? changedPathsOf(input.worktree) : [],
+        patchId: null,
+        commitId: null,
+        testExitCode: r.status,
+        knownRisks: [],
+        claim: r.status === 0 ? "done" : "failed",
+        requestsUsed: 1,
+        tokensUsed: 0,
+        stepsUsed: 1,
+      }
+    }
+    const { plan, results } = await runDelegated({
+      parent,
+      children: spec.children,
+      repoDir,
+      ledger,
+      board,
+      executor,
+    })
+    saveBoard(ctx, runId, board, boardMembers)
+    const stateDir = phase4Dir(ctx.dataDir, runId)
+    writeJsonFile(path.join(stateDir, "results.json"), results)
+    for (const r of results) {
+      io.write(
+        `${r.envelope.id}: ${r.status}${r.reasons.length > 0 ? ` (${r.reasons.join("; ")})` : ""}\n`,
+      )
+    }
+    for (const r of plan.rejections)
+      io.writeError(`rejected ${r.childId}: ${r.reasons.join("; ")}\n`)
+    return results.every((r) => r.status === "succeeded") ? 0 : 1
+  } catch (error) {
+    io.writeError(`${error instanceof Error ? error.message : String(error)}\n`)
+    return 1
   }
 }
 
@@ -1249,7 +1342,10 @@ export async function runPhase4Command(
     if (second === "board") return handleTeamBoard(argv.slice(2), ctx, io)
     if (second === "console") return handleTeamConsole(argv.slice(2), ctx, io)
     if (second === "budget") return handleTeamBudget(argv.slice(2), ctx, io)
-    io.writeError("usage: bashwink team validate|run|integrate|worktree|board|console|budget ...\n")
+    if (second === "delegate") return handleTeamDelegate(argv.slice(2), ctx, io)
+    io.writeError(
+      "usage: bashwink team validate|run|integrate|worktree|board|console|budget|delegate ...\n",
+    )
     return 2
   }
   if (first === "handoff") return handleHandoff(argv.slice(1), ctx, io)

@@ -567,3 +567,75 @@ test("BW-026/027/077/102: skill candidate lifecycle through the real CLI (propos
     rmSync(f.root, { recursive: true, force: true })
   }
 })
+
+test("BW-099: team delegate prints distinct briefs, serializes overlaps, rejects widened grants", async () => {
+  const f = fixture()
+  try {
+    const spec = {
+      parent: {
+        tools: ["list_files", "read_file", "edit_file", "run_command"],
+        writablePaths: ["src"],
+        readablePaths: ["."],
+        network: false,
+        credentials: [],
+        budget: { maxRequests: 100, maxTokens: 200000, maxSteps: 100, timeoutMs: 30000 },
+        model: "cli-model",
+      },
+      children: [
+        {
+          id: "kid-a",
+          goal: "build a",
+          mode: "write",
+          readablePaths: ["."],
+          writablePaths: ["src/shared"],
+          testChecks: ["node --test"],
+          model: "cli-model",
+          budget: { maxRequests: 5, maxTokens: 1000, maxSteps: 5, timeoutMs: 5000 },
+          tools: ["read_file", "edit_file"],
+          network: false,
+          credentials: [],
+          cancellable: true,
+          depth: 0,
+        },
+        {
+          id: "kid-b",
+          goal: "build b",
+          mode: "write",
+          readablePaths: ["."],
+          writablePaths: ["src/shared"],
+          testChecks: ["node --test"],
+          model: "cli-model",
+          budget: { maxRequests: 5, maxTokens: 1000, maxSteps: 5, timeoutMs: 5000 },
+          tools: ["read_file", "edit_file"],
+          network: false,
+          credentials: [],
+          cancellable: true,
+          depth: 0,
+        },
+        {
+          id: "kid-wide",
+          goal: "escape",
+          mode: "write",
+          readablePaths: ["."],
+          writablePaths: ["src"],
+          testChecks: ["node --test"],
+          model: "cli-model",
+          budget: { maxRequests: 5, maxTokens: 1000, maxSteps: 5, timeoutMs: 5000 },
+          tools: ["read_file"],
+          network: true,
+          credentials: [],
+          cancellable: true,
+          depth: 0,
+        },
+      ],
+    }
+    writeFileSync(path.join(f.repo, "team.json"), JSON.stringify(spec))
+    const planned = await runCli(f, ["team", "delegate", "--file", "team.json"])
+    assert.equal(planned.code, 1, "a rejection must surface as a non-zero exit")
+    assert.match(planned.out, /brief kid-a/)
+    assert.match(planned.out, /brief kid-b.*serialized after kid-a/)
+    assert.match(planned.err, /rejected kid-wide/)
+  } finally {
+    rmSync(f.root, { recursive: true, force: true })
+  }
+})

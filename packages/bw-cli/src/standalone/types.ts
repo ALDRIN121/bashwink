@@ -132,6 +132,21 @@ export type ClaimStatus =
 
 export type ProofCheckStatus = "passed" | "failed" | "not_run"
 
+export type VerificationFileRole =
+  "test" | "assertion-helper" | "fixture" | "runner-config" | "implementation"
+
+export interface VerificationSnapshotFile {
+  readonly digest: string
+  readonly role: VerificationFileRole
+}
+
+export interface VerificationSnapshotDocument {
+  readonly version: 1
+  readonly files: Record<string, VerificationSnapshotFile>
+  readonly protected: readonly string[]
+  readonly treeDigest: string
+}
+
 export interface WorkspaceBaseline {
   readonly capturedAt: string
   readonly gitHead: string | null

@@ -25,7 +25,10 @@ import {
 } from "../../src/standalone/memory.ts"
 import { retrievableMemories } from "../../src/standalone/memory-review.ts"
 import { compareVerificationTrees } from "../../src/standalone/verification-plan.ts"
-import { runIndependentVerification } from "../../src/standalone/verifier.ts"
+import {
+  runIndependentVerification,
+  verificationSnapshotFromWorkspaceBaseline,
+} from "../../src/standalone/verifier.ts"
 import { queuePath, writeQueue } from "../../src/standalone/memory-review.ts"
 import { memorySourceFresh } from "../../src/standalone/memory-search.ts"
 import { readMemoryStore } from "../../src/standalone/memory.ts"
@@ -100,8 +103,9 @@ test("R3-002: installed `proof freeze` parses <dir> positionally and freezes dec
     assert.equal(code, 0, out.join(""))
     assert.match(out.join(""), new RegExp(`from ${baseDir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`))
     const snapshot = JSON.parse(readFileSync(outFile, "utf8")) as {
-      files: Record<string, string>
+      files: Record<string, { digest: string; role: string }>
       protected: string[]
+      treeDigest: string
     }
     assert.deepEqual(Object.keys(snapshot.files).sort(), [
       "a.test.cjs",
@@ -109,14 +113,16 @@ test("R3-002: installed `proof freeze` parses <dir> positionally and freezes dec
       "value.cjs",
     ])
     assert.deepEqual(snapshot.protected, ["expected.cjs"])
-    for (const [rel, digest] of Object.entries(snapshot.files)) {
+    assert.match(snapshot.treeDigest, /^[0-9a-f]{64}$/)
+    for (const [rel, entry] of Object.entries(snapshot.files)) {
       assert.equal(
-        digest,
+        entry.digest,
         createHash("sha256")
           .update(readFileSync(path.join(baseDir, rel)))
           .digest("hex"),
         `frozen hash for ${rel} must match the base tree`,
       )
+      assert.ok(entry.role, `frozen role for ${rel} must be explicit`)
     }
     // A missing declared file is refused, never silently omitted.
     const missing = await runStandalone(
@@ -161,8 +167,24 @@ test("R3-002: native WorkspaceBaseline snapshot supports genuine red-to-green", 
     const candidateDir = mk("candidate", 1)
     execFileSync("git", ["init", "-q"], { cwd: baseDir })
     const native = captureWorkspaceBaseline(baseDir)
+    const treeDigest = captureWorkspaceTreeDigest(baseDir).digest
+    assert.ok(treeDigest, "native conversion requires a complete base tree digest")
+    const converted = verificationSnapshotFromWorkspaceBaseline(native, treeDigest)
+    // The native capture hashes test files and package.json only; value.cjs is the implementation
+    // under verification, so freeze it explicitly as implementation rather than inferring helper.
+    const implementationDigest = createHash("sha256")
+      .update(readFileSync(path.join(baseDir, "value.cjs")))
+      .digest("hex")
+    const baselineDocument = {
+      ...converted,
+      files: {
+        ...converted.files,
+        "value.cjs": { digest: implementationDigest, role: "implementation" as const },
+      },
+      protected: converted.protected.filter((rel) => rel !== "value.cjs"),
+    }
     const baselineFile = path.join(root, "baseline.json")
-    writeFileSync(baselineFile, JSON.stringify(native))
+    writeFileSync(baselineFile, JSON.stringify(baselineDocument) + "\n")
     const evidenceDir = path.join(root, "evidence")
     mkdirSync(evidenceDir, { recursive: true })
     const rec = createStandaloneRecorder(evidenceDir, "r1")

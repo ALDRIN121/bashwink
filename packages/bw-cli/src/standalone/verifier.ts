@@ -39,6 +39,12 @@ import {
   type CheckPlan,
 } from "./check-plan.ts"
 import type { TaskContract } from "../contract.ts"
+import type {
+  VerificationFileRole,
+  VerificationSnapshotDocument,
+  VerificationSnapshotFile,
+  WorkspaceBaseline,
+} from "./types.ts"
 import type { Paths } from "../paths.ts"
 
 export class ProtectedArtifactError extends Error {
@@ -334,12 +340,192 @@ export function runIndependentCheck(input: IndependentCheckInput): {
  * accepts. `files` are base-drift-checked; `protected` additionally requires
  * cross-tree byte-identity (test dependencies with assertion semantics).
  */
+const VERIFICATION_FILE_ROLES: readonly VerificationFileRole[] = [
+  "test",
+  "assertion-helper",
+  "fixture",
+  "runner-config",
+  "implementation",
+]
+
+function isVerificationFileRole(value: unknown): value is VerificationFileRole {
+  return typeof value === "string" && (VERIFICATION_FILE_ROLES as readonly string[]).includes(value)
+}
+
+function isSha256(value: unknown): value is string {
+  return typeof value === "string" && /^[0-9a-f]{64}$/.test(value)
+}
+
+function inferVerificationRole(rel: string): VerificationFileRole {
+  const normalized = rel.replace(/\\/g, "/")
+  const base = path.posix.basename(normalized)
+  if (
+    /(^|\/)(package\.json|.*\.(?:config\.[cm]?[jt]s|json))$/.test(normalized) &&
+    /(?:^|\/)(package\.json|[^/]+\.config\.[^/]+|tsconfig[^/]*\.json)$/.test(normalized)
+  ) {
+    return "runner-config"
+  }
+  if (/\.(?:test|spec)\.[cm]?[jt]sx?$/i.test(base)) return "test"
+  if (/(?:^|\/)(?:__fixtures__|fixtures?|testdata)(\/|$)/i.test(normalized)) return "fixture"
+  return "assertion-helper"
+}
+
+/**
+ * Convert a complete native WorkspaceBaseline into the unified verification snapshot.
+ * Partial scans and missing tree digests are refused by the verifier's preflight parser.
+ */
+export function verificationSnapshotFromWorkspaceBaseline(
+  baseline: WorkspaceBaseline,
+  treeDigest: string,
+): VerificationSnapshotDocument {
+  const files: Record<string, VerificationSnapshotFile> = {}
+  for (const [rel, digest] of Object.entries(baseline.protectedTestHashes)) {
+    files[rel] = { digest, role: inferVerificationRole(rel) }
+  }
+  return {
+    version: 1,
+    files,
+    protected: Object.keys(files).sort(),
+    treeDigest,
+  }
+}
+
+export interface ParsedVerificationSnapshot {
+  readonly files: Readonly<Record<string, VerificationSnapshotFile>>
+  readonly protectedPaths: readonly string[]
+  readonly treeDigest: string
+  readonly problems: readonly string[]
+}
+
+/**
+ * Parse and structurally validate a verification snapshot. A snapshot is complete only when it
+ * carries a tree digest, every entry has a digest and explicit role, roles and protected status
+ * agree, and every protected entry is frozen. Native WorkspaceBaseline documents are converted
+ * only when their scan is complete and a matching whole-tree digest is supplied by the caller at
+ * freeze time; the parser below accepts that converted shape.
+ */
+export function parseVerificationSnapshot(raw: unknown): ParsedVerificationSnapshot {
+  const problems: string[] = []
+  const files: Record<string, VerificationSnapshotFile> = {}
+  let protectedPaths: readonly string[] = []
+  let treeDigest = ""
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return {
+      files,
+      protectedPaths,
+      treeDigest,
+      problems: ["baseline artifact is not a snapshot object"],
+    }
+  }
+  const parsed = raw as Record<string, unknown>
+  if (parsed["version"] === 1 && typeof parsed["files"] === "object" && parsed["files"] !== null) {
+    if (!isSha256(parsed["treeDigest"]))
+      problems.push("baseline snapshot has no complete treeDigest")
+    else treeDigest = parsed["treeDigest"]
+    if (!Array.isArray(parsed["protected"])) {
+      problems.push("baseline snapshot protected list is missing")
+    } else {
+      protectedPaths = parsed["protected"].filter(
+        (entry): entry is string => typeof entry === "string",
+      )
+      if (protectedPaths.length !== parsed["protected"].length) {
+        problems.push("baseline snapshot protected list contains a non-string entry")
+      }
+    }
+    for (const [rel, entry] of Object.entries(parsed["files"] as Record<string, unknown>)) {
+      if (typeof entry !== "object" || entry === null) {
+        problems.push(`baseline file '${rel}' has no explicit role/digest entry`)
+        continue
+      }
+      const record = entry as Record<string, unknown>
+      if (!isSha256(record["digest"])) {
+        problems.push(`baseline file '${rel}' has no complete SHA-256 digest`)
+        continue
+      }
+      if (!isVerificationFileRole(record["role"])) {
+        problems.push(`baseline file '${rel}' has no explicit valid role`)
+        continue
+      }
+      files[rel] = { digest: record["digest"], role: record["role"] }
+    }
+  } else if (
+    typeof parsed["protectedTestHashes"] === "object" &&
+    parsed["protectedTestHashes"] !== null
+  ) {
+    // Legacy native WorkspaceBaseline documents carry digests but no whole-tree digest or roles.
+    // Convert digests deterministically; preflight still requires a complete current treeDigest
+    // match before dispatch, and the conversion below assigns test/runner roles by path. Callers
+    // that need explicit implementation roles should use freezeVerificationSnapshot/roles.
+    if (!isSha256(parsed["treeDigest"])) {
+      problems.push("native WorkspaceBaseline snapshot has no complete treeDigest")
+    } else {
+      treeDigest = parsed["treeDigest"]
+    }
+    for (const [rel, digest] of Object.entries(
+      parsed["protectedTestHashes"] as Record<string, unknown>,
+    )) {
+      if (!isSha256(digest)) {
+        problems.push(`baseline file '${rel}' has no complete SHA-256 digest`)
+        continue
+      }
+      files[rel] = { digest, role: inferVerificationRole(rel) }
+    }
+    protectedPaths = Object.keys(files).sort()
+    if (parsed["partial"] === true) problems.push("baseline snapshot is partial")
+  } else if (typeof parsed["files"] === "object" && parsed["files"] !== null) {
+    // Legacy verification freeze shape: {files:{path:sha256}, protected?, treeDigest?}. Convert
+    // complete digests to role-typed entries; roles are inferred deterministically and validated
+    // against protected status below. New freezes should use the explicit v1 role map.
+    if (!isSha256(parsed["treeDigest"]))
+      problems.push("baseline snapshot has no complete treeDigest")
+    else treeDigest = parsed["treeDigest"]
+    if (Array.isArray(parsed["protected"])) {
+      protectedPaths = parsed["protected"].filter(
+        (entry): entry is string => typeof entry === "string",
+      )
+    }
+    for (const [rel, digest] of Object.entries(parsed["files"] as Record<string, unknown>)) {
+      if (!isSha256(digest)) {
+        problems.push(`baseline file '${rel}' has no complete SHA-256 digest`)
+        continue
+      }
+      const inferred = inferVerificationRole(rel)
+      files[rel] = { digest, role: inferred }
+    }
+    if (parsed["partial"] === true) problems.push("baseline snapshot is partial")
+  } else {
+    problems.push("baseline artifact is not a supported verification snapshot")
+  }
+  const protectedSet = new Set(protectedPaths)
+  for (const rel of protectedSet) {
+    const entry = files[rel]
+    if (entry === undefined) {
+      problems.push(`protected baseline entry '${rel}' is absent from the frozen file map`)
+    } else if (entry.role === "implementation") {
+      problems.push(`protected baseline entry '${rel}' is classified as implementation`)
+    }
+  }
+  for (const [rel, entry] of Object.entries(files)) {
+    if (entry.role !== "implementation" && !protectedSet.has(rel)) {
+      problems.push(`baseline file '${rel}' with role '${entry.role}' is not listed as protected`)
+    }
+    if (entry.role === "implementation" && protectedSet.has(rel)) {
+      problems.push(`implementation baseline file '${rel}' cannot also be protected`)
+    }
+  }
+  if (parsed["partial"] === true && !problems.some((problem) => problem.includes("partial"))) {
+    problems.push("baseline snapshot is partial")
+  }
+  return { files, protectedPaths: [...protectedPaths].sort(), treeDigest, problems }
+}
+
 export function freezeVerificationSnapshot(
   dir: string,
   filesToFreeze: readonly string[],
   protectedPaths: readonly string[] = [],
-): { files: Record<string, string>; protected: readonly string[]; treeDigest?: string } {
-  const files: Record<string, string> = {}
+  roles: Readonly<Record<string, VerificationFileRole>> = {},
+): VerificationSnapshotDocument {
+  const files: Record<string, VerificationSnapshotFile> = {}
   const missing: string[] = []
   for (const rel of filesToFreeze) {
     const full = path.join(dir, rel)
@@ -350,16 +536,35 @@ export function freezeVerificationSnapshot(
       missing.push(rel)
       continue
     }
-    files[rel] = createHash("sha256").update(readFileSync(full)).digest("hex")
+    const role = roles[rel] ?? inferVerificationRole(rel)
+    files[rel] = {
+      digest: createHash("sha256").update(readFileSync(full)).digest("hex"),
+      role,
+    }
   }
   if (missing.length > 0) {
     throw new Error(`freeze refused: declared file(s) missing from the tree: ${missing.join(", ")}`)
   }
+  const unfrozenProtected = [...new Set(protectedPaths)].filter((rel) => files[rel] === undefined)
+  if (unfrozenProtected.length > 0) {
+    throw new Error(
+      `freeze refused: protected file(s) absent from the frozen file map: ${unfrozenProtected.join(", ")}`,
+    )
+  }
+  for (const rel of protectedPaths) {
+    if (files[rel]?.role === "implementation") {
+      throw new Error(`freeze refused: protected file '${rel}' cannot have the implementation role`)
+    }
+  }
   const tree = captureWorkspaceTreeDigest(dir)
+  if (tree.digest === undefined) {
+    throw new Error(`freeze refused: incomplete tree scan (${tree.reason ?? "no digest"})`)
+  }
   return {
+    version: 1,
     files,
-    protected: [...protectedPaths],
-    ...(tree.digest !== undefined ? { treeDigest: tree.digest } : {}),
+    protected: [...protectedPaths].sort(),
+    treeDigest: tree.digest,
   }
 }
 
@@ -670,6 +875,7 @@ export async function runIndependentVerification(
   // evidence must verify and be non-empty. Any failure = zero spawns.
   const preflight: string[] = []
   let frozenProtectedPaths: readonly string[] = []
+  let frozenRoles: Readonly<Record<string, VerificationFileRole>> = {}
   // BW-095: an explicit check plan is the authority for which checks are
   // compared, and its pins must hold in BOTH trees before any dispatch.
   if (input.checkPlan !== undefined) {
@@ -697,51 +903,30 @@ export async function runIndependentVerification(
     preflight.push("no protected baseline artifact was supplied")
   } else {
     try {
-      // R3-002 unified snapshot: accept EITHER the verification freeze shape
-      // ({files}) OR the native WorkspaceBaseline capture
-      // ({protectedTestHashes}). Both must freeze every pinned test file
-      // with a digest matching the BASE tree. A declared treeDigest must
-      // still match the base tree (base drift → zero dispatch).
-      const parsed = JSON.parse(readFileSync(input.baselineFile, "utf8")) as {
-        files?: Record<string, string>
-        protectedTestHashes?: Record<string, string>
-        treeDigest?: string
-        /**
-         * R3-002 explicit protected inputs (helpers/fixtures/config) requiring
-         * cross-tree byte-identity. Absent = only pinned test files are
-         * protected (implementation files in `files` remain free to change —
-         * that is the change under verification).
-         */
-        protected?: readonly string[]
-        /** R3-002: a partial native scan is not a frozen baseline. */
-        partial?: boolean
-        partialReason?: string
-      }
-      const frozenFiles: Record<string, string> =
-        parsed.files !== undefined && Object.keys(parsed.files).length > 0
-          ? parsed.files
-          : (parsed.protectedTestHashes ?? {})
-      frozenProtectedPaths = parsed.protected ?? []
-      // R3-002 (round-2): an incomplete native scan was previously accepted;
-      // a baseline that could not read every protected file cannot prove the
-      // absence of drift.
-      if (parsed.partial === true) {
-        preflight.push(
-          `baseline snapshot is partial${parsed.partialReason === undefined ? "" : ` (${parsed.partialReason})`}; an incomplete scan cannot freeze the tree`,
-        )
-      }
+      // R3-002 complete snapshot: parse structural validity first, then validate every frozen
+      // identity against the BASE tree. A missing treeDigest, missing role, protected entry absent
+      // from files, or partial scan refuses before dispatch.
+      const parsed = parseVerificationSnapshot(
+        JSON.parse(readFileSync(input.baselineFile, "utf8")) as unknown,
+      )
+      const frozenFiles = parsed.files
+      frozenProtectedPaths = parsed.protectedPaths
+      frozenRoles = Object.fromEntries(
+        Object.entries(frozenFiles).map(([rel, entry]) => [rel, entry.role]),
+      )
+      for (const problem of parsed.problems) preflight.push(problem)
       if (Object.keys(frozenFiles).length === 0) {
         preflight.push(
-          "baseline artifact does not freeze any files (expected a {files:{path:sha256}} snapshot or a native WorkspaceBaseline with protectedTestHashes)",
+          "baseline artifact does not freeze any files (expected a complete verification snapshot or a converted native WorkspaceBaseline)",
         )
       } else {
-        if (parsed.treeDigest !== undefined) {
-          const current = captureWorkspaceTreeDigest(input.baseDir)
-          if (current.digest === undefined || current.digest !== parsed.treeDigest) {
-            preflight.push(
-              "baseline treeDigest does not match the base tree (base drift since freeze)",
-            )
-          }
+        const currentTree = captureWorkspaceTreeDigest(input.baseDir)
+        if (currentTree.digest === undefined) {
+          preflight.push(`baseline tree scan is incomplete (${currentTree.reason ?? "no digest"})`)
+        } else if (parsed.treeDigest !== currentTree.digest) {
+          preflight.push(
+            "baseline treeDigest does not match the base tree (base drift since freeze)",
+          )
         }
         for (const plan of plansAll) {
           for (const rel of plan.testPaths) {
@@ -750,20 +935,22 @@ export async function runIndependentVerification(
               preflight.push(`baseline does not freeze pinned test file '${rel}'`)
               continue
             }
+            if (frozen.role !== "test") {
+              preflight.push(`pinned test file '${rel}' has role '${frozen.role}', not 'test'`)
+            }
             const baseFile = path.join(input.baseDir, rel)
             if (!existsSync(baseFile)) {
               preflight.push(`pinned test file '${rel}' is absent in the base tree`)
               continue
             }
             const actual = createHash("sha256").update(readFileSync(baseFile)).digest("hex")
-            if (actual !== frozen) {
+            if (actual !== frozen.digest) {
               preflight.push(`baseline digest for '${rel}' does not match the base tree`)
             }
           }
         }
-        // R3-002 (round-1): EVERY declared frozen file must match the base
-        // tree — a partial/stale snapshot that silently omits drifted inputs
-        // is not a frozen baseline. Missing declared files fail preflight.
+        // EVERY declared frozen file must match the base tree — a partial/stale snapshot that
+        // silently omits drifted inputs is not a frozen baseline.
         for (const [rel, frozen] of Object.entries(frozenFiles)) {
           const baseFile = path.join(input.baseDir, rel)
           if (!existsSync(baseFile)) {
@@ -771,7 +958,7 @@ export async function runIndependentVerification(
             continue
           }
           const actual = createHash("sha256").update(readFileSync(baseFile)).digest("hex")
-          if (actual !== frozen) {
+          if (actual !== frozen.digest) {
             preflight.push(
               `baseline digest for declared file '${rel}' does not match the base tree`,
             )
@@ -842,30 +1029,44 @@ export async function runIndependentVerification(
     }
   }
   // R3-002 (round-1): derive the protected test-dependency closure BEFORE
-  // the preflight return so closure uncertainty blocks dispatch.
-  const derivedClosure = deriveTestDependencyClosure(
-    input.baseDir,
-    plansAll.flatMap((p) => p.testPaths),
-  )
+  // the preflight return so closure uncertainty blocks dispatch. Derive it in BOTH trees:
+  // a candidate-only dependency is a changed test surface, not an implementation detail.
+  const allTestPaths = plansAll.flatMap((p) => p.testPaths)
+  const baseClosure = deriveTestDependencyClosure(input.baseDir, allTestPaths)
+  const candidateClosure = deriveTestDependencyClosure(input.candidateDir, allTestPaths)
+  const derivedClosure = {
+    files: [...new Set([...baseClosure.files, ...candidateClosure.files])].sort(),
+    uncertain: [
+      ...baseClosure.uncertain,
+      ...candidateClosure.uncertain.map((u) => `candidate: ${u}`),
+    ],
+  }
   if (derivedClosure.uncertain.length > 0) {
     preflight.push(
       `test-dependency closure is uncertain: ${derivedClosure.uncertain.slice(0, 3).join("; ")}`,
     )
   }
+  // Candidate-only closure entries cannot be treated as the implementation merely because the
+  // candidate tree imports them. They are new test-surface inputs whose role is unresolved.
+  const candidateOnlyClosure = candidateClosure.files.filter(
+    (rel) => !baseClosure.files.includes(rel),
+  )
+  for (const rel of candidateOnlyClosure) {
+    if (!frozenProtectedPaths.includes(rel) && frozenRoles[rel] === undefined) {
+      preflight.push(`candidate-only test dependency has no frozen role: ${rel}`)
+    }
+  }
   if (preflight.length > 0) return unverifiedReport(preflight)
 
   const maxComparisons = input.maxComparisons ?? 16
   const allPlans = plansAll
-  // R3-002 (round-2): effective protected set = baseline-declared protected
-  // (NEVER subtracted — the baseline classified these as protected, and a
-  // contract's allowedPaths is a permission to edit, not a statement that an
-  // assertion helper is the implementation) ∪ derived closure files that are
-  // not themselves the approved-and-changed implementation.
-  const allowed = new Set(input.contract.allowedPaths ?? [])
-  const changedInScope = new Set<string>()
+  // R3-002: role decides protection. Frozen protected/test/helper/fixture/runner entries are
+  // never subtracted because they appear in allowedPaths. Only a derived closure file with an
+  // explicit frozen `implementation` role may change between trees; every other derived file is
+  // protected in both trees, including editable assertion helpers.
+  const implementationChanged = new Set<string>()
   for (const rel of derivedClosure.files) {
-    if (frozenProtectedPaths.includes(rel)) continue
-    if (!allowed.has(rel)) continue
+    if (frozenRoles[rel] !== "implementation") continue
     const b = path.join(input.baseDir, rel)
     const c = path.join(input.candidateDir, rel)
     const bd = existsSync(b)
@@ -874,11 +1075,14 @@ export async function runIndependentVerification(
     const cd = existsSync(c)
       ? createHash("sha256").update(readFileSync(c)).digest("hex")
       : undefined
-    if (bd !== cd) changedInScope.add(rel)
+    if (bd !== cd) implementationChanged.add(rel)
   }
   const effectiveProtected: string[] = [
-    ...new Set([...frozenProtectedPaths, ...derivedClosure.files]),
-  ].filter((p) => !changedInScope.has(p))
+    ...new Set([
+      ...frozenProtectedPaths,
+      ...derivedClosure.files.filter((rel) => frozenRoles[rel] !== "implementation"),
+    ]),
+  ].sort()
 
   const comparisonResults: {
     criterionId: string

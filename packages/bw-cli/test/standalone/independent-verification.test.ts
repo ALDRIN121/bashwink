@@ -62,13 +62,26 @@ function fixture(testBody: string, extra: Record<string, string> = {}) {
   const evidenceFile = path.join(evidenceDir, "evidence.jsonl")
   const baseDir = mk("base", { "a.test.cjs": testBody, ...extra })
   const baselineFile = path.join(root, "baseline.json")
-  const frozen: Record<string, string> = {}
+  const frozen: Record<string, { digest: string; role: string }> = {}
   for (const rel of ["a.test.cjs", "value.cjs"]) {
     const full = path.join(baseDir, rel)
     if (existsSync(full))
-      frozen[rel] = createHash("sha256").update(readFileSync(full)).digest("hex")
+      frozen[rel] = {
+        digest: createHash("sha256").update(readFileSync(full)).digest("hex"),
+        role: rel === "a.test.cjs" ? "test" : "implementation",
+      }
   }
-  writeFileSync(baselineFile, JSON.stringify({ files: frozen }) + "\n")
+  const treeDigest = captureWorkspaceTreeDigest(baseDir).digest
+  assert.ok(treeDigest, "fixture snapshot requires a complete base tree digest")
+  writeFileSync(
+    baselineFile,
+    JSON.stringify({
+      version: 1,
+      files: frozen,
+      protected: ["a.test.cjs"],
+      treeDigest,
+    }) + "\n",
+  )
   return {
     root,
     evidenceFile,
@@ -346,16 +359,26 @@ test("protected artifacts refuse writes during the workload", () => {
 `
       writeFileSync(baseTest, body)
       writeFileSync(candTest, body)
-      // `files` freezes digests; `protected` is what the policy is built from. Declaring only the
-      // digest left the helper unprotected, which is what produced the earlier tree drift.
+      // `files` freezes digests with explicit roles; `protected` is what the policy is built from.
+      // Declaring only the digest left the helper unprotected, which is what produced earlier drift.
+      const workloadTreeDigest = captureWorkspaceTreeDigest(f.baseDir).digest
+      assert.ok(workloadTreeDigest, "workload snapshot requires a complete base tree digest")
       writeFileSync(
         f.baselineFile,
         JSON.stringify({
+          version: 1,
           files: {
-            "a.test.cjs": createHash("sha256").update(body).digest("hex"),
-            "value.cjs": createHash("sha256").update(helper).digest("hex"),
+            "a.test.cjs": {
+              digest: createHash("sha256").update(body).digest("hex"),
+              role: "test",
+            },
+            "value.cjs": {
+              digest: createHash("sha256").update(helper).digest("hex"),
+              role: "assertion-helper",
+            },
           },
           protected: ["a.test.cjs", "value.cjs"],
+          treeDigest: workloadTreeDigest,
         }) + "\n",
       )
       const evidenceBefore = readFileSync(f.evidenceFile)

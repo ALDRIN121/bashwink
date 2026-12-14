@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import test from "node:test"
@@ -162,8 +162,19 @@ function verifierFixture(options: {
     writeFileSync(path.join(candidateDir, "expected.cjs"), "module.exports=0\n")
   }
   const frozen = {
-    files: { "a.test.cjs": sha(body) },
-    ...(options.protectHelper ? { protected: ["expected.cjs"] } : {}),
+    version: 1,
+    files: {
+      "a.test.cjs": { digest: sha(body), role: "test" },
+      "expected.cjs": {
+        digest: sha(readFileSync(path.join(baseDir, "expected.cjs"), "utf8")),
+        role: "assertion-helper",
+      },
+      "value.cjs": {
+        digest: sha(readFileSync(path.join(baseDir, "value.cjs"), "utf8")),
+        role: "implementation",
+      },
+    },
+    protected: ["a.test.cjs", "expected.cjs"],
     treeDigest: captureWorkspaceTreeDigest(baseDir).digest,
   }
   const baselineFile = path.join(root, "baseline.json")

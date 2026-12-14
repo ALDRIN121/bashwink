@@ -424,6 +424,11 @@ export type TaskEvent =
       readonly afterTokens: number
     }
   | { readonly type: "assistant_progress"; readonly text: string }
+  | {
+      readonly type: "diagnosis_opened"
+      readonly runId: string
+      readonly hypothesisId: string
+    }
   | { readonly type: "assistant_preview"; readonly text: string }
   | { readonly type: "model_delta"; readonly text: string }
   | {

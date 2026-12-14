@@ -36,6 +36,7 @@ import {
 } from "./proof.ts"
 import { captureWorkspaceTreeDigest } from "./workspace-digest.ts"
 import { isTestRunnerInvocation, parseObservedTestResults } from "./test-results.ts"
+import { HypothesisLedger } from "./phase4-audit.ts"
 import { complete as defaultComplete, ProviderRequestError } from "./provider.ts"
 import { loadPlan, planScopePaths, verifyPlanForContract, type PlanDraft } from "./planner.ts"
 import {
@@ -234,6 +235,13 @@ export interface TaskLoopDeps {
   readonly contextProvider?: ContextProvider
   readonly env?: NodeJS.ProcessEnv
   readonly commandBackend?: ExecutionBackend<PreparedCommand, CommandRunResult>
+  /**
+   * R4-019: run+workspace-scoped diagnosis ledger consulted at the
+   * repeated-failure transition. Only a hypothesis confirmed in THIS run
+   * and workspace, with every rival refuted and a linked `probe:` evidence
+   * observation, permits one revised retry instead of a safe stop.
+   */
+  readonly debugLedger?: HypothesisLedger
 }
 
 function newRunId(): string {
@@ -1679,6 +1687,70 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
   let lastNoProgressKey = ""
   const recentNoProgressKeys: string[] = []
   const seenPassSignaturesSinceMutation = new Set<string>()
+  // R4-019: diagnosis budget — ONE revised retry per run, and only when the
+  // run-scoped ledger confirms a distinguished root cause with a linked
+  // probe observation. Blind retries past a repeated-failure trigger are
+  // refused; the safe stop names the open hypothesis for the operator.
+  let revisedRetryUsed = false
+  let openHypothesisId: string | undefined
+  const diagnosisGate = (): { readonly permitted: boolean; readonly reason: string } => {
+    const ledger = deps.debugLedger
+    if (ledger === undefined)
+      return {
+        permitted: false,
+        reason: "no run-scoped debug ledger supplied; diagnosis cannot authorize a retry",
+      }
+    if (openHypothesisId === undefined)
+      return { permitted: false, reason: "no open hypothesis recorded for this failure" }
+    const inScope = ledger
+      .all()
+      .filter((h) => h.runId === runId && h.workspace === boundary.workspace)
+    const target = inScope.find((h) => h.id === openHypothesisId)
+    const confirmedTarget =
+      target?.status === "confirmed" ? target : inScope.find((h) => h.status === "confirmed")
+    if (confirmedTarget === undefined)
+      return {
+        permitted: false,
+        reason: `hypothesis '${openHypothesisId}' is not confirmed in this run/workspace`,
+      }
+    const rivals = inScope.filter(
+      (h) => h.id !== openHypothesisId && h.id !== confirmedTarget.id,
+    )
+    const unrefuted = rivals.filter((h) => h.status !== "refuted")
+    if (unrefuted.length > 0)
+      return {
+        permitted: false,
+        reason: `rival hypotheses ${unrefuted.map((h) => `'${h.id}' (${h.status})`).join(", ")} are not refuted`,
+      }
+    const hasProbe = confirmedTarget.evidencePointers.some((p) => p.startsWith("probe:"))
+    if (!hasProbe)
+      return {
+        permitted: false,
+        reason:
+          "confirmed hypothesis lacks a linked probe: observation (pointer strings are not observations)",
+      }
+    return {
+      permitted: true,
+      reason: `distinguished root cause '${confirmedTarget.id}' confirmed with linked probe evidence`,
+    }
+  }
+  const recordOpenHypothesis = (signature: string): void => {
+    const ledger = deps.debugLedger
+    if (ledger === undefined || openHypothesisId !== undefined) return
+    const id = `h-${randomBytes(3).toString("hex")}`
+    try {
+      ledger.add({
+        id,
+        claim: `repeated identical tool failure: ${signature.slice(0, 160)}`,
+        runId,
+        workspace: boundary.workspace,
+      })
+      openHypothesisId = id
+      deps.onEvent?.({ type: "diagnosis_opened", runId, hypothesisId: id })
+    } catch {
+      // Ledger refused (duplicate id): diagnosis remains unauthorized.
+    }
+  }
   const sessionID = runId
 
   try {
@@ -3083,8 +3155,31 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
           consecutiveFailures = 1
         }
         if (consecutiveFailures >= budgets.repeatedFailureLimit) {
+          recordOpenHypothesis(errorSignature)
+          if (!revisedRetryUsed) {
+            const gate = diagnosisGate()
+            if (gate.permitted) {
+              // R4-019: ONE revised retry under a distinguished, probe-backed
+              // diagnosis. Reset the streaks so the revised action gets a
+              // clean window; a second trigger stops (budget exhausted).
+              revisedRetryUsed = true
+              consecutiveFailures = 0
+              lastFailureKey = ""
+              messages.push({
+                role: "user",
+                content: `Diagnosis authorized one revised attempt: ${gate.reason}. Change the approach; do not repeat the failing action unchanged.`,
+              })
+              turnMessages.push(messages[messages.length - 1]!)
+              continue
+            }
+          }
           outcome = "budget_stopped"
-          stopReason = `Stopped after ${consecutiveFailures} consecutive identical tool failures.`
+          stopReason =
+            `Stopped after ${consecutiveFailures} consecutive identical tool failures. ` +
+            `Safe stop for diagnosis (R4-019): ${diagnosisGate().reason}` +
+            (openHypothesisId !== undefined
+              ? `; open hypothesis '${openHypothesisId}' recorded in the run debug ledger`
+              : "")
           break
         }
       } else {
@@ -3116,10 +3211,26 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
           repeatedWindowCount >= budgets.repeatedFailureLimit + 1 ||
           isAlternatingCycle
         ) {
+          recordOpenHypothesis(noProgressKey)
+          if (!revisedRetryUsed) {
+            const gate = diagnosisGate()
+            if (gate.permitted) {
+              revisedRetryUsed = true
+              noProgressStreak = 0
+              lastNoProgressKey = ""
+              recentNoProgressKeys.length = 0
+              messages.push({
+                role: "user",
+                content: `Diagnosis authorized one revised attempt: ${gate.reason}. Change the approach; do not repeat the no-progress action.`,
+              })
+              turnMessages.push(messages[messages.length - 1]!)
+              continue
+            }
+          }
           outcome = "budget_stopped"
           stopReason = isAlternatingCycle
-            ? "Stopped after detecting an alternating no-progress tool loop."
-            : `Stopped after ${noProgressStreak} consecutive turns with repeated identical no-progress actions.`
+            ? `Stopped after detecting an alternating no-progress tool loop. Safe stop for diagnosis (R4-019): ${diagnosisGate().reason}`
+            : `Stopped after ${noProgressStreak} consecutive turns with repeated identical no-progress actions. Safe stop for diagnosis (R4-019): ${diagnosisGate().reason}`
           break
         }
       } else {

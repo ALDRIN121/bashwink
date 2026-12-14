@@ -1,5 +1,14 @@
 # Bashwink — Implementation Status
 
+**14 December platform review:** Native Windows qualification of Phase 2 candidate
+`5e77ec8` remains open. Balaji reports WSL2 passing on both tested Node versions,
+but the original Windows candidate failed E2E and intermittently failed independence.
+His E2E pass with the #131 harness overlay is a different tree. The current branch
+already contains that harness; its Windows behavior is not qualified here. See
+[review evidence](TEST_EVIDENCE.md#2026-12-14--balaji-platform-follow-up-and-pr-review).
+The original bundle was subsequently recovered and experimental candidate `1ea4e70`
+passed four macOS checks. It remains unqualified on Windows.
+
 The standalone provider aborts connection setup when an in-flight model
 request is cancelled or times out. Local regression tests verify that a delayed
 DNS result cannot start a connection after the abort. Hosted and bounded

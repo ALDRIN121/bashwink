@@ -2581,3 +2581,84 @@ State at this point: branch `phase3-audit-fixes-2026-12-14`, HEAD `41b58e4`, cle
 gate OPEN, zero closed findings. Full gate green on this HEAD (standalone 322/322,
 bun 917/917, e2e 13/13, install, independence, typecheck/lint/format/docs).
 No merge to main was performed: the gate condition the merge depended on is unmet.
+
+## 2026-12-14 — Balaji platform follow-up and PR review
+
+Read-only review on macOS arm64, branch `phase3-audit-fixes-2026-12-14`, HEAD
+`11dfbdf6e239340d4782754d32ebe34ec2e8df0e`. No native Windows or new live-provider
+run was performed. Balaji's [email](https://mail.google.com/mail/u/?authuser=aldrinjoseph7890%40gmail.com#all/1a2731acb469c679)
+and [#136](https://github.com/ALDRIN121/bashwink/issues/136#issuecomment-7688252946)
+report that original candidate `5e77ec8aee444d8b53f38a9df5e0a3b94d1dd886` passed all
+four checks on WSL2 with Node 22.13.0 and 22.23.5. On native Windows the original
+E2E failed; overlaying only the #131 harness passed E2E in both real terminals.
+Independence on Node 22.23.5 failed intermittently and two fresh reruns passed.
+These are reported observations; the attached logs were not independently inspected.
+The original Windows gate remains open. At that point the original bundle was not
+present locally; `git cat-file -t 5e77ec8aee444d8b53f38a9df5e0a3b94d1dd886` exited 128.
+
+PR [#131](https://github.com/ALDRIN121/bashwink/pull/131) head `d138349`'s
+`scripts/standalone/test-windows-terminal.ps1` matches the current file byte for byte;
+its SHA-256 is `db6e757b50e41885ba85e2b752275364d70442f65b71cdc5710af6a822660c8f`.
+The PR commit is not an ancestor. Review found each read independently decodes UTF-8,
+so a multibyte prompt split across reads can cause a false timeout. The Node analogue
+below exited 0 on Node 22.23.2 and showed replacement characters in per-chunk decoding
+and the expected glyph with a streaming decoder. It is not a .NET or Windows test.
+The harness also sets
+`STARTF_USESTDHANDLES` with zero handles and `bInheritHandles=false`, which does not
+match the [documented STARTUPINFO handle requirements](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/ns-processthreadsapi-startupinfow); Balaji's pass does not resolve
+broader portability. The standard E2E wrapper builds and passes the tarball explicitly;
+direct script invocation can reuse an existing tarball.
+
+```sh
+node -e 'const b=Buffer.from("❯ "); const chunks=[b.subarray(0,1),b.subarray(1)]; const broken=chunks.map(x=>x.toString("utf8")).join(""); const {StringDecoder}=require("node:string_decoder"); const d=new StringDecoder("utf8"); const preserved=chunks.map(x=>d.write(x)).join("")+d.end(); console.log(JSON.stringify({bytes:[...b], broken, preserved, brokenMatches:broken==="❯ ", preservedMatches:preserved==="❯ "})); if(broken==="❯ "||preserved!=="❯ ")process.exit(1)'
+```
+
+PR [#138](https://github.com/ALDRIN121/bashwink/pull/138) head `f15a55be` has a
+proof-driver false-success path: it can exit 0 on a completed task without the
+requested file edit. Require the expected transition and verified evidence, and test
+denial and missing tool calls before relying on exit status as proof. Its
+[hosted run](https://github.com/ALDRIN121/bashwink/actions/runs/49196733076)
+passed standalone macOS and Windows checks, but the informational Windows full-CLI
+job failed. The reported live approved edit was on the same patch before commit,
+not an independently verified live run of the committed head.
+
+PR [#139](https://github.com/ALDRIN121/bashwink/pull/139) head `3c7abbd` addresses
+the fake-engine and vm-stages failures. Review found no definite introduced defect.
+Its later [hosted run](https://github.com/ALDRIN121/bashwink/actions/runs/49217502137)
+reported 607 passed, 102 skipped and zero failed in the informational Windows CLI
+suite; macOS CLI reported 708 passed. One hosted run does not resolve Balaji's
+intermittent native failures. These PR workflow results do not qualify the Phase 2
+candidate, and informational checks do not establish a release gate.
+
+## 2026-12-14 — recovered Phase 2 bundle and experimental ConPTY candidate
+
+Balaji returned the original bundle as Base64 text. Decoding it produced SHA-256
+`205ebad012ff79729c0eab2922c81add0daf02b023bac2446cf5e694abfca8e5`;
+`git bundle verify` exited 0 and identified HEAD `5e77ec8aee444d8b53f38a9df5e0a3b94d1dd886`
+and prerequisite `675257e8419f00193ad7bb36d8e43662e3c3bbe3`.
+Experimental candidate `1ea4e70c0105f5001d3dc2e7e4a0f0f51e8d73aa` adds only the
+exact #131 harness file to that original commit. Its incremental bundle SHA-256 is
+`a84c4da77c28de3c21288e7aa5a465aaa92565d013c288bc835d2048fea5cd7b`.
+A separate clean clone verified the bundle, commit, prerequisite, one-file diff and
+harness hash, all exit 0.
+
+On macOS arm64 with Node 22.23.2, `npm run test:standalone` (142/142),
+`npm run test:standalone:install`, `npm run test:standalone:e2e` (12/12), and
+`npm run test:standalone:independence` each exited 0. The tests using a mock server
+required approved local loopback access; install used an isolated npm cache. Initial
+sandboxed standalone exited 1 (127 pass, 15 loopback `EPERM` failures), and install
+exited 1 because the default npm cache was inaccessible. Logs are in
+`/private/tmp/bashwink-phase2-candidate.8pYc49FJ/`. Native Windows was not run. An
+initial attempt to email the private bundle to Balaji was rejected by automatic
+approval review. After explicit owner authorization, the bundle and retest request
+were sent in [this email](https://mail.google.com/mail/u/?authuser=aldrinjoseph7890%40gmail.com#all/1a2734cc083a92b9).
+The candidate is not a qualified release.
+
+Balaji reported that delaying one `git status` beyond the 300 ms snapshot timeout
+reproduces the intermittent assertion, without proving this was the cause of his
+earlier run. On base `675257e`, an independent macOS reproduction using a test-only
+Git wrapper produced an incomplete empty before snapshot, a complete after snapshot,
+and a false changed-file report for unchanged `a.txt`; the focused declined-edit test
+exited 1. The normal-Git control exited 0. Partial observation remains marked
+unobservable and proof is inconclusive, but changed-file and scope reporting can be
+misleading. This timing path and the original intermittent failures remain open.

@@ -46,6 +46,13 @@ export interface ProgramRunRecord {
   readonly outputTruncated: boolean
   readonly policyDigest: string | null
   readonly detail: string
+  /**
+   * Bounded captured stdout (≤64KiB, secret-scrubbed by the backend). Present
+   * on completed runs so a caller can act on a program's summary (e.g. the
+   * T098-01 corpus analysis) without re-reading stdout from disk. The digest
+   * above remains the tamper-evident evidence; this text is its verified body.
+   */
+  readonly output?: string
 }
 
 export interface ExecuteCodeInput {
@@ -104,8 +111,11 @@ export async function executeCodeIsolated(input: ExecuteCodeInput): Promise<Prog
   if (workDir === undefined || scratchDir === undefined) {
     scratch = createProbeScratch("bw-execute-code-")
     ownedScratch = true
-    workDir = scratch.workDir
-    scratchDir = scratch.scratchDir
+    // Honor a caller-supplied workDir: the policy must grant reads to the
+    // tree the caller actually wants analyzed, not silently substitute the
+    // owned scratch work dir (which would deny every caller-named input).
+    workDir = input.workDir ?? scratch.workDir
+    scratchDir = input.scratchDir ?? scratch.scratchDir
   }
   try {
     assertNativePlatform()
@@ -180,6 +190,7 @@ export async function executeCodeIsolated(input: ExecuteCodeInput): Promise<Prog
       outputTruncated: captured.truncated || run.truncated,
       policyDigest: evidence.policyDigest,
       detail: run.timedOut ? "timed out" : `exit ${run.exitCode}`,
+      output: captured.text,
     }
   } catch (error) {
     if (error instanceof NativeBackendUnavailable)

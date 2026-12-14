@@ -68,7 +68,7 @@ test("BW-098 broker: read tool dispatches through the boundary with ledger settl
   const f = fixture()
   try {
     const result = await f.broker.handle({ tool: "read_file", input: { path: "a.txt" } })
-    assert.equal(result.ok, true, result.reason)
+    assert.equal(result.ok, true, result.reason ?? "broker call failed")
     assert.match(result.output, /alpha/)
     assert.equal(f.ledger.usage().requests, 1)
     assert.equal(f.ledger.usage().pending, 0)
@@ -141,7 +141,7 @@ test("BW-098 broker: edit requires operator confirmation; decline leaves the fil
       tool: "edit_file",
       input: { path: "a.txt", oldText: "alpha", newText: "CHANGED" },
     })
-    assert.equal(result.ok, true, result.reason)
+    assert.equal(result.ok, true, result.reason ?? "broker call failed")
     assert.match(readFileSync(path.join(approved.workspace, "a.txt"), "utf8"), /CHANGED/)
     assert.ok(approved.confirmCalls.includes("edit_file"))
   } finally {

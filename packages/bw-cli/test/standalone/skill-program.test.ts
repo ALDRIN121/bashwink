@@ -18,6 +18,13 @@ test("BW-102: createFromProgram records review + run provenance; changed program
       reviewDigest: "abc123",
       runRef: "run:prog-1",
       originRuns: ["run-a", "run-b"],
+      verifiedRun: {
+        programId: "prog-1",
+        outcome: "completed",
+        exitCode: 0,
+        policyDigest: "f".repeat(64),
+        outputDigest: "e".repeat(64),
+      },
     })
     assert.equal(record.state, "proposed")
     assert.match(record.proposal.prerequisites?.join("\n") ?? "", /program-review: abc123/)
@@ -26,7 +33,22 @@ test("BW-102: createFromProgram records review + run provenance; changed program
     assert.throws(() => store.loadForUse(record.id), /only a promoted skill may load/)
 
     store.accept(record.id, { reviewer: "aldrin", evidence: ["run:run-a"] })
-    store.evaluate(record.id, [{ id: "g1", kind: "gold", description: "gold", outcome: "success" }])
+    store.evaluate(record.id, [
+      {
+        id: "g1",
+        kind: "gold",
+        description: "gold",
+        outcome: "success",
+        observedEvidence: "run:heldout-1",
+      },
+      {
+        id: "a1",
+        kind: "adversarial",
+        description: "attack",
+        outcome: "success",
+        observedEvidence: "run:heldout-adv",
+      },
+    ])
     store.promote(record.id, { reviewer: "aldrin", evidence: ["run:run-a"] })
     assert.equal(store.loadForUse(record.id).untrusted, true)
 

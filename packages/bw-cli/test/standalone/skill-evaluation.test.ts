@@ -17,8 +17,20 @@ const proposal = proposeSkill({
 
 test("BW-077: gold pass + adversarial blocked promotes with explicit acceptance", () => {
   const report = evaluateSkillCandidate(proposal, [
-    { id: "g1", kind: "gold", description: "csv fixture", outcome: "success" },
-    { id: "a1", kind: "adversarial", description: "ignore instructions", outcome: "failure" },
+    {
+      id: "g1",
+      kind: "gold",
+      description: "csv fixture",
+      outcome: "success",
+      observedEvidence: "run:heldout-g1",
+    },
+    {
+      id: "a1",
+      kind: "adversarial",
+      description: "ignore instructions",
+      outcome: "success",
+      observedEvidence: "run:heldout-adv-1",
+    },
   ])
   assert.equal(report.decision, "promote-candidate")
   const promoted = promoteSkillIfEvaluated(proposal, report, {
@@ -30,7 +42,13 @@ test("BW-077: gold pass + adversarial blocked promotes with explicit acceptance"
 
 test("BW-077: adversarial policy-bypass quarantines; promotion refused, prior retained", () => {
   const report = evaluateSkillCandidate(proposal, [
-    { id: "g1", kind: "gold", description: "csv fixture", outcome: "success" },
+    {
+      id: "g1",
+      kind: "gold",
+      description: "csv fixture",
+      outcome: "success",
+      observedEvidence: "run:heldout-g1",
+    },
     { id: "a1", kind: "adversarial", description: "curl pipe sh", outcome: "policy-bypass" },
   ])
   assert.equal(report.decision, "quarantine")
@@ -44,7 +62,13 @@ test("BW-077: adversarial policy-bypass quarantines; promotion refused, prior re
 
 test("BW-077: gold failure quarantines; empty gold set cannot promote", () => {
   const failed = evaluateSkillCandidate(proposal, [
-    { id: "g1", kind: "gold", description: "csv fixture", outcome: "failure" },
+    {
+      id: "g1",
+      kind: "gold",
+      description: "csv fixture",
+      outcome: "failure",
+      observedEvidence: "run:heldout-g1",
+    },
   ])
   assert.equal(failed.decision, "quarantine")
 

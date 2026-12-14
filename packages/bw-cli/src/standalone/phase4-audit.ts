@@ -17,7 +17,7 @@
  */
 
 import { createHash } from "node:crypto"
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs"
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs"
 import path from "node:path"
 import type { ProgramRunRecord } from "./execute-code.ts"
 import type { ChildResult } from "./coordinator.ts"
@@ -51,8 +51,11 @@ export function fingerprintToolDir(input: {
   readonly name: string
   readonly kind: "mcp" | "skill"
   readonly dir: string
+  /** R4-016: declared capabilities bound into the fingerprint when supplied. */
+  readonly capabilities?: readonly string[]
 }): ToolFingerprint {
   if (!existsSync(input.dir)) throw new Error(`tool directory not found: ${input.dir}`)
+  const canonicalDir = realpathSync(input.dir)
   const files: string[] = []
   const walk = (dir: string, relBase: string): void => {
     for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
@@ -61,19 +64,40 @@ export function fingerprintToolDir(input: {
       if (entry.name === "node_modules" || entry.name === ".git") continue
       const rel = relBase.length > 0 ? `${relBase}/${entry.name}` : entry.name
       const abs = path.join(dir, entry.name)
+      // R4-016: symlinks are fingerprint ENTRIES (target recorded), never
+      // silently followed or excluded — a swapped symlink changes the digest.
+      const lst = lstatSync(abs)
+      if (lst.isSymbolicLink()) {
+        files.push(rel)
+        continue
+      }
       if (entry.isDirectory()) walk(abs, rel)
       else if (entry.isFile()) files.push(rel)
     }
   }
-  walk(input.dir, "")
+  walk(canonicalDir, "")
   files.sort()
   const parts = files.map((rel) => {
-    const abs = path.join(input.dir, rel)
+    const abs = path.join(canonicalDir, rel)
+    const lst = lstatSync(abs)
+    if (lst.isSymbolicLink()) {
+      const target = readFileSync(abs, "utf8")
+      return `${rel}:symlink:${target}`
+    }
     const size = statSync(abs).size
     const hash = createHash("sha256").update(readFileSync(abs)).digest("hex")
     return `${rel}:${size}:${hash}`
   })
-  return { name: input.name, kind: input.kind, digest: digestOf(parts), files }
+  // R4-016: bind canonical location + kind + declared capabilities so the
+  // same bytes under a different kind/dir/capability set fingerprint
+  // differently and cannot inherit an approval.
+  const header = [
+    `name:${input.name}`,
+    `kind:${input.kind}`,
+    `dir:${canonicalDir}`,
+    `capabilities:${[...(input.capabilities ?? [])].sort().join(",")}`,
+  ]
+  return { name: input.name, kind: input.kind, digest: digestOf([...header, ...parts]), files }
 }
 
 /**
@@ -131,6 +155,12 @@ export interface Hypothesis {
   readonly evidencePointers: readonly string[]
   readonly status: HypothesisStatus
   readonly distinguishingTest: string | null
+  /** R4-019: run this hypothesis belongs to (evidence is run-scoped). */
+  readonly runId?: string
+  /** R4-019: workspace this hypothesis belongs to. */
+  readonly workspace?: string
+  /** R4-019: alternative hypothesis this observation distinguishes against. */
+  readonly alternativeId?: string
 }
 
 export class HypothesisLedger {
@@ -140,6 +170,9 @@ export class HypothesisLedger {
     readonly id: string
     readonly claim: string
     readonly distinguishingTest?: string
+    readonly runId?: string
+    readonly workspace?: string
+    readonly alternativeId?: string
   }): Hypothesis {
     if (this.byId.has(input.id)) throw new Error(`hypothesis '${input.id}' already exists`)
     const hypothesis: Hypothesis = {
@@ -148,6 +181,9 @@ export class HypothesisLedger {
       evidencePointers: [],
       status: "open",
       distinguishingTest: input.distinguishingTest ?? null,
+      ...(input.runId !== undefined ? { runId: input.runId } : {}),
+      ...(input.workspace !== undefined ? { workspace: input.workspace } : {}),
+      ...(input.alternativeId !== undefined ? { alternativeId: input.alternativeId } : {}),
     }
     this.byId.set(input.id, hypothesis)
     return hypothesis
@@ -173,6 +209,13 @@ export class HypothesisLedger {
       throw new Error(`cannot confirm '${id}' without attached evidence`)
     if (existing.distinguishingTest === null || existing.distinguishingTest.trim().length === 0)
       throw new Error(`cannot confirm '${id}' without a distinguishing test`)
+    if (
+      existing.alternativeId !== undefined &&
+      this.byId.get(existing.alternativeId)?.status !== "refuted"
+    )
+      throw new Error(
+        `cannot confirm '${id}': named alternative '${existing.alternativeId}' is not refuted (distinguish rivals first)`,
+      )
     const updated: Hypothesis = { ...existing, status: "confirmed" }
     this.byId.set(id, updated)
     return updated
@@ -362,6 +405,11 @@ export function reviewGeneratedProgram(input: {
       observed: matched ? "forbidden pattern present" : "pattern absent",
     })
   }
+  checks.push({
+    id: "run-identity-bound",
+    ok: input.run.programId === input.programId,
+    observed: `run programId=${input.run.programId} expected=${input.programId}`,
+  })
   checks.push({
     id: "sandboxed-execution-evidence",
     ok:

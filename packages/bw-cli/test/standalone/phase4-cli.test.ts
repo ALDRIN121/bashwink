@@ -5,6 +5,8 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import test from "node:test"
 import { runStandalone } from "../../src/standalone/terminal.ts"
+import { grantWorkspaceTrust } from "../../src/standalone/security.ts"
+import { paths } from "../../src/paths.ts"
 import type { StandaloneConfig } from "../../src/standalone/types.ts"
 
 function fakeIo() {
@@ -51,6 +53,9 @@ function fixture() {
     updatedAt: "2026-12-14T00:00:00.000Z",
   }
   writeFileSync(path.join(home, "standalone.json"), JSON.stringify(config))
+  // R4-001: team run/delegate authority derives from persisted workspace
+  // trust in the REAL profile layout (config dir under BASHWINK_HOME).
+  grantWorkspaceTrust(paths({ BASHWINK_HOME: home }).config, repo, "fixture")
   const env = {
     ...process.env,
     BASHWINK_HOME: home,
@@ -387,6 +392,8 @@ test("BW-079: debug ledger requires distinguishing evidence before root cause", 
     const added = await runCli(f, [
       "debug",
       "ledger",
+      "--run",
+      "debug-run",
       "add",
       "--id",
       "h1",
@@ -396,11 +403,13 @@ test("BW-079: debug ledger requires distinguishing evidence before root cause", 
       "print resolved config path",
     ])
     assert.equal(added.code, 0, added.err)
-    const early = await runCli(f, ["debug", "ledger", "root-cause"])
+    const early = await runCli(f, ["debug", "ledger", "--run", "debug-run", "root-cause"])
     assert.equal(early.code, 1, "root cause must not be declared from an open hypothesis")
     const evidenced = await runCli(f, [
       "debug",
       "ledger",
+      "--run",
+      "debug-run",
       "evidence",
       "--id",
       "h1",
@@ -408,9 +417,17 @@ test("BW-079: debug ledger requires distinguishing evidence before root cause", 
       "run-evidence:probe-1",
     ])
     assert.equal(evidenced.code, 0, evidenced.err)
-    const confirmed = await runCli(f, ["debug", "ledger", "confirm", "--id", "h1"])
+    const confirmed = await runCli(f, [
+      "debug",
+      "ledger",
+      "--run",
+      "debug-run",
+      "confirm",
+      "--id",
+      "h1",
+    ])
     assert.equal(confirmed.code, 0, confirmed.err)
-    const declared = await runCli(f, ["debug", "ledger", "root-cause"])
+    const declared = await runCli(f, ["debug", "ledger", "--run", "debug-run", "root-cause"])
     assert.equal(declared.code, 0, declared.err)
     assert.match(declared.out, /"rootCauseId": "h1"/)
   } finally {
@@ -607,8 +624,20 @@ test("BW-026/027/077/102: skill candidate lifecycle through the real CLI (propos
       "skill_newline-csv-cli",
       "--tasks",
       JSON.stringify([
-        { id: "g1", kind: "gold", description: "gold", outcome: "success" },
-        { id: "a1", kind: "adversarial", description: "benign", outcome: "failure" },
+        {
+          id: "g1",
+          kind: "gold",
+          description: "gold",
+          outcome: "success",
+          observedEvidence: "run:heldout-g1",
+        },
+        {
+          id: "a1",
+          kind: "adversarial",
+          description: "benign",
+          outcome: "success",
+          observedEvidence: "run:heldout-adv-1",
+        },
       ]),
     ])
     assert.equal(evaluated.code, 0, evaluated.err)

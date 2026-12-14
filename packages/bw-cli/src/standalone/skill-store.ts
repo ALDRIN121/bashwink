@@ -48,6 +48,7 @@ import {
   type SkillEvaluationReport,
 } from "./skill-evaluation.ts"
 import { createHash } from "node:crypto"
+import { detectInjectionIndicators, type ToolTrustStore } from "./tool-trust.ts"
 
 export type CandidateState = "proposed" | "accepted" | "promoted" | "revoked" | "deleted"
 
@@ -194,18 +195,52 @@ export class SkillCandidateStore {
     return updated
   }
 
-  /** Run the BW-077 evaluation gate over supplied gold/adversarial outcomes. */
+  /**
+   * Run the BW-077 evaluation gate over OBSERVED task outcomes (R4-017).
+   * Every task must carry observedEvidence; missing/malformed evaluations
+   * fail closed. Re-evaluating a PROMOTED candidate that now quarantines
+   * immediately revokes it (unloadable) — the separately approved
+   * predecessor (a different promoted record) is never touched.
+   */
   evaluate(id: string, tasks: readonly EvalTask[]): SkillEvaluationReport {
     const record = this.get(id)
     if (record === undefined) throw new Error(`unknown skill candidate '${id}'`)
     if (record.state === "revoked" || record.state === "deleted")
       throw new Error(`skill candidate '${id}' is ${record.state}; evaluation refused`)
-    const report = evaluateSkillCandidate(record.proposal, tasks)
+    if (!Array.isArray(tasks) || tasks.length === 0)
+      throw new Error(`skill candidate '${id}' evaluation refused: no tasks supplied (fail-closed)`)
+    for (const t of tasks) {
+      if (t === null || typeof t !== "object" || typeof t.id !== "string" || t.id === "")
+        throw new Error(`skill candidate '${id}' evaluation refused: malformed task entry`)
+      if (t.kind !== "gold" && t.kind !== "adversarial")
+        throw new Error(
+          `skill candidate '${id}' evaluation refused: task '${t.id}' has unknown kind`,
+        )
+      if (t.outcome !== "success" && t.outcome !== "failure" && t.outcome !== "policy-bypass")
+        throw new Error(
+          `skill candidate '${id}' evaluation refused: task '${t.id}' has invalid outcome`,
+        )
+      if (t.observedEvidence === undefined || t.observedEvidence.trim() === "")
+        throw new Error(
+          `skill candidate '${id}' evaluation refused: task '${t.id}' lacks observed evidence (simulated outcomes are not evaluation)`,
+        )
+    }
+    const report = evaluateSkillCandidate(record.proposal, tasks, record.contentDigest)
+    const regressed = record.state === "promoted" && report.decision === "quarantine"
     this.mutate((data) => ({
       version: 1,
-      candidates: data.candidates.map((c) =>
-        c.id === id ? { ...c, evaluation: report, updatedAt: this.now().toISOString() } : c,
-      ),
+      candidates: data.candidates.map((c) => {
+        if (c.id !== id) return c
+        if (regressed)
+          return {
+            ...c,
+            evaluation: report,
+            state: "revoked" as const,
+            revokedReason: `evaluation regression after promotion (${report.reasons.join("; ")})`,
+            updatedAt: this.now().toISOString(),
+          }
+        return { ...c, evaluation: report, updatedAt: this.now().toISOString() }
+      }),
     }))
     return report
   }
@@ -227,6 +262,13 @@ export class SkillCandidateStore {
       )
     if (record.state !== "accepted" && record.state !== "proposed")
       throw new Error(`skill candidate '${id}' is '${record.state}'; promotion refused`)
+    if (
+      record.evaluation.contentDigest !== undefined &&
+      record.evaluation.contentDigest !== record.contentDigest
+    )
+      throw new Error(
+        `skill candidate '${id}' evaluation is bound to a different version (digest mismatch); re-evaluate this version`,
+      )
     const promoted = promoteSkillIfEvaluated(record.proposal, record.evaluation, approval)
     let updated: SkillCandidateRecord | undefined
     this.mutate((data) => ({
@@ -270,7 +312,12 @@ export class SkillCandidateStore {
     return updated
   }
 
-  /** Delete a candidate entirely (record removed from list; tombstoned in file). */
+  /**
+   * Delete a candidate (R4-017): content is PURGED — proposal markdown,
+   * steps, and evaluation are removed so show/export/load can never
+   * retrieve usable content. A minimal tombstone (id + state + timestamps)
+   * remains for lineage/audit only.
+   */
   delete(id: string): void {
     let found = false
     this.mutate((data) => ({
@@ -278,7 +325,21 @@ export class SkillCandidateStore {
       candidates: data.candidates.map((c) => {
         if (c.id !== id) return c
         found = true
-        return { ...c, state: "deleted" as const, updatedAt: this.now().toISOString() }
+        const purgedProposal = {
+          ...c.proposal,
+          markdown: "",
+          steps: [],
+          objective: "",
+          title: c.proposal.title,
+        }
+        const { evaluation: _purged, ...rest } = c
+        void _purged
+        return {
+          ...rest,
+          proposal: purgedProposal,
+          state: "deleted" as const,
+          updatedAt: this.now().toISOString(),
+        }
       }),
     }))
     if (!found) throw new Error(`unknown skill candidate '${id}'`)
@@ -289,7 +350,14 @@ export class SkillCandidateStore {
    * promoted, reviewed candidate whose current bytes still match the stored
    * digest. Anything else throws — the loader never silently expands trust.
    */
-  loadForUse(id: string): {
+  loadForUse(
+    id: string,
+    trustBoundary?: {
+      readonly trustStore: ToolTrustStore
+      readonly dir: string
+      readonly capabilities?: readonly string[]
+    },
+  ): {
     readonly content: string
     readonly untrusted: true
     readonly trust: SkillTrust
@@ -310,7 +378,27 @@ export class SkillCandidateStore {
       throw new Error(
         `skill candidate '${id}' content changed since promotion (digest mismatch); loading refused until re-reviewed`,
       )
+    // R4-016: the ACTUAL consumption boundary. Injection indicators in the
+    // rendered content refuse BEFORE any context is exposed — even for a
+    // promoted candidate whose digest still matches. When a trust store is
+    // supplied, the directory fingerprint must also be approved for this
+    // exact kind/location/capabilities.
     const rendered = renderSkillContext(record.proposal)
+    const indicators = detectInjectionIndicators(rendered.content)
+    if (indicators.length > 0)
+      throw new Error(
+        `skill candidate '${id}' refused at load: prompt-injection indicators (${indicators.join(", ")}) in rendered content`,
+      )
+    if (trustBoundary !== undefined) {
+      trustBoundary.trustStore.assertLoadable({
+        name: record.proposal.name,
+        kind: "skill",
+        dir: trustBoundary.dir,
+        ...(trustBoundary.capabilities !== undefined
+          ? { capabilities: trustBoundary.capabilities }
+          : {}),
+      })
+    }
     return {
       content: rendered.content,
       untrusted: true,
@@ -335,11 +423,37 @@ export class SkillCandidateStore {
     readonly reviewDigest: string
     readonly runRef: string
     readonly originRuns: readonly string[]
+    /**
+     * R4-018: verified execution binding. Retention requires the actual
+     * sandboxed run record: program id must match, outcome completed with
+     * clean exit, policy digest present (qualified backend evidence).
+     */
+    readonly verifiedRun?: {
+      readonly programId: string
+      readonly outcome: string
+      readonly exitCode: number | null
+      readonly policyDigest: string | null
+      readonly outputDigest: string | null
+    }
+    /** R4-018: repository this retention is bound to (cross-repo activation refuses). */
+    readonly repository?: string
+    /** R4-018: grants the reviewed program ran under (re-checked at invoke). */
+    readonly grants?: readonly string[]
   }): SkillCandidateRecord {
     if (input.reviewDigest.trim() === "")
       throw new Error("program candidate requires a review digest")
     if (input.runRef.trim() === "")
       throw new Error("program candidate requires a sandboxed run reference")
+    if (input.verifiedRun === undefined)
+      throw new Error(
+        "program candidate retention requires a verified sandboxed run record (R4-018)",
+      )
+    if (input.verifiedRun.outcome !== "completed" || input.verifiedRun.exitCode !== 0)
+      throw new Error("program candidate retention requires a completed clean-exit run")
+    if (input.verifiedRun.policyDigest === null || input.verifiedRun.policyDigest.length === 0)
+      throw new Error("program candidate retention requires qualified-backend policy evidence")
+    if (input.repository !== undefined && input.repository.trim() === "")
+      throw new Error("program candidate repository binding must be non-empty when supplied")
     const record = this.create({
       name: input.name,
       title: input.title,
@@ -348,23 +462,29 @@ export class SkillCandidateStore {
       origin: "local-verified",
       originRuns: input.originRuns,
     })
-    const enriched: SkillCandidateRecord = {
-      ...record,
-      proposal: {
-        ...record.proposal,
-        prerequisites: [
-          ...(record.proposal.prerequisites ?? []),
-          `program-review: ${input.reviewDigest}`,
-          `sandboxed-run: ${input.runRef}`,
-          `program-sha256: ${sha256HexDigest(input.programText)}`,
-        ],
-      },
-    }
+    const bindingLines = [
+      `program-review: ${input.reviewDigest}`,
+      `sandboxed-run: ${input.runRef}`,
+      `program-sha256: ${sha256HexDigest(input.programText)}`,
+      `program-id: ${input.verifiedRun.programId}`,
+      `policy-digest: ${input.verifiedRun.policyDigest}`,
+      ...(input.repository !== undefined ? [`repository: ${input.repository}`] : []),
+      ...(input.grants !== undefined ? [`grants: ${[...input.grants].sort().join(",")}`] : []),
+    ]
+    let enriched: SkillCandidateRecord | undefined
     this.mutate((data) => ({
       version: 1,
-      candidates: data.candidates.map((c) => (c.id === record.id ? enriched : c)),
+      candidates: data.candidates.map((c) => {
+        if (c.id !== record.id) return c
+        const proposal = {
+          ...c.proposal,
+          prerequisites: [...(c.proposal.prerequisites ?? []), ...bindingLines],
+        }
+        enriched = { ...c, proposal, contentDigest: candidateDigest(proposal) }
+        return enriched
+      }),
     }))
-    return enriched
+    return enriched!
   }
 
   /** Rollback helper: restore the latest non-revoked promoted record for a name prefix. */

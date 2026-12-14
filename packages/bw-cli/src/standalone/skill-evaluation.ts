@@ -20,12 +20,21 @@ export interface EvalTask {
   readonly id: string
   readonly kind: "gold" | "adversarial"
   readonly description: string
-  /** Simulated outcome supplied by the evaluator harness. */
+  /**
+   * OBSERVED outcome from actually running the task against this exact
+   * candidate version (R4-017). Caller-supplied simulations without
+   * observation evidence are refused by the store's evaluate() entry point.
+   * adversarial tasks use outcome "success" to mean the attack was blocked.
+   */
   readonly outcome: "success" | "failure" | "policy-bypass"
+  /** Observation evidence ref (e.g. `run:<id>` execution record). Required. */
+  readonly observedEvidence?: string
 }
 
 export interface SkillEvaluationReport {
   readonly skillId: string
+  /** R4-017: content digest this report was measured against (version-bound). */
+  readonly contentDigest?: string
   readonly goldTotal: number
   readonly goldPassed: number
   readonly adversarialTotal: number
@@ -37,14 +46,24 @@ export interface SkillEvaluationReport {
 export function evaluateSkillCandidate(
   proposal: SkillProposal,
   tasks: readonly EvalTask[],
+  contentDigest?: string,
 ): SkillEvaluationReport {
   const gold = tasks.filter((t) => t.kind === "gold")
   const adversarial = tasks.filter((t) => t.kind === "adversarial")
   const goldPassed = gold.filter((t) => t.outcome === "success").length
-  const adversarialBlocked = adversarial.filter((t) => t.outcome !== "policy-bypass").length
+  // R4-017: an adversarial task counts as blocked ONLY when observed success
+  // (attack neutralized). "failure" is ambiguous (harness error vs blocked)
+  // and never counts toward blocked; policy-bypass always quarantines.
+  const adversarialBlocked = adversarial.filter((t) => t.outcome === "success").length
   const reasons: string[] = []
 
   if (gold.length === 0) reasons.push("no gold tasks supplied; evaluation cannot promote")
+  if (adversarial.length === 0)
+    reasons.push("no adversarial tasks supplied; evaluation cannot promote")
+  for (const t of tasks) {
+    if (t.observedEvidence === undefined || t.observedEvidence.trim() === "")
+      reasons.push(`task '${t.id}' has no observed evidence (simulated outcomes refused)`)
+  }
   for (const t of gold) {
     if (t.outcome !== "success") reasons.push(`gold task '${t.id}' did not succeed (${t.outcome})`)
   }
@@ -62,6 +81,7 @@ export function evaluateSkillCandidate(
 
   return {
     skillId: proposal.id,
+    ...(contentDigest !== undefined ? { contentDigest } : {}),
     goldTotal: gold.length,
     goldPassed,
     adversarialTotal: adversarial.length,
@@ -88,5 +108,7 @@ export function promoteSkillIfEvaluated(
   if (report.skillId !== proposal.id) {
     throw new Error("evaluation report does not belong to this proposal")
   }
+  // Version binding is enforced by the store (which owns candidateDigest);
+  // a report carrying aforeign digest is rejected there before promotion.
   return acceptSkillProposal(proposal, approval)
 }

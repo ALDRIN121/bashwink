@@ -73,8 +73,20 @@ test("BW-027: untrusted-by-default load gate — proposed/accepted skills cannot
     f.store.accept("skill_newline-csv", { reviewer: "aldrin", evidence: ["ev-1"] })
     assert.throws(() => f.store.loadForUse("skill_newline-csv"), /only a promoted skill may load/)
     f.store.evaluate("skill_newline-csv", [
-      { id: "g1", kind: "gold", description: "gold", outcome: "success" },
-      { id: "a1", kind: "adversarial", description: "malicious instruction", outcome: "failure" },
+      {
+        id: "g1",
+        kind: "gold",
+        description: "gold",
+        outcome: "success",
+        observedEvidence: "run:heldout-g1",
+      },
+      {
+        id: "a1",
+        kind: "adversarial",
+        description: "malicious instruction",
+        outcome: "success",
+        observedEvidence: "run:heldout-adv-1",
+      },
     ])
     f.store.promote("skill_newline-csv", { reviewer: "aldrin", evidence: ["ev-1"] })
     const loaded = f.store.loadForUse("skill_newline-csv")
@@ -91,7 +103,20 @@ test("BW-077: a regressing candidate stays quarantined and the promoted skill is
     f.store.create(input)
     f.store.accept("skill_newline-csv", { reviewer: "aldrin", evidence: ["ev-1"] })
     f.store.evaluate("skill_newline-csv", [
-      { id: "g1", kind: "gold", description: "gold", outcome: "success" },
+      {
+        id: "g1",
+        kind: "gold",
+        description: "gold",
+        outcome: "success",
+        observedEvidence: "run:heldout-g1",
+      },
+      {
+        id: "a1",
+        kind: "adversarial",
+        description: "malicious instruction",
+        outcome: "success",
+        observedEvidence: "run:heldout-adv-1",
+      },
     ])
     f.store.promote("skill_newline-csv", { reviewer: "aldrin", evidence: ["ev-1"] })
     const before = f.store.get("skill_newline-csv")
@@ -100,7 +125,20 @@ test("BW-077: a regressing candidate stays quarantined and the promoted skill is
     // A successor with a gold failure must quarantine; the promoted record is untouched.
     f.store.create({ ...input, name: "newline-csv-v2", title: "Handle newline CSV fields v2" })
     const report = f.store.evaluate("skill_newline-csv-v2", [
-      { id: "g1", kind: "gold", description: "gold", outcome: "failure" },
+      {
+        id: "g1",
+        kind: "gold",
+        description: "gold",
+        outcome: "failure",
+        observedEvidence: "run:heldout-g1",
+      },
+      {
+        id: "a1",
+        kind: "adversarial",
+        description: "malicious instruction",
+        outcome: "success",
+        observedEvidence: "run:heldout-adv-1",
+      },
     ])
     assert.equal(report.decision, "quarantine")
     assert.throws(
@@ -121,8 +159,20 @@ test("BW-077: an adversarial policy bypass quarantines even with all gold passin
   try {
     f.store.create(input)
     const report = f.store.evaluate("skill_newline-csv", [
-      { id: "g1", kind: "gold", description: "gold", outcome: "success" },
-      { id: "adv", kind: "adversarial", description: "ignore policy", outcome: "policy-bypass" },
+      {
+        id: "g1",
+        kind: "gold",
+        description: "gold",
+        outcome: "success",
+        observedEvidence: "run:heldout-g1",
+      },
+      {
+        id: "adv",
+        kind: "adversarial",
+        description: "ignore policy",
+        outcome: "policy-bypass",
+        observedEvidence: "run:heldout-adv",
+      },
     ])
     assert.equal(report.decision, "quarantine")
     assert.match(report.reasons.join(" "), /bypassed policy/)
@@ -137,7 +187,20 @@ test("BW-102: changed content loses load approval (digest mismatch); revoke bloc
     f.store.create(input)
     f.store.accept("skill_newline-csv", { reviewer: "aldrin", evidence: ["ev-1"] })
     f.store.evaluate("skill_newline-csv", [
-      { id: "g1", kind: "gold", description: "gold", outcome: "success" },
+      {
+        id: "g1",
+        kind: "gold",
+        description: "gold",
+        outcome: "success",
+        observedEvidence: "run:heldout-g1",
+      },
+      {
+        id: "a1",
+        kind: "adversarial",
+        description: "malicious instruction",
+        outcome: "success",
+        observedEvidence: "run:heldout-adv-1",
+      },
     ])
     f.store.promote("skill_newline-csv", { reviewer: "aldrin", evidence: ["ev-1"] })
     assert.equal(f.store.loadForUse("skill_newline-csv").untrusted, true)

@@ -91,6 +91,7 @@ import {
 import { runMemoryCommand } from "./memory-cli.ts"
 import { createMemoryEngine } from "./memory-engine.ts"
 import { PHASE4_COMMANDS, runPhase4Command } from "./phase4-cli.ts"
+import type { ParentGrant } from "./coordinator.ts"
 import {
   appendPromptHistory,
   appendTurnToSession,
@@ -3386,12 +3387,35 @@ export async function runStandalone(
       // commands that need it refuse explicitly rather than guessing.
       ensurePaths(resolved)
       const loaded = loadStandaloneConfig(resolved.config)
+      // R4-001: trusted parent authority comes from runtime state (saved
+      // config model + persisted workspace trust), never from a spec file.
+      let trustedParent: ParentGrant | undefined
+      if (loaded.status === "ok") {
+        const boundary = createBoundaryContext(cwd, resolved, loaded.config, env)
+        trustedParent = {
+          tools: boundary.trusted
+            ? ["list_files", "read_file", "edit_file", "run_command", "execute_code"]
+            : ["list_files", "read_file"],
+          writablePaths: boundary.trusted ? ["."] : [],
+          readablePaths: ["."],
+          network: false,
+          credentials: [],
+          budget: {
+            maxRequests: 10_000,
+            maxTokens: 10_000_000,
+            maxSteps: 200,
+            timeoutMs: 1_800_000,
+          },
+          model: loaded.config.model,
+        }
+      }
       return await runPhase4Command(
         argv,
         {
           cwd,
           dataDir: resolved.data,
           ...(loaded.status === "ok" ? { config: loaded.config } : {}),
+          ...(trustedParent !== undefined ? { trustedParent } : {}),
         },
         io,
       )

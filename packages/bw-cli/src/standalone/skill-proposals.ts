@@ -47,7 +47,43 @@ export interface SkillProposalInput {
  * least two distinct origin runs (a single success is an anecdote, not a
  * procedure) and precise steps. The proposal is untrusted until reviewed.
  */
+const SENSITIVE_FIELD_PATTERNS: readonly (readonly [string, RegExp])[] = [
+  [
+    "credential-assignment",
+    /\b(password|passwd|secret|api[_-]?key|access[_-]?token|private[_-]?key)\s*[:=]/i,
+  ],
+  ["bearer-token", /\bBearer\s+[A-Za-z0-9._-]{16,}/],
+  ["jwt-like", /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/],
+  ["cloud-key-shape", /\b(AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9]{16,})/],
+]
+
+/** R4-018: refuse secret-bearing proposal fields before anything persists. */
+export function assertNoSensitiveProposalFields(input: {
+  readonly title: string
+  readonly objective: string
+  readonly steps: readonly string[]
+  readonly prerequisites?: readonly string[]
+  readonly caveats?: readonly string[]
+}): void {
+  const fields: readonly (readonly [string, string])[] = [
+    ["title", input.title],
+    ["objective", input.objective],
+    ...input.steps.map((v, i) => [`steps[${i}]`, v] as const),
+    ...(input.prerequisites ?? []).map((v, i) => [`prerequisites[${i}]`, v] as const),
+    ...(input.caveats ?? []).map((v, i) => [`caveats[${i}]`, v] as const),
+  ]
+  for (const [field, text] of fields) {
+    for (const [id, pattern] of SENSITIVE_FIELD_PATTERNS) {
+      if (pattern.test(text))
+        throw new Error(
+          `skill proposal refused: sensitive content (${id}) in ${field} — secrets never persist in candidates`,
+        )
+    }
+  }
+}
+
 export function proposeSkill(input: SkillProposalInput): SkillProposal {
+  assertNoSensitiveProposalFields(input)
   if (input.steps.length === 0) throw new Error("skill proposal requires at least one step")
   const distinctRuns = [...new Set(input.originRuns.map((r) => r.trim()).filter(Boolean))]
   if (distinctRuns.length < 2) {

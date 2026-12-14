@@ -37,7 +37,7 @@
 
 import { spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import {
   MessageBoard,
@@ -91,6 +91,13 @@ export interface Phase4CliContext {
   readonly cwd: string
   readonly dataDir: string
   readonly config?: StandaloneConfig
+  /**
+   * R4-001: trusted parent authority derived from runtime state in
+   * terminal.ts (saved config model + workspace trust), NEVER from the
+   * spec file. Spec-supplied parents are intersected with this grant —
+   * a spec can only narrow, never widen.
+   */
+  readonly trustedParent?: ParentGrant
 }
 
 function phase4Dir(dataDir: string, runId: string): string {
@@ -134,6 +141,10 @@ function gitOut(
 // ---------------------------------------------------------------------------
 
 function defaultParentGrant(config?: StandaloneConfig): ParentGrant {
+  if (config === undefined)
+    throw new Error(
+      "no saved standalone config: run `bashwink setup` first (refusing to invent parent authority)",
+    )
   return {
     tools: ["list_files", "read_file", "edit_file", "run_command", "execute_code"],
     writablePaths: ["."],
@@ -141,8 +152,62 @@ function defaultParentGrant(config?: StandaloneConfig): ParentGrant {
     network: false,
     credentials: [],
     budget: { maxRequests: 10_000, maxTokens: 10_000_000, maxSteps: 200, timeoutMs: 1_800_000 },
-    model: config?.model ?? " unspecified",
+    model: config.model,
   }
+}
+
+/**
+ * R4-001: intersect a spec-supplied parent with trusted runtime authority.
+ * The spec may only NARROW (fewer tools, tighter paths/budgets); any
+ * widening dimension refuses the whole run before any spawn.
+ */
+function intersectParent(trusted: ParentGrant, specParent: ParentGrant | undefined): ParentGrant {
+  if (specParent === undefined) return trusted
+  const problems: string[] = []
+  for (const tool of specParent.tools)
+    if (!trusted.tools.includes(tool))
+      problems.push(`spec parent widens tools: '${tool}' not in trusted grant`)
+  if (specParent.network && !trusted.network) problems.push("spec parent widens network")
+  for (const cred of specParent.credentials)
+    if (!trusted.credentials.includes(cred))
+      problems.push(`spec parent widens credentials: '${cred}'`)
+  if (specParent.model !== trusted.model)
+    problems.push(
+      `spec parent model '${specParent.model}' differs from trusted model '${trusted.model}'`,
+    )
+  const b = specParent.budget
+  const tb = trusted.budget
+  if (
+    b.maxRequests > tb.maxRequests ||
+    b.maxTokens > tb.maxTokens ||
+    b.maxSteps > tb.maxSteps ||
+    b.timeoutMs > tb.timeoutMs
+  )
+    problems.push("spec parent widens the trusted budget")
+  if (b.maxCostUsd !== undefined && (tb.maxCostUsd === undefined || b.maxCostUsd > tb.maxCostUsd))
+    problems.push("spec parent widens the trusted cost budget")
+  for (const rel of specParent.writablePaths)
+    if (!withinTrustedScopes(trusted.writablePaths, rel))
+      problems.push(`spec parent widens writable path '${rel}'`)
+  for (const rel of specParent.readablePaths)
+    if (!withinTrustedScopes(trusted.readablePaths, rel))
+      problems.push(`spec parent widens readable path '${rel}'`)
+  if (problems.length > 0)
+    throw new Error(`spec parent authority refused (widening): ${problems.join("; ")}`)
+  return specParent
+}
+
+function withinTrustedScopes(scopes: readonly string[], rel: string): boolean {
+  const target = path.posix.normalize(rel.replace(/\\/g, "/"))
+  return scopes.some((scope) => {
+    const s = path.posix.normalize(scope.replace(/\\/g, "/"))
+    if (s === "." || s === "") return !target.startsWith("../") && target !== ".."
+    return target === s || target.startsWith(s.endsWith("/") ? s : `${s}/`)
+  })
+}
+
+function trustedParentFor(ctx: Phase4CliContext): ParentGrant {
+  return ctx.trustedParent ?? defaultParentGrant(ctx.config)
 }
 
 async function handleTeamValidate(
@@ -182,9 +247,16 @@ async function handleTeamValidate(
     return 1
   }
   const parentFile = readFlag(args, "--parent")
-  const parent = parentFile
-    ? (readJsonFile(path.resolve(ctx.cwd, parentFile)) as ParentGrant)
-    : defaultParentGrant(ctx.config)
+  let parent: ParentGrant
+  try {
+    const trusted = trustedParentFor(ctx)
+    parent = parentFile
+      ? intersectParent(trusted, readJsonFile(path.resolve(ctx.cwd, parentFile)) as ParentGrant)
+      : trusted
+  } catch (error) {
+    io.writeError(`${error instanceof Error ? error.message : String(error)}\n`)
+    return 1
+  }
   try {
     const validationProblems = validateChildEnvelope(envelope, parent)
     if (validationProblems.length > 0) {
@@ -211,6 +283,56 @@ interface TeamSpec {
   }
 }
 
+/**
+ * R4-001: dispatch-time grant enforcement for shell executors. The spec's
+ * shell command is an operator-supplied worker program; it runs ONLY when
+ * the envelope actually grants the capabilities the dispatch needs:
+ *  - write children need edit_file (or run_command for shell workers) AND a
+ *    worktree; read children must never gain write effects (artifact gate
+ *    refuses their changed paths, but dispatch must not even launch them
+ *    in the main checkout);
+ *  - network/credential access is never inherited implicitly: scrubbed env
+ *    carries only explicitly granted credential NAMES.
+ * Unsupported combinations refuse BEFORE spawn.
+ */
+function assertShellDispatchAllowed(
+  envelope: ChildEnvelope,
+  worktree: string | null,
+  repoDir: string,
+): void {
+  if (envelope.mode === "read")
+    throw new Error(
+      `read child '${envelope.id}' refused shell dispatch: arbitrary commands cannot be confined to a read-only grant (use execute_code dispatch or a brokered read tool)`,
+    )
+  if (envelope.mode === "write") {
+    if (worktree === null)
+      throw new Error(
+        `write child '${envelope.id}' requires an isolated worktree (never the main checkout)`,
+      )
+    const realWorktree = (() => {
+      try {
+        return realpathSync(worktree)
+      } catch {
+        return worktree
+      }
+    })()
+    const realRepo = (() => {
+      try {
+        return realpathSync(repoDir)
+      } catch {
+        return repoDir
+      }
+    })()
+    if (realWorktree === realRepo)
+      throw new Error(`write child '${envelope.id}' would run in the main checkout (refused)`)
+    if (!envelope.tools.includes("run_command") && !envelope.tools.includes("edit_file"))
+      throw new Error(
+        `write child '${envelope.id}' lacks run_command/edit_file grant for shell dispatch`,
+      )
+  }
+  void envelope
+}
+
 async function handleTeamRun(
   args: readonly string[],
   ctx: Phase4CliContext,
@@ -223,7 +345,7 @@ async function handleTeamRun(
   }
   const spec = readJsonFile(path.resolve(ctx.cwd, file)) as TeamSpec
   const repoDir = readFlag(args, "--repo") ?? ctx.cwd
-  const parent = spec.parent ?? defaultParentGrant(ctx.config)
+  const parent = intersectParent(trustedParentFor(ctx), spec.parent)
   const chain = new EvidenceChain()
   // BW-097: the run's durable ledger — scheduler reserves/settles through it,
   // `team budget` reads the same file. A resumed run reopens it (pending
@@ -242,6 +364,10 @@ async function handleTeamRun(
   }) => {
     const { envelope, worktree } = input
     if (executorProgram !== undefined) {
+      if (!envelope.tools.includes("execute_code") && !parent.tools.includes("execute_code"))
+        throw new Error(
+          `child '${envelope.id}' lacks execute_code grant (program executor refused)`,
+        )
       // Deterministic production executor: run the declared program file sandboxed
       // (BW-098) with the child's goal as its input; the artifact carries real evidence.
       if (ctx.config === undefined)
@@ -289,6 +415,7 @@ async function handleTeamRun(
       return artifact
     }
     if (spec.executor?.kind === "shell") {
+      assertShellDispatchAllowed(envelope, worktree, repoDir)
       // {{childId}} / {{worktree}} placeholders bind per-child data the spec cannot name
       // statically (e.g. node worker.cjs {{childId}} writes src/dir<child-specific>/).
       const subst = (s: string): string =>
@@ -1026,7 +1153,7 @@ async function handleTeamDelegate(
     return 2
   }
   const spec = readJsonFile(path.resolve(ctx.cwd, file)) as TeamSpec
-  const parent = spec.parent ?? defaultParentGrant(ctx.config)
+  const parent = intersectParent(trustedParentFor(ctx), spec.parent)
   const runId = readFlag(args, "--run")
   const wantsRun = runId !== undefined
   try {
@@ -1062,6 +1189,7 @@ async function handleTeamDelegate(
       // R4-015: the child's OWN brief is substituted as {{brief}} / env
       // BASHWINK_CHILD_BRIEF. No sibling brief is ever in scope here.
       const briefText = input.brief
+      assertShellDispatchAllowed(input.envelope, input.worktree, repoDir)
       const subst = (s: string): string =>
         s
           .replaceAll("{{childId}}", input.envelope.id)
@@ -1444,22 +1572,46 @@ async function handleToolTrust(
   }
   const kind = kindRaw as "skill" | "mcp"
   const absDir = path.resolve(ctx.cwd, dir)
+  const capabilitiesRaw = readFlag(args, "--capabilities")
+  const capabilities =
+    capabilitiesRaw !== undefined
+      ? capabilitiesRaw
+          .split(",")
+          .map((c) => c.trim())
+          .filter(Boolean)
+      : undefined
   const store = toolTrust(ctx)
   try {
     if (sub === "approve") {
       const by = readFlag(args, "--by") ?? ""
-      const record = store.approve({ name, kind, dir: absDir, approvedBy: by })
+      const record = store.approve({
+        name,
+        kind,
+        dir: absDir,
+        approvedBy: by,
+        ...(capabilities !== undefined ? { capabilities } : {}),
+      })
       io.write(
         `approved ${name} (${kind}) digest=${record.approvedDigest.slice(0, 16)} by ${record.approvedBy}\n`,
       )
       return 0
     }
-    const decision = store.decideLoad({ name, kind, dir: absDir })
+    const decision = store.decideLoad({
+      name,
+      kind,
+      dir: absDir,
+      ...(capabilities !== undefined ? { capabilities } : {}),
+    })
     io.write(`${JSON.stringify(decision, null, 2)}\n`)
     io.write(`allowed: ${decision.allowed}\n`)
     if (!decision.allowed) {
       try {
-        store.assertLoadable({ name, kind, dir: absDir })
+        store.assertLoadable({
+          name,
+          kind,
+          dir: absDir,
+          ...(capabilities !== undefined ? { capabilities } : {}),
+        })
       } catch (error) {
         io.writeError(`${error instanceof Error ? error.message : String(error)}\n`)
       }
@@ -1519,7 +1671,7 @@ async function handleSkillStore(
       const origin = originRaw as SkillOrigin
       // BW-102: --apply retains a REVIEWED generated program as a candidate.
       // The review (phase4-audit) must pass every check; anything else refuses.
-      if (readFlag(args, "--apply") !== undefined) {
+      if (args.includes("--apply")) {
         const programFile = readFlag(args, "--program-file")
         const runRecordFile = readFlag(args, "--run-record")
         if (!programFile || !runRecordFile) {
@@ -1560,6 +1712,13 @@ async function handleSkillStore(
           reviewDigest,
           runRef: `run:${run.programId}`,
           originRuns: input.originRuns,
+          verifiedRun: {
+            programId: run.programId,
+            outcome: run.outcome,
+            exitCode: run.exitCode,
+            policyDigest: run.policyDigest,
+            outputDigest: run.outputDigest,
+          },
         })
         io.write(`candidate ${record.id} retained from reviewed program (state=${record.state})\n`)
         return 0
@@ -1621,7 +1780,23 @@ async function handleSkillStore(
       return 0
     }
     if (sub === "load") {
-      const loaded = store.loadForUse(id)
+      const loadDir = readFlag(args, "--dir")
+      const capabilitiesRaw = readFlag(args, "--capabilities")
+      const loaded =
+        loadDir !== undefined
+          ? store.loadForUse(id, {
+              trustStore: toolTrust(ctx),
+              dir: path.resolve(ctx.cwd, loadDir),
+              ...(capabilitiesRaw !== undefined
+                ? {
+                    capabilities: capabilitiesRaw
+                      .split(",")
+                      .map((c) => c.trim())
+                      .filter(Boolean),
+                  }
+                : {}),
+            })
+          : store.loadForUse(id)
       io.write(`${loaded.content}`)
       io.write(
         `[skill ${id} digest=${loaded.digest.slice(0, 16)} trust=${loaded.trust} untrusted=true]\n`,
@@ -1640,13 +1815,20 @@ async function handleSkillStore(
 // debug ledger (BW-079)
 // ---------------------------------------------------------------------------
 
-function ledgerFile(ctx: Phase4CliContext): string {
-  return path.join(ctx.dataDir, "phase4", "debug-ledger.json")
+function ledgerFile(ctx: Phase4CliContext, runId?: string): string {
+  // R4-019: ledgers are scoped to (run, workspace-hash) — a profile-wide
+  // file let unrelated runs' evidence authorize retries.
+  const safeRun = (runId ?? "unscoped").replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 128) || "run"
+  return path.join(ctx.dataDir, "phase4", `debug-ledger-${safeRun}.json`)
 }
 
-function loadLedger(ctx: Phase4CliContext): HypothesisLedger {
+function debugWorkspaceKey(ctx: Phase4CliContext): string {
+  return createHash("sha256").update(path.resolve(ctx.cwd)).digest("hex").slice(0, 16)
+}
+
+function loadLedger(ctx: Phase4CliContext, runId?: string): HypothesisLedger {
   const ledger = new HypothesisLedger()
-  const file = ledgerFile(ctx)
+  const file = ledgerFile(ctx, runId)
   if (!existsSync(file)) return ledger
   const data = readJsonFile(file) as {
     hypotheses: readonly {
@@ -1655,6 +1837,9 @@ function loadLedger(ctx: Phase4CliContext): HypothesisLedger {
       distinguishingTest: string | null
       status: string
       evidencePointers: readonly string[]
+      runId?: string
+      workspace?: string
+      alternativeId?: string
     }[]
   }
   for (const h of data.hypotheses) {
@@ -1662,6 +1847,9 @@ function loadLedger(ctx: Phase4CliContext): HypothesisLedger {
       id: h.id,
       claim: h.claim,
       ...(h.distinguishingTest !== null ? { distinguishingTest: h.distinguishingTest } : {}),
+      ...(h.runId !== undefined ? { runId: h.runId } : {}),
+      ...(h.workspace !== undefined ? { workspace: h.workspace } : {}),
+      ...(h.alternativeId !== undefined ? { alternativeId: h.alternativeId } : {}),
     })
     for (const pointer of h.evidencePointers) {
       if (!pointer.startsWith("refuted:")) ledger.attachEvidence(h.id, pointer)
@@ -1677,8 +1865,8 @@ function loadLedger(ctx: Phase4CliContext): HypothesisLedger {
   return ledger
 }
 
-function saveLedger(ctx: Phase4CliContext, ledger: HypothesisLedger): void {
-  writeJsonFile(ledgerFile(ctx), { hypotheses: ledger.all() })
+function saveLedger(ctx: Phase4CliContext, ledger: HypothesisLedger, runId?: string): void {
+  writeJsonFile(ledgerFile(ctx, runId), { hypotheses: ledger.all() })
 }
 
 async function handleDebug(
@@ -1690,8 +1878,16 @@ async function handleDebug(
     io.writeError("usage: bashwink debug ledger add|evidence|confirm|refute|root-cause|show ...\n")
     return 2
   }
-  const sub = args[1]
-  const ledger = loadLedger(ctx)
+  const runIdFlag = readFlag(args, "--run")
+  if (runIdFlag === undefined || runIdFlag.trim() === "") {
+    io.writeError(
+      "usage: bashwink debug ledger --run <run-id> add|evidence|confirm|refute|root-cause|show ...\n",
+    )
+    return 2
+  }
+  // `--run <id>` occupies tokens after `ledger`: the subcommand follows it.
+  const sub = args[args.indexOf(runIdFlag) + 1]
+  const ledger = loadLedger(ctx, runIdFlag)
   try {
     if (sub === "add") {
       const id = readFlag(args, "--id")
@@ -1703,8 +1899,16 @@ async function handleDebug(
         return 2
       }
       const test = readFlag(args, "--test")
-      ledger.add({ id, claim, ...(test !== undefined ? { distinguishingTest: test } : {}) })
-      saveLedger(ctx, ledger)
+      const alternative = readFlag(args, "--alternative")
+      ledger.add({
+        id,
+        claim,
+        ...(test !== undefined ? { distinguishingTest: test } : {}),
+        runId: runIdFlag,
+        workspace: debugWorkspaceKey(ctx),
+        ...(alternative !== undefined ? { alternativeId: alternative } : {}),
+      })
+      saveLedger(ctx, ledger, runIdFlag)
       io.write(`hypothesis ${id} open\n`)
       return 0
     }
@@ -1716,7 +1920,7 @@ async function handleDebug(
         return 2
       }
       ledger.attachEvidence(id, pointer)
-      saveLedger(ctx, ledger)
+      saveLedger(ctx, ledger, runIdFlag)
       io.write(`evidence attached to ${id}\n`)
       return 0
     }
@@ -1727,7 +1931,7 @@ async function handleDebug(
         return 2
       }
       ledger.confirm(id)
-      saveLedger(ctx, ledger)
+      saveLedger(ctx, ledger, runIdFlag)
       io.write(`hypothesis ${id} confirmed\n`)
       return 0
     }
@@ -1739,7 +1943,7 @@ async function handleDebug(
         return 2
       }
       ledger.refute(id, reason)
-      saveLedger(ctx, ledger)
+      saveLedger(ctx, ledger, runIdFlag)
       io.write(`hypothesis ${id} refuted\n`)
       return 0
     }
@@ -1792,6 +1996,22 @@ async function handleSandbox(
 // ---------------------------------------------------------------------------
 
 export async function runPhase4Command(
+  argv: readonly string[],
+  ctx: Phase4CliContext,
+  io: Phase4CliIO,
+): Promise<number> {
+  // R4-001: refuse (exit 1) instead of propagating authority/validation
+  // throws as unhandled rejections. Handlers that already catch their own
+  // errors are unaffected; the wrapper covers pre-validation throws.
+  try {
+    return await runPhase4CommandInner(argv, ctx, io)
+  } catch (error) {
+    io.writeError(`${error instanceof Error ? error.message : String(error)}\n`)
+    return 1
+  }
+}
+
+async function runPhase4CommandInner(
   argv: readonly string[],
   ctx: Phase4CliContext,
   io: Phase4CliIO,

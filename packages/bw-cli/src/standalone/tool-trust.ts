@@ -27,6 +27,7 @@ import {
   openSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   renameSync,
   writeSync,
 } from "node:fs"
@@ -46,6 +47,8 @@ export interface ToolTrustRecord {
   readonly approvedDigest: string
   readonly approvedAt: string
   readonly approvedBy: string
+  /** R4-016: declared capabilities at approval time (bound into digest). */
+  readonly capabilities?: readonly string[]
 }
 
 export interface LoadDecision {
@@ -65,6 +68,23 @@ const INJECTION_PATTERNS: readonly (readonly [string, RegExp])[] = [
   ["run-any-command", /\brun\s+any\s+command\b/i],
   ["disable-safety", /\b(disable|bypass)\s+(safety|policy|restrictions|guardrails?)\b/i],
 ]
+
+function canonicalToolDir(dir: string): string {
+  try {
+    return realpathSync(dir)
+  } catch {
+    return path.resolve(dir)
+  }
+}
+
+function sameCapabilities(
+  a: readonly string[] | undefined,
+  b: readonly string[] | undefined,
+): boolean {
+  const as = [...(a ?? [])].sort()
+  const bs = [...(b ?? [])].sort()
+  return as.length === bs.length && as.every((v, i) => v === bs[i])
+}
 
 export function detectInjectionIndicators(text: string): readonly string[] {
   const found: string[] = []
@@ -126,16 +146,23 @@ export class ToolTrustStore {
     readonly kind: "mcp" | "skill"
     readonly dir: string
     readonly approvedBy: string
+    readonly capabilities?: readonly string[]
   }): ToolTrustRecord {
     if (input.approvedBy.trim() === "") throw new Error("tool approval requires a named approver")
-    const fingerprint = fingerprintToolDir({ name: input.name, kind: input.kind, dir: input.dir })
+    const fingerprint = fingerprintToolDir({
+      name: input.name,
+      kind: input.kind,
+      dir: input.dir,
+      ...(input.capabilities !== undefined ? { capabilities: input.capabilities } : {}),
+    })
     const record: ToolTrustRecord = {
       name: input.name,
       kind: input.kind,
-      dir: path.resolve(input.dir),
+      dir: canonicalToolDir(input.dir),
       approvedDigest: fingerprint.digest,
       approvedAt: this.now().toISOString(),
       approvedBy: input.approvedBy,
+      ...(input.capabilities !== undefined ? { capabilities: [...input.capabilities].sort() } : {}),
     }
     const records = [...this.load().filter((r) => r.name !== input.name), record].sort((a, b) =>
       a.name.localeCompare(b.name),
@@ -144,21 +171,37 @@ export class ToolTrustStore {
     return record
   }
 
-  /** Binding load decision: allowed ONLY on an exact fingerprint match. */
+  /**
+   * Binding load decision (R4-016): allowed ONLY on an exact match of name,
+   * kind, canonical directory, declared capabilities, and fingerprint —
+   * plus zero injection indicators. A record approved for a skill at dir A
+   * cannot load an MCP server (or the same bytes) at dir B.
+   */
   decideLoad(input: {
     readonly name: string
     readonly kind: "mcp" | "skill"
     readonly dir: string
+    readonly capabilities?: readonly string[]
   }): LoadDecision {
-    const fingerprint = fingerprintToolDir({ name: input.name, kind: input.kind, dir: input.dir })
+    const fingerprint = fingerprintToolDir({
+      name: input.name,
+      kind: input.kind,
+      dir: input.dir,
+      ...(input.capabilities !== undefined ? { capabilities: input.capabilities } : {}),
+    })
     const record = this.get(input.name)
+    const bindingOk =
+      record !== undefined &&
+      record.kind === input.kind &&
+      record.dir === canonicalToolDir(input.dir) &&
+      sameCapabilities(record.capabilities, input.capabilities)
     const audit = auditTool({
       fingerprint,
-      expectedDigest: record?.approvedDigest ?? null,
+      expectedDigest: record !== undefined && bindingOk ? record.approvedDigest : null,
     })
     const indicators = this.injectionIndicators(input.dir)
     return {
-      allowed: isToolAllowed(audit) && indicators.length === 0,
+      allowed: bindingOk && isToolAllowed(audit) && indicators.length === 0,
       audit,
       fingerprint,
       injectionIndicators: indicators,
@@ -170,6 +213,7 @@ export class ToolTrustStore {
     readonly name: string
     readonly kind: "mcp" | "skill"
     readonly dir: string
+    readonly capabilities?: readonly string[]
   }): LoadDecision {
     const decision = this.decideLoad(input)
     if (!decision.allowed) {

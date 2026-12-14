@@ -646,7 +646,7 @@ export function deriveTestDependencyClosure(
     for (const m of text.matchAll(/require\(\s*["']([^"']+)["']\s*\)/g)) specs.set(m[1]!, "require")
     for (const m of text.matchAll(/(?:import|export)\s+(?:[^"']*?\s+from\s+)?["']([^"']+)["']/g))
       specs.set(m[1]!, "import")
-    // Literal dynamic imports are dependencies too: `await import("./helper.mjs")`.
+    // Literal dynamic imports are dependencies too (await import of a relative helper).
     for (const m of text.matchAll(/import\(\s*["']([^"']+)["']\s*\)/g))
       specs.set(m[1]!, "dynamic-import")
     // File-loaded fixtures: readFileSync(path.join(__dirname, "data/expected.json")).

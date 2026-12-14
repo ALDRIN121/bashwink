@@ -642,52 +642,89 @@ export function deriveTestDependencyClosure(
       uncertain.push(`${rel}: unreadable while collecting dependencies`)
       continue
     }
+    // Complete-call accounting (R3-002 round 18): every require/import/readFile* call must either
+    // resolve to a dependency with its correct anchor or produce uncertainty. Nothing is deleted
+    // from consideration before its complete first argument is understood. Dependencies are keyed
+    // by (anchor, spec) so identical literal strings with different anchors stay distinct.
     const specs = new Map<string, string>()
-    for (const m of text.matchAll(/require\(\s*["']([^"']+)["']\s*\)/g)) specs.set(m[1]!, "require")
-    for (const m of text.matchAll(/(?:import|export)\s+(?:[^"']*?\s+from\s+)?["']([^"']+)["']/g))
-      specs.set(m[1]!, "import")
-    // Literal dynamic imports are dependencies too (await import of a relative helper).
-    for (const m of text.matchAll(/import\(\s*["']([^"']+)["']\s*\)/g))
-      specs.set(m[1]!, "dynamic-import")
-    // File-loaded fixtures, resolved by anchor:
-    //  - path.join(__dirname, "expected.json")  -> beside the importing file
-    //  - readFileSync("expected.json") / readFileSync("./data/x.json") -> process cwd (tree root
-    //    for verifier workloads, which run with cwd = the tree)
-    for (const m of text.matchAll(
-      /(?:readFileSync|readFile)\(\s*path\.join\(\s*__dirname\s*,\s*["']([^"']+)["']/g,
-    )) {
-      specs.set(m[1]!, "fixture-dirname")
+    const addSpec = (kind: string, spec: string) => specs.set(`${kind}\0${spec}`, kind)
+    const firstArgText = (text: string, openParen: number): string => {
+      // Return the first-argument source of a call starting at its '(' index, tracking nesting,
+      // strings and template literals so commas inside them do not split early.
+      let depth = 0
+      let quote = ""
+      let start = openParen + 1
+      for (let i = openParen; i < text.length; i += 1) {
+        const ch = text[i]!
+        if (quote) {
+          if (ch === "\\") {
+            i += 1
+            continue
+          }
+          if (ch === quote) quote = ""
+          continue
+        }
+        if (ch === '"' || ch === "'" || ch === "`") {
+          quote = ch
+          continue
+        }
+        if (ch === "(" || ch === "[" || ch === "{") depth += 1
+        else if (ch === ")" || ch === "]" || ch === "}") {
+          depth -= 1
+          if (depth <= 0) return text.slice(start, i)
+        } else if (ch === "," && depth === 1) {
+          return text.slice(start, i)
+        }
+      }
+      return text.slice(start)
     }
-    for (const m of text.matchAll(
-      /(?:readFileSync|readFile)\(\s*path\.join\(\s*["']([^"']+)["']/g,
-    )) {
-      specs.set(m[1]!, "fixture-cwd")
+    const literalValue = (arg: string): string | undefined => {
+      const t = arg.trim()
+      const m = /^["']([^"']*)["']$/.exec(t)
+      return m ? m[1]! : undefined
     }
-    for (const m of text.matchAll(/(?:readFileSync|readFile)\(\s*["']([^"']+)["']/g)) {
-      specs.set(m[1]!, "fixture-cwd")
-    }
-    // Fail closed on anything the literal scanners cannot resolve to a frozen input:
-    //  - variable-backed file reads: readFileSync(someVar)
-    //  - computed module references: require(expr), import(expr+name), require(`tpl${x}`)
-    //  - remaining non-literal dynamic imports after literal ones are removed
-    const literalForm = text
-      .replace(/import\(\s*["'][^"']+["']\s*\)/g, "import()")
-      .replace(/require\(\s*["'][^"']+["']\s*\)/g, "require()")
-      .replace(/(?:readFileSync|readFile)\(\s*["'][^"']+["']/g, "readFileSync()")
-      .replace(/(?:readFileSync|readFile)\(\s*path\.join\([^)]*\)/g, "readFileSync()")
-    if (/import\(\s*[^"'\s)]/.test(literalForm)) uncertain.push(`${rel}: dynamic import`)
-    if (
-      /(?:require|import)\(\s*(?:`|[A-Za-z_$][\w$.]*\s*[,)]|[A-Za-z_$][\w$]*\s*\+)/.test(
-        literalForm,
-      ) ||
-      /(?:require|import)\(\s*[A-Za-z_$][\w$.[\]]*/.test(literalForm)
-    )
-      uncertain.push(`${rel}: computed require/import specifier`)
-    if (/(?:readFileSync|readFile)\(\s*(?!["']|path\.join)[A-Za-z_$]/.test(literalForm))
+    const callRe = /(require|import|readFileSync|readFile)(\s*)\(/g
+    for (const m of text.matchAll(callRe)) {
+      const callee = m[1]!
+      const openParen = m.index + callee.length + m[2]!.length
+      const arg = firstArgText(text, openParen).trim()
+      const lit = literalValue(arg)
+      if (callee === "require" || callee === "import") {
+        if (lit !== undefined) {
+          addSpec(callee === "require" ? "require" : "dynamic-import", lit)
+          continue
+        }
+        // Quote-prefixed concatenations, identifiers, templates, member access: all uncertainty.
+        uncertain.push(`${rel}: computed ${callee} specifier`)
+        continue
+      }
+      // readFileSync / readFile
+      if (lit !== undefined) {
+        addSpec("fixture-cwd", lit)
+        continue
+      }
+      const join_m = /^path\.join\(\s*(.*)\)\s*$/.exec(arg)
+      if (join_m) {
+        const parts = join_m[1]!.split(",").map((part) => part.trim())
+        const hasDirname = parts.length > 0 && parts[0] === "__dirname"
+        const litParts = (hasDirname ? parts.slice(1) : parts).map(literalValue)
+        if (litParts.every((v) => v !== undefined)) {
+          addSpec(hasDirname ? "fixture-dirname" : "fixture-cwd", litParts.join(""))
+          continue
+        }
+        uncertain.push(`${rel}: computed path.join file read`)
+        continue
+      }
       uncertain.push(`${rel}: variable-backed file read`)
-    if (/(?:readFileSync|readFile)\(\s*`/.test(literalForm))
-      uncertain.push(`${rel}: computed file read`)
-    for (const [spec, kind] of specs) {
+    }
+    // Static import/export-from specifiers (not call expressions).
+    for (const m of text.matchAll(/(?:import|export)\s+(?:[^"']*?\s+from\s+)?["']([^"']+)["']/g)) {
+      addSpec("import", m[1]!)
+    }
+    for (const key of specs.keys()) {
+      const sep = key.indexOf("\0")
+      const kind = key.slice(0, sep)
+      const spec = key.slice(sep + 1)
       const isFixture = kind.startsWith("fixture")
       // Bare module specifiers (node:, package names) are not tree inputs. Fixture loads are.
       if (!spec.startsWith(".") && !isFixture) continue

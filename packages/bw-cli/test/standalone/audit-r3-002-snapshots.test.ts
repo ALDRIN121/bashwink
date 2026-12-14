@@ -442,6 +442,103 @@ test("R3-002: computed module references refuse before dispatch", async () => {
   }
 })
 
+test("R3-002: quote-prefixed computed require refuses before dispatch", async () => {
+  const body =
+    'const n="helper";\n' +
+    'const {test}=require("node:test");\n' +
+    'test("qc",()=>require("node:assert/strict").equal(require("./"+n),1))\n'
+  const f = fixture({
+    mutate: ({ baseDir, candidateDir }) => {
+      writeFileSync(path.join(baseDir, "a.test.cjs"), body)
+      writeFileSync(path.join(candidateDir, "a.test.cjs"), body)
+      writeFileSync(path.join(baseDir, "helper.cjs"), "module.exports=1\n")
+      writeFileSync(path.join(candidateDir, "helper.cjs"), "module.exports=1\n")
+    },
+  })
+  try {
+    const files = { ...(f.baseline["files"] as Record<string, Record<string, string>>) }
+    files["a.test.cjs"] = { digest: sha(body), role: "test" }
+    writeFileSync(
+      f.baselineFile,
+      JSON.stringify({
+        ...f.baseline,
+        files,
+        treeDigest: captureWorkspaceTreeDigest(f.baseDir).digest,
+      }) + "\n",
+    )
+    const { report } = await run(f)
+    assert.equal(report.verdict, "unverified", JSON.stringify(report.findings))
+    assert.match(report.findings.join(" "), /closure is uncertain|computed require/)
+    assert.deepEqual(report.comparisons ?? [], [])
+  } finally {
+    f.cleanup()
+  }
+})
+
+test("R3-002: computed path.join arguments refuse before dispatch", async () => {
+  const body =
+    'const fs=require("node:fs"),path=require("node:path"),n="expected.json";\n' +
+    'const {test}=require("node:test");\n' +
+    'test("cj",()=>require("node:assert/strict").equal(fs.readFileSync(path.join(__dirname,n),"utf8"),"1\\n"))\n'
+  const f = fixture({
+    mutate: ({ baseDir, candidateDir }) => {
+      writeFileSync(path.join(baseDir, "a.test.cjs"), body)
+      writeFileSync(path.join(candidateDir, "a.test.cjs"), body)
+    },
+  })
+  try {
+    const files = { ...(f.baseline["files"] as Record<string, Record<string, string>>) }
+    files["a.test.cjs"] = { digest: sha(body), role: "test" }
+    writeFileSync(
+      f.baselineFile,
+      JSON.stringify({
+        ...f.baseline,
+        files,
+        treeDigest: captureWorkspaceTreeDigest(f.baseDir).digest,
+      }) + "\n",
+    )
+    const { report } = await run(f)
+    assert.equal(report.verdict, "unverified", JSON.stringify(report.findings))
+    assert.match(report.findings.join(" "), /closure is uncertain|computed path\.join/)
+    assert.deepEqual(report.comparisons ?? [], [])
+  } finally {
+    f.cleanup()
+  }
+})
+
+test("R3-002: whitespace before call parens still discovers the fixture", async () => {
+  const body =
+    'const fs=require("node:fs");\n' +
+    'const {test}=require("node:test");\n' +
+    'test("ws",()=>require("node:assert/strict").equal(fs.readFileSync ("expected.json","utf8"),"1\\n"))\n'
+  const f = fixture({
+    mutate: ({ baseDir, candidateDir }) => {
+      writeFileSync(path.join(baseDir, "a.test.cjs"), body)
+      writeFileSync(path.join(candidateDir, "a.test.cjs"), body)
+      writeFileSync(path.join(baseDir, "expected.json"), "1\n")
+      writeFileSync(path.join(candidateDir, "expected.json"), "1\n")
+    },
+  })
+  try {
+    const files = { ...(f.baseline["files"] as Record<string, Record<string, string>>) }
+    files["a.test.cjs"] = { digest: sha(body), role: "test" }
+    files["expected.json"] = { digest: sha("1\n"), role: "fixture" }
+    writeFileSync(
+      f.baselineFile,
+      JSON.stringify({
+        ...f.baseline,
+        files,
+        protected: [...(f.baseline["protected"] as string[]), "expected.json"],
+        treeDigest: captureWorkspaceTreeDigest(f.baseDir).digest,
+      }) + "\n",
+    )
+    const { report } = await run(f)
+    assert.doesNotMatch(report.findings.join(" "), /no frozen role: expected\.json/)
+  } finally {
+    f.cleanup()
+  }
+})
+
 test("R3-002: a complete frozen surface still permits the genuine implementation fix", async () => {
   const f = fixture()
   try {

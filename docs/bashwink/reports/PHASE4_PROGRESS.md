@@ -15,7 +15,7 @@ caller is In progress with the wiring gap named.
 
 | ID | Title | Deps | Status | Evidence (commands, counts) | Commit |
 |---|---|---|---|---|---|
-| BW-031 | Native sandbox adapter | BW-030 | In progress | `native-backend.ts` exists (Seatbelt probe, loopback network check); standalone native-backend.test.ts 8/8 at `1c04421`. Remaining: Linux/Bubblewrap path or explicit unsupported disclosure, cleanup/limits/exit-propagation evidence through the adapter. | `1c04421` |
+| BW-031 | Native sandbox adapter | BW-030 | Done (local) | Probe now observes 8 checks incl. host-secret-read-denied, exit-propagation, timeout-limit; real workload through `nativeCommandBackend` honors boundary + exit 7; fixed bare-literal runtime policy bug (exit 65). Linux: adapter refuses with explicit `NativeBackendUnavailable` (no bwrap on this host) — disclosed, not run unconfined. Standalone 375/375, Bun 972/972. | `6c6a531` |
 | BW-032 | Sandbox threat and platform qualification | BW-031 | Not started | — | — |
 | BW-033 | Child-task envelope and budget policy | BW-013; BW-018 | Not started | — | — |
 | BW-034 | Worktree per writer and branch naming | BW-033 | Not started | — | — |
@@ -38,7 +38,7 @@ caller is In progress with the wiring gap named.
 ## Gate criteria (honest state)
 
 - Phase 3 gate: OPEN (unchanged; R3-002 implemented locally, awaiting the batched review).
-- Phase 4: 0/19 Done. BW-031 partially implemented.
+- Phase 4: 1/19 Done (local evidence; CSV reconciliation at phase close).
 - No Phase 4 ticket may be marked Done in the CSV until its acceptance evidence exists;
   CSV/status/manifest reconciliation happens at phase close (or per-ticket in a docs commit
   when a ticket genuinely completes).

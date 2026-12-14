@@ -470,6 +470,46 @@ function runDeclaredChecks(
   return { failedCheck: null, exitCode: 0 }
 }
 
+/**
+ * R4-011: verify a recorded child's branch against the run's pinned base.
+ * The branch tip must descend from base, and the observed diff paths must
+ * match the artifact's claimed changedPaths — a drifted branch (someone
+ * committed since the run) refuses integration for that child.
+ */
+function verifyChildPatch(
+  repoDir: string,
+  base: string,
+  result: ChildResult,
+): { readonly ok: boolean; readonly problems: readonly string[] } {
+  const problems: string[] = []
+  if (result.status !== "succeeded")
+    return { ok: false, problems: [`child status is '${result.status}'`] }
+  if (result.branch === undefined) return { ok: false, problems: ["result records no branch"] }
+  const ancestor = gitOut(repoDir, ["merge-base", "--is-ancestor", base, result.branch])
+  if (ancestor.status !== 0)
+    problems.push(
+      `branch '${result.branch}' does not descend from base ${base.slice(0, 12)} (drifted or foreign)`,
+    )
+  const diff = gitOut(repoDir, ["diff", "--name-only", base, result.branch])
+  if (diff.status !== 0) {
+    problems.push(
+      `cannot diff '${result.branch}' vs base: ${(diff.stderr || diff.stdout).trim().slice(0, 200)}`,
+    )
+    return { ok: false, problems }
+  }
+  const observed = diff.stdout
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .sort()
+  const claimed = [...(result.artifact?.changedPaths ?? [])].sort()
+  if (JSON.stringify(observed) !== JSON.stringify(claimed))
+    problems.push(
+      `branch drift: observed paths [${observed.join(", ")}] != artifact paths [${claimed.join(", ")}]`,
+    )
+  return { ok: problems.length === 0, problems }
+}
+
 async function handleTeamIntegrate(
   args: readonly string[],
   ctx: Phase4CliContext,
@@ -479,7 +519,9 @@ async function handleTeamIntegrate(
   const repoDir = path.resolve(ctx.cwd, readFlag(args, "--repo") ?? ".")
   const base = readFlag(args, "--base")
   if (!runId || !base) {
-    io.writeError("usage: bashwink team integrate --run <id> --base <commit> [--repo <dir>]\n")
+    io.writeError(
+      "usage: bashwink team integrate --run <id> --base <commit> [--repo <dir>] [--preview] [--approve <childId>]...\n",
+    )
     return 2
   }
   const resultsFile = path.join(phase4Dir(ctx.dataDir, runId), "results.json")
@@ -488,11 +530,79 @@ async function handleTeamIntegrate(
     return 1
   }
   const results = readJsonFile(resultsFile) as ChildResult[]
-  const integration = integrateChildren({ repoDir, baseCommit: base, children: results })
+
+  // R4-011 step 1: verify every succeeded child's exact patch vs base.
+  const verified = new Map<string, { readonly ok: boolean; readonly problems: readonly string[] }>()
+  for (const r of results) {
+    if (r.status !== "succeeded") continue
+    verified.set(r.envelope.id, verifyChildPatch(repoDir, base, r))
+  }
+  const approved = new Set<string>()
+  for (let i = 0; i < args.length; i += 1) {
+    if (args[i] === "--approve" && args[i + 1] !== undefined) approved.add(args[i + 1]!)
+  }
+  const preview = args.includes("--preview")
+
+  io.write(`base ${base.slice(0, 12)} — patch verification:\n`)
+  let anyDrift = false
+  for (const r of results) {
+    if (r.status !== "succeeded") {
+      io.write(`  ${r.envelope.id}: skipped (status ${r.status})\n`)
+      continue
+    }
+    const v = verified.get(r.envelope.id)!
+    if (!v.ok) anyDrift = true
+    io.write(
+      `  ${r.envelope.id}: ${v.ok ? "patch verified" : `REFUSED (${v.problems.join("; ")})`}${approved.has(r.envelope.id) ? " [approved]" : ""}\n`,
+    )
+  }
+
+  if (preview) {
+    io.write("preview only — nothing merged. Re-run with --approve <childId> per child to apply.\n")
+    return anyDrift ? 1 : 0
+  }
+  const mergeable = results.filter(
+    (r) =>
+      r.status === "succeeded" &&
+      verified.get(r.envelope.id)?.ok === true &&
+      approved.has(r.envelope.id),
+  )
+  if (mergeable.length === 0) {
+    io.writeError(
+      "nothing approved-and-verified to merge; use --preview, then --approve <childId>\n",
+    )
+    return 1
+  }
+  const integration = integrateChildren({ repoDir, baseCommit: base, children: mergeable })
   io.write(`integration worktree: ${integration.worktree}\n`)
   io.write(`merged: ${integration.merged.join(", ") || "none"}\n`)
   for (const c of integration.conflicts) io.write(`conflict ${c.childId}: ${c.reason}\n`)
-  return integration.conflicts.length === 0 ? 0 : 1
+  if (integration.conflicts.length > 0) return 1
+
+  // R4-011 step 2: run the approved children's declared checks in the
+  // integrated tree. A failing check prevents success (tree stays for
+  // inspection; nothing is force-applied to the main checkout).
+  const checkFailures: { readonly childId: string; readonly check: string }[] = []
+  for (const r of mergeable) {
+    if (!integration.merged.includes(r.envelope.id)) continue
+    const checks = runDeclaredChecks(r.envelope, integration.worktree, r.envelope.budget.timeoutMs)
+    if (checks.failedCheck !== null)
+      checkFailures.push({ childId: r.envelope.id, check: checks.failedCheck })
+  }
+  const stateDir = phase4Dir(ctx.dataDir, runId)
+  writeJsonFile(path.join(stateDir, "integration.json"), {
+    base,
+    merged: integration.merged,
+    conflicts: integration.conflicts,
+    checkFailures,
+    worktree: integration.worktree,
+  })
+  if (checkFailures.length > 0) {
+    for (const f of checkFailures) io.write(`post-merge check failed (${f.childId}): ${f.check}\n`)
+    return 1
+  }
+  io.write("integrated checks passed\n")
+  return 0
 }
 
 // Worktree allocation/release primitives as CLI (BW-034).

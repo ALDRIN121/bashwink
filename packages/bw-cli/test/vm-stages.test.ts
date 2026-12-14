@@ -24,10 +24,12 @@ import {
   registerStage,
   renderStageReports,
 } from "../src/vm-stages.js"
+import { POSIX } from "./platform.js"
 
 /** A PID that belonged to a process that has exited. */
 function deadPid() {
-  const child = Bun.spawnSync({ cmd: ["/usr/bin/true"] })
+  // `/usr/bin/true` does not exist on Windows, so the module failed to load there.
+  const child = Bun.spawnSync({ cmd: [process.execPath, "-e", ""] })
   return child.pid ?? 99999999
 }
 const DEAD = deadPid()
@@ -40,7 +42,10 @@ function world() {
   const data = path.join(base, `data${n++}`)
   mkdirSync(root)
   mkdirSync(data)
-  const idle = { stageRoot: root, isAlive: () => false, inUse: () => false }
+  // Windows has no `process.getuid`, so the purge logic is given the owner Node reports for
+  // this private root. POSIX keeps using the default (the real uid), exactly as before.
+  const owner = process.getuid ? {} : { uid: lstatSync(root).uid }
+  const idle = { stageRoot: root, isAlive: () => false, inUse: () => false, ...owner }
   let counter = 0
   const stage = (suffix?: string) => {
     const dir = path.join(
@@ -62,8 +67,11 @@ describe("registration", () => {
     const entry = path.join(w.data, "vm-stages", `${path.basename(stage)}.json`)
     expect(JSON.parse(readFileSync(entry, "utf8")).nonce).toBe(record.nonce)
     expect(JSON.parse(readFileSync(path.join(stage, MARKER), "utf8")).nonce).toBe(record.nonce)
-    expect(lstatSync(entry).mode & 0o077).toBe(0)
-    expect(lstatSync(path.join(stage, MARKER)).mode & 0o077).toBe(0)
+    // Windows has no POSIX permission bits to check (same guard as #127).
+    if (POSIX) {
+      expect(lstatSync(entry).mode & 0o077).toBe(0)
+      expect(lstatSync(path.join(stage, MARKER)).mode & 0o077).toBe(0)
+    }
   })
   test("refuses a path outside the stage root, a wrong name shape and a symlink", () => {
     const w = world()

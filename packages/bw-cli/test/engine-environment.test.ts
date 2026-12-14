@@ -14,7 +14,15 @@
  * the standard native path, the one the npm launcher and source install use.
  */
 import { expect, test } from "bun:test"
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -26,6 +34,47 @@ interface Probe {
   readonly stderr: string
   readonly env: Record<string, string> | undefined
   readonly cleanup: () => void
+}
+
+/**
+ * Write the fake engine and return the executable Bashwink should be pointed at.
+ *
+ * The payload is JavaScript launched by the runtime running this test, because Windows cannot
+ * execute a `#!` script: a `/bin/sh` fake handed to `BASHWINK_OPENCODE_BIN` starts fine on POSIX and
+ * fails on Windows. The executable is therefore a thin launcher — `opencode.cmd` on Windows, a
+ * POSIX `opencode` elsewhere — over one payload, so both platforms record the same environment.
+ */
+function writeFakeEngine(root: string, dump: string): string {
+  const windows = process.platform === "win32"
+  const payload = path.join(root, "fake-engine.js")
+  writeFileSync(
+    payload,
+    [
+      'const fs = require("node:fs")',
+      "const args = process.argv.slice(2)",
+      'if (args.includes("--version")) {',
+      '  process.stdout.write("2.3.2\\n")',
+      "  process.exit(0)",
+      "}",
+      'if (!args.includes("serve")) {',
+      '  process.stderr.write("unsupported: " + args.join(" ") + "\\n")',
+      "  process.exit(1)",
+      "}",
+      `fs.writeFileSync(${JSON.stringify(dump)}, Object.entries(process.env).map(([k, v]) => k + "=" + v).join("\\n"))`,
+      'process.stdout.write("server listening on http://127.0.0.1:47999\\n")',
+      "setTimeout(() => process.exit(0), 300)",
+      "",
+    ].join("\n"),
+  )
+  const executable = path.join(root, windows ? "opencode.cmd" : "opencode")
+  writeFileSync(
+    executable,
+    windows
+      ? `@echo off\r\n"${process.execPath}" "${payload}" %*\r\n`
+      : `#!/bin/sh\nexec "${process.execPath}" "${payload}" "$@"\n`,
+  )
+  if (!windows) chmodSync(executable, 0o755)
+  return executable
 }
 
 /**
@@ -41,21 +90,9 @@ function envSeenByEngine(extraEnv: Record<string, string> = {}): Probe {
   const home = path.join(root, "home")
   const workspace = path.join(root, "workspace")
   const dump = path.join(root, "engine-env.txt")
-  const fake = path.join(root, "opencode")
-  Bun.spawnSync(["mkdir", "-p", home, workspace])
-  writeFileSync(
-    fake,
-    [
-      "#!/bin/sh",
-      'for a in "$@"; do [ "$a" = "--version" ] && { echo 2.3.2; exit 0; }; done',
-      'case " $* " in',
-      `  *" serve "*) env > ${JSON.stringify(dump)}; echo "server listening on http://127.0.0.1:47999"; sleep 5; exit 0 ;;`,
-      "esac",
-      'echo "unsupported: $*" >&2',
-      "exit 1",
-    ].join("\n"),
-  )
-  chmodSync(fake, 0o755)
+  mkdirSync(home, { recursive: true })
+  mkdirSync(workspace, { recursive: true })
+  const fake = writeFakeEngine(root, dump)
   const result = Bun.spawnSync([process.execPath, cli, "run", "--standalone", "--auto", "say OK"], {
     cwd: workspace,
     env: {
@@ -79,51 +116,69 @@ function envSeenByEngine(extraEnv: Record<string, string> = {}): Probe {
     exitCode: result.exitCode ?? -1,
     stderr: result.stderr.toString(),
     env,
-    cleanup: () => rmSync(root, { recursive: true, force: true }),
+    // The CLI child and the fake engine can still hold handles for a moment after the run on
+    // Windows, where an open handle makes the delete fail with EBUSY.
+    cleanup: () => rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }),
   }
 }
 
-test("the engine is started with its autonomous catalog refresh and updater disabled", () => {
-  const probe = envSeenByEngine()
-  try {
-    expect(probe.env, `engine never started: ${probe.stderr.slice(0, 300)}`).toBeDefined()
-    // Absent would mean the upstream default, which is an active network refresh.
-    expect(probe.env!["OPENCODE_DISABLE_MODELS_FETCH"]).toBe("1")
-    expect(probe.env!["OPENCODE_DISABLE_AUTOUPDATE"]).toBe("1")
-    expect(probe.env!["OPENCODE_DISABLE_FREE_MODELS"]).toBe("1")
-  } finally {
-    probe.cleanup()
-  }
-})
+// Each probe starts the real CLI, which can take longer than Bun's 5 s default on a cold Windows
+// run. Allow the same 30 s as the probe's own process timeout.
+const PROBE_TIMEOUT_MS = 30_000
 
-test("an inherited setting cannot re-enable the upstream catalog fetch or free gateway", () => {
-  // The product decides this, not the ambient shell. An inherited 0 would otherwise silently
-  // restore the refresh or free-model gateway the previous test proves is off.
-  const probe = envSeenByEngine({
-    OPENCODE_DISABLE_MODELS_FETCH: "0",
-    OPENCODE_DISABLE_FREE_MODELS: "0",
-  })
-  try {
-    expect(probe.env, `engine never started: ${probe.stderr.slice(0, 300)}`).toBeDefined()
-    expect(probe.env!["OPENCODE_DISABLE_MODELS_FETCH"]).toBe("1")
-    expect(probe.env!["OPENCODE_DISABLE_FREE_MODELS"]).toBe("1")
-  } finally {
-    probe.cleanup()
-  }
-})
+test(
+  "the engine is started with its autonomous catalog refresh and updater disabled",
+  () => {
+    const probe = envSeenByEngine()
+    try {
+      expect(probe.env, `engine never started: ${probe.stderr.slice(0, 300)}`).toBeDefined()
+      // Absent would mean the upstream default, which is an active network refresh.
+      expect(probe.env!["OPENCODE_DISABLE_MODELS_FETCH"]).toBe("1")
+      expect(probe.env!["OPENCODE_DISABLE_AUTOUPDATE"]).toBe("1")
+      expect(probe.env!["OPENCODE_DISABLE_FREE_MODELS"]).toBe("1")
+    } finally {
+      probe.cleanup()
+    }
+  },
+  PROBE_TIMEOUT_MS,
+)
 
-test("no upstream account credential is handed to the engine", () => {
-  const probe = envSeenByEngine({
-    OPENCODE_API_KEY: "not-a-real-key",
-    OPENCODE_SESSION_TOKEN: "not-a-real-token",
-  })
-  try {
-    expect(probe.env, `engine never started: ${probe.stderr.slice(0, 300)}`).toBeDefined()
-    // Upstream account/session concepts. Bashwink routes credentials to the provider the user
-    // selected, so these must not survive into the engine's environment.
-    expect(probe.env!["OPENCODE_API_KEY"]).toBeUndefined()
-    expect(probe.env!["OPENCODE_SESSION_TOKEN"]).toBeUndefined()
-  } finally {
-    probe.cleanup()
-  }
-})
+test(
+  "an inherited setting cannot re-enable the upstream catalog fetch or free gateway",
+  () => {
+    // The product decides this, not the ambient shell. An inherited 0 would otherwise silently
+    // restore the refresh or free-model gateway the previous test proves is off.
+    const probe = envSeenByEngine({
+      OPENCODE_DISABLE_MODELS_FETCH: "0",
+      OPENCODE_DISABLE_FREE_MODELS: "0",
+    })
+    try {
+      expect(probe.env, `engine never started: ${probe.stderr.slice(0, 300)}`).toBeDefined()
+      expect(probe.env!["OPENCODE_DISABLE_MODELS_FETCH"]).toBe("1")
+      expect(probe.env!["OPENCODE_DISABLE_FREE_MODELS"]).toBe("1")
+    } finally {
+      probe.cleanup()
+    }
+  },
+  PROBE_TIMEOUT_MS,
+)
+
+test(
+  "no upstream account credential is handed to the engine",
+  () => {
+    const probe = envSeenByEngine({
+      OPENCODE_API_KEY: "not-a-real-key",
+      OPENCODE_SESSION_TOKEN: "not-a-real-token",
+    })
+    try {
+      expect(probe.env, `engine never started: ${probe.stderr.slice(0, 300)}`).toBeDefined()
+      // Upstream account/session concepts. Bashwink routes credentials to the provider the user
+      // selected, so these must not survive into the engine's environment.
+      expect(probe.env!["OPENCODE_API_KEY"]).toBeUndefined()
+      expect(probe.env!["OPENCODE_SESSION_TOKEN"]).toBeUndefined()
+    } finally {
+      probe.cleanup()
+    }
+  },
+  PROBE_TIMEOUT_MS,
+)

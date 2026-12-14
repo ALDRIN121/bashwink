@@ -138,7 +138,19 @@ export function editCandidate(
   queue: MemoryQueue,
   id: string,
   update: { readonly content?: string; readonly subject?: string },
+  ownership?: { readonly projectKey: string },
 ): MemoryQueue {
+  const target = queue.candidates.find((candidate) => candidate.id === id)
+  // R3-005: an edit mutates a project-owned record, so it passes the same
+  // ownership boundary as accept/reject. A caller that supplies no project
+  // identity is refused once the guard is requested; an absent stamp is
+  // quarantined exactly as in the review core.
+  if (ownership !== undefined) {
+    const project = ownership.projectKey?.trim() ?? ""
+    if (project === "" || target?.projectKey === undefined || target.projectKey !== project) {
+      throw new Error(`candidate '${id}' is not owned by this project`)
+    }
+  }
   return {
     version: queue.version,
     candidates: queue.candidates.map((candidate) =>
@@ -173,8 +185,25 @@ export function applyDecision(
   // Project boundary (defense in depth at the review core): a candidate whose
   // stamped project differs from the review context — or with no stamp at
   // all — can never be decided here, including rejection (R3-005).
-  // projectKey is REQUIRED on ReviewContext; this is now unconditional.
-  if (candidate.projectKey !== context.projectKey) {
+  // R3-005 (round-2): the check is RUNTIME, not just type-level. A context
+  // with an absent/blank projectKey and an unstamped candidate both being
+  // `undefined` must never compare equal and silently authorize a decision.
+  const reviewProject = typeof context.projectKey === "string" ? context.projectKey.trim() : ""
+  if (reviewProject === "") {
+    return {
+      queue,
+      store,
+      reason: "review context has no project identity; refusing to decide a project-owned candidate",
+    }
+  }
+  if (candidate.projectKey === undefined || candidate.projectKey.trim() === "") {
+    return {
+      queue,
+      store,
+      reason: `candidate '${decision.id}' has no stamped project identity (quarantined)`,
+    }
+  }
+  if (candidate.projectKey !== reviewProject) {
     return {
       queue,
       store,
@@ -210,11 +239,16 @@ export function applyDecision(
   let committed: ReturnType<typeof commitCandidate>
   try {
     committed = commitCandidate(store, effective, {
-      scope: context.scope,
+      // R3-005 (round-2): the destination scope is the CANDIDATE'S origin
+      // project, never a caller-supplied scope. An inconsistent
+      // projectKey/scope pair previously stored project A's candidate under
+      // project B; the review context can now only act for its own project.
+      scope: candidate.projectKey,
       provenance: context.provenance,
       approvedBy: context.approvedBy,
       evidence: context.evidence,
       ...(context.now === undefined ? {} : { now: context.now }),
+      ...(effective.expiresAt === undefined ? {} : { expiresAt: effective.expiresAt }),
     })
   } catch (error) {
     // A review decision that cannot satisfy the commit gate is reported, not thrown: batch review

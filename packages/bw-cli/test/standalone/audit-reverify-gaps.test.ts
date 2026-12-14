@@ -24,6 +24,13 @@ const BODY =
   'test("required example",{skip:x==="skip"},()=>require("node:assert/strict").equal(x,1))\n' +
   'test("unrelated example",()=>{})\n'
 
+/** R3-001: see audit-round2.test.ts for the real local-backend refusal. */
+const ENFORCING_FIXTURE = {
+  source: "fixture-test-double",
+  protectedWritePrevention: true,
+  osIsolation: true,
+} as const
+
 function fixture(valueBase: unknown, valueCandidate: unknown, command = "node --test a.test.cjs") {
   const root = mkdtempSync(path.join(tmpdir(), "bw-recheck2-"))
   const dirs = paths({ BASHWINK_HOME: path.join(root, "profile") })
@@ -311,6 +318,7 @@ test("RECHECK3: absent and unfrozen baselines block dispatch (preflight)", async
       env: f.env,
       paths: f.dirs,
       authority: { actor: "fixture" },
+      capability: ENFORCING_FIXTURE,
     })
     assert.equal(missing.report.verdict, "unverified")
     assert.ok(
@@ -330,6 +338,7 @@ test("RECHECK3: absent and unfrozen baselines block dispatch (preflight)", async
       env: f.env,
       paths: f.dirs,
       authority: { actor: "fixture" },
+      capability: ENFORCING_FIXTURE,
     })
     assert.equal(unfrozen.report.verdict, "unverified")
     assert.ok(

@@ -36,7 +36,7 @@ import { renderActionCard } from "./action-card.ts"
 import { buildImpactMap } from "./impact-map.ts"
 import { buildReviewPack, renderReviewPack } from "./review-pack.ts"
 import { captureWorkspaceTreeDigest } from "./workspace-digest.ts"
-import { runIndependentVerification } from "./verifier.ts"
+import { freezeVerificationSnapshot, runIndependentVerification } from "./verifier.ts"
 import {
   attachManualReviews,
   exportProofBundle,
@@ -99,6 +99,12 @@ import {
   type ApprovalRequest,
 } from "./task-loop.ts"
 import { captureWorkspaceBaseline } from "./baseline.ts"
+import {
+  buildCheckPlan,
+  registerGeneratedCheck,
+  verifyCheckPlan,
+  type CheckPlan,
+} from "./check-plan.ts"
 import { complete as providerComplete } from "./provider.ts"
 import {
   approvePlanForContract,
@@ -2699,6 +2705,132 @@ async function handleProofCli(
     return 0
   }
 
+  if (action === "check-plan") {
+    // BW-095 production path: plan every bound criterion into an executable
+    // check, optionally bind a generated test the executor authored through a
+    // reviewed edit, and revalidate the pins against this tree.
+    const flag = (name: string): string | undefined => {
+      const idx = subArgs.indexOf(name)
+      if (idx >= 0 && subArgs[idx + 1] !== undefined) return subArgs[idx + 1]
+      const eq = subArgs.find((a) => a.startsWith(`${name}=`))
+      return eq === undefined ? undefined : eq.slice(name.length + 1)
+    }
+    let contract
+    try {
+      contract = loadActiveContract(dataDir, canonicalWorkspace(cwd))
+    } catch (err) {
+      io.writeError(`${err instanceof Error ? err.message : String(err)}\n`)
+      return 1
+    }
+    if (!contract) {
+      io.writeError("No active contract for this workspace; a check plan needs one.\n")
+      return 1
+    }
+    const baselinePath = flag("--baseline")
+    let frozen: Record<string, string> | undefined
+    if (baselinePath !== undefined) {
+      try {
+        const parsed = JSON.parse(readFileSync(path.resolve(cwd, baselinePath), "utf8")) as {
+          files?: Record<string, string>
+          protectedTestHashes?: Record<string, string>
+        }
+        frozen =
+          parsed.files !== undefined && Object.keys(parsed.files).length > 0
+            ? parsed.files
+            : parsed.protectedTestHashes
+      } catch {
+        io.writeError(`baseline '${baselinePath}' is not valid JSON.\n`)
+        return 2
+      }
+    }
+    let plan: CheckPlan = buildCheckPlan({
+      contract,
+      treeDir: cwd,
+      ...(frozen === undefined ? {} : { frozen }),
+    })
+    const generated = flag("--generated")
+    if (generated !== undefined) {
+      const eq = generated.indexOf("=")
+      if (eq <= 0) {
+        io.writeError("--generated expects <criterionId>=<test-path>.\n")
+        return 2
+      }
+      const criterionId = generated.slice(0, eq)
+      const rel = generated.slice(eq + 1)
+      const full = path.resolve(cwd, rel)
+      if (!existsSync(full)) {
+        io.writeError(`generated test '${rel}' does not exist; author it first.\n`)
+        return 2
+      }
+      plan = registerGeneratedCheck(plan, {
+        criterionId,
+        path: rel,
+        content: readFileSync(full, "utf8"),
+        command: ["node", "--test", rel],
+      })
+    }
+    const drift = verifyCheckPlan(plan, cwd)
+    const outPath = flag("--out")
+    if (outPath !== undefined) {
+      const target = path.resolve(cwd, outPath)
+      mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 })
+      writeFileSync(target, `${JSON.stringify(plan, null, 2)}\n`, { mode: 0o600, encoding: "utf8" })
+    }
+    io.write(
+      `Check plan: contract=${plan.contractId}r${plan.contractRevision} checks=${plan.checks.length} missing=${plan.missing.length}${outPath === undefined ? "" : ` out=${outPath}`}\n`,
+    )
+    for (const check of plan.checks) {
+      io.write(
+        `  ${check.criterionId} [${check.provenance}] ${check.checkId} testHash=${check.testHash.slice(0, 12)}\n`,
+      )
+    }
+    for (const finding of drift.findings) io.write(`  finding: ${finding}\n`)
+    if (plan.missing.length > 0) return 2
+    return drift.ok ? 0 : 1
+  }
+
+  if (action === "freeze") {
+    // BW-095 supported freeze path: write the snapshot the verifier accepts,
+    // refusing to omit any declared file it cannot read.
+    const flag = (name: string): string | undefined => {
+      const idx = subArgs.indexOf(name)
+      if (idx >= 0 && subArgs[idx + 1] !== undefined) return subArgs[idx + 1]
+      const eq = subArgs.find((a) => a.startsWith(`${name}=`))
+      return eq === undefined ? undefined : eq.slice(name.length + 1)
+    }
+    const target = flag("--baseline")
+    if (target === undefined) {
+      io.writeError("Usage: bashwink proof freeze <dir> --baseline <out> --files a,b [--protected c]\n")
+      return 2
+    }
+    const dir = path.resolve(cwd, subArgs[0] !== undefined && !subArgs[0].startsWith("--") ? subArgs[0] : ".")
+    const files = (flag("--files") ?? "")
+      .split(",")
+      .map((f) => f.trim())
+      .filter(Boolean)
+    if (files.length === 0) {
+      io.writeError("proof freeze requires --files <comma-separated paths>.\n")
+      return 2
+    }
+    const protectedPaths = (flag("--protected") ?? "")
+      .split(",")
+      .map((f) => f.trim())
+      .filter(Boolean)
+    try {
+      const snapshot = freezeVerificationSnapshot(dir, files, protectedPaths)
+      const out = path.resolve(cwd, target)
+      mkdirSync(path.dirname(out), { recursive: true, mode: 0o700 })
+      writeFileSync(out, `${JSON.stringify(snapshot, null, 2)}\n`, { mode: 0o600, encoding: "utf8" })
+      io.write(
+        `Frozen ${Object.keys(snapshot.files).length} file(s) from ${dir} to ${target} (protected=${snapshot.protected.length}).\n`,
+      )
+      return 0
+    } catch (err) {
+      io.writeError(`${err instanceof Error ? err.message : String(err)}\n`)
+      return 2
+    }
+  }
+
   if (action === "independent") {
     // BW-062/063: `proof independent <baseDir> [--baseline <file>] [--candidate <dir>]`
     // runs the independent checker: it executes BW-095 red/green comparisons
@@ -2739,6 +2871,16 @@ async function handleProofCli(
     }
     const candidateDir = path.resolve(cwd, readFlag("--candidate") ?? cwd)
     const baselineFile = readFlag("--baseline")
+    const checkPlanFile = readFlag("--check-plan")
+    let checkPlan: CheckPlan | undefined
+    if (checkPlanFile !== undefined) {
+      try {
+        checkPlan = JSON.parse(readFileSync(path.resolve(cwd, checkPlanFile), "utf8")) as CheckPlan
+      } catch {
+        io.writeError(`check plan '${checkPlanFile}' is not valid JSON.\n`)
+        return 2
+      }
+    }
     const verifierDir = path.join(dataDir, "verifier-reports")
     // R3-004: bind the verification to ONE recorded run of the candidate
     // workspace under the active contract, on the candidate's CURRENT final
@@ -2774,14 +2916,15 @@ async function handleProofCli(
               workspace: boundRun.workspace,
               contractId: contract.id,
               contractRevision: contract.revision,
-              ...(boundRun.proofPack!.binding!.finalTreeDigest !== undefined
-                ? { finalTreeDigest: boundRun.proofPack!.binding!.finalTreeDigest }
-                : {}),
+              // The filter above guarantees the run sealed a final tree digest.
+              finalTreeDigest: boundRun.proofPack!.binding!.finalTreeDigest!,
               evidenceEntries: boundRun.evidenceRange.entries,
               evidencePrefixDigest: boundRun.evidenceRange.prefixDigest,
             },
           }
         : {}),
+      ...(subArgs.includes("--diagnostic") ? { mode: "diagnostic" as const } : {}),
+      ...(checkPlan === undefined ? {} : { checkPlan }),
       env: process.env,
       authority: { actor },
     })
@@ -2792,7 +2935,9 @@ async function handleProofCli(
     return report.verdict === "pass" ? 0 : report.verdict === "fail" ? 1 : 3
   }
 
-  io.writeError(`Unknown proof subcommand '${action}'. Use: show, verify, review, independent.\n`)
+  io.writeError(
+    `Unknown proof subcommand '${action}'. Use: show, verify, review, independent, check-plan, freeze.\n`,
+  )
   return 2
 }
 

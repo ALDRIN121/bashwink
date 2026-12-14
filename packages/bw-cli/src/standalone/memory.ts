@@ -71,6 +71,13 @@ export interface MemoryRecord {
   readonly superseded?: boolean
   /** Set on every record that disagrees with another live record of the same scope/kind/subject. */
   readonly conflict?: boolean
+  /**
+   * R3-006: revision of this record within its (scope, kind, subject) group.
+   * Legacy records without the field are revision 1. Conflicting and
+   * superseding writes get a fresh revision and a distinct id, so a trust,
+   * delete or supersession decision can never mutate two records at once.
+   */
+  readonly revision?: number
   /** BW-025: optional expiry; expired records leave recall. Absent = no expiry. */
   readonly expiresAt?: string
 }
@@ -104,6 +111,12 @@ export interface NewMemoryInput {
   readonly content: string
   readonly provenance: MemoryProvenance
   readonly now?: string
+  /**
+   * R3-006: expiry survives creation. Accepted as any parseable instant and
+   * normalised to canonical UTC; an unparseable value is refused (never
+   * stored as indefinitely valid).
+   */
+  readonly expiresAt?: string
 }
 
 export interface AddMemoryResult {
@@ -395,6 +408,13 @@ export function parseMemoryStore(
       updatedAt: asString(record["updatedAt"], createdAt),
       ...(record["superseded"] === true ? { superseded: true } : {}),
       ...(record["conflict"] === true ? { conflict: true } : {}),
+      // R3-006: revision identity survives persistence. Legacy records are
+      // revision 1; a malformed value is normalized to 1 rather than dropped.
+      ...(typeof record["revision"] === "number" &&
+      Number.isInteger(record["revision"]) &&
+      record["revision"] > 0
+        ? { revision: record["revision"] }
+        : {}),
       // R3-006 (round-1): expiry must survive persistence AND compare
       // canonically. Valid expiries normalize to canonical UTC ISO; a
       // malformed expiry can never become indefinitely valid — it is
@@ -465,9 +485,25 @@ export function addMemory(store: MemoryStore, input: NewMemoryInput): AddMemoryR
   const existing = liveFor(store, input.scope, input.kind, input.subject)
   const conflicts = existing.filter((memory) => memory.content.trim() !== input.content.trim())
   const supersedable = existing.filter((memory) => memory.content.trim() === input.content.trim())
-
+  // R3-006: a write that leaves a prior record in the store gets its own
+  // revision identity. Reusing the subject's base id for both records made a
+  // trust/delete decision mutate two records at once (independently
+  // reproduced), so revision > 1 appends a stable suffix to the id.
+  const revision =
+    Math.max(
+      0,
+      ...store.memories
+        .filter(
+          (memory) =>
+            memory.scope === input.scope &&
+            memory.kind === input.kind &&
+            memory.subject === input.subject,
+        )
+        .map((memory) => memory.revision ?? 1),
+    ) + 1
+  const baseId = stableId(input.scope, input.kind, input.subject)
   const record: MemoryRecord = {
-    id: stableId(input.scope, input.kind, input.subject),
+    id: revision === 1 ? baseId : `${baseId}-r${revision}`,
     kind: input.kind,
     scope: input.scope,
     subject: input.subject,
@@ -476,7 +512,15 @@ export function addMemory(store: MemoryStore, input: NewMemoryInput): AddMemoryR
     trust: "unverified",
     createdAt: now,
     updatedAt: now,
+    ...(revision === 1 ? {} : { revision }),
     ...(conflicts.length > 0 ? { conflict: true } : {}),
+    ...(input.expiresAt !== undefined
+      ? {
+          expiresAt: Number.isNaN(Date.parse(input.expiresAt))
+            ? "1970-01-01T00:00:00.000Z"
+            : new Date(input.expiresAt).toISOString(),
+        }
+      : {}),
   }
 
   const memories = store.memories.map((memory) =>

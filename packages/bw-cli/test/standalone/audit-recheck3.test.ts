@@ -29,6 +29,18 @@ import { queuePath, writeQueue } from "../../src/standalone/memory-review.ts"
 import { memorySourceFresh } from "../../src/standalone/memory-search.ts"
 import { readMemoryStore } from "../../src/standalone/memory.ts"
 
+/**
+ * R3-001: acceptance-capable verification needs a backend that PREVENTS
+ * protected writes. The shipped local backend does not (T062-01 gate item),
+ * so these downstream-logic fixtures declare an enforcing test double. The
+ * real refusal on the local backend is covered in audit-round2.test.ts.
+ */
+const ENFORCING_FIXTURE = {
+  source: "fixture-test-double",
+  protectedWritePrevention: true,
+  osIsolation: true,
+} as const
+
 function sha(b: string): string {
   return createHash("sha256").update(b).digest("hex")
 }
@@ -76,6 +88,13 @@ test("R3-002: native WorkspaceBaseline snapshot supports genuine red-to-green", 
       { id: "x", tool: "read_file", sessionID: "r1" },
       { status: "completed" },
     )
+    // R3-004 (round-2): a run seals a proof_binding anchor inside its
+    // evidence range; attribution requires it, not just the entry count.
+    rec.recordTool(
+      "after",
+      { id: "proof-binding", tool: "proof_binding", sessionID: "r1" },
+      { status: "completed" },
+    )
     createStandaloneContract(dirs.data, candidateDir, {
       objective: "Verify",
       allowedPaths: ["a.test.cjs", "value.cjs"],
@@ -105,6 +124,7 @@ test("R3-002: native WorkspaceBaseline snapshot supports genuine red-to-green", 
       env: { ...process.env, PATH: process.env.PATH ?? process.env.Path },
       paths: dirs,
       authority: { actor: "fixture" },
+      capability: ENFORCING_FIXTURE,
     })
     assert.equal(report.verdict, "pass", JSON.stringify(report.findings))
   } finally {
@@ -183,6 +203,7 @@ test("R3-002: treeDigest drift in base blocks dispatch; protected helper drift i
       env: { ...process.env, PATH: process.env.PATH ?? process.env.Path },
       paths: dirs,
       authority: { actor: "fixture" },
+      capability: ENFORCING_FIXTURE,
     })
     assert.equal(report.verdict, "unverified")
     assert.ok(
@@ -291,6 +312,7 @@ test("R3-004: evidence from another run cannot certify this run; later tree cann
       env: { ...process.env, PATH: process.env.PATH ?? process.env.Path },
       paths: dirs,
       authority: { actor: "fixture" },
+      capability: ENFORCING_FIXTURE,
     })
     assert.equal(report.verdict, "unverified")
     assert.ok(

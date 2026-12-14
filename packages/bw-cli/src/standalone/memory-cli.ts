@@ -251,7 +251,7 @@ export function runMemoryCommand(argv: readonly string[], deps: MemoryCliDeps): 
         io.writeError(`bashwink memory: no candidate '${id}' in this project\n`)
         return 2
       }
-      writeQueue(qFile, editCandidate(queue, id, { content }))
+      writeQueue(qFile, editCandidate(queue, id, { content }, { projectKey: identity.key }))
       io.write(`Edited candidate ${id}.\n`)
       return 0
     }

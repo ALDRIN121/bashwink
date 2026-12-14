@@ -39,11 +39,17 @@ function fixture(testBody: string, extra: Record<string, string> = {}) {
   }
   const evidenceDir = path.join(root, "evidence")
   mkdirSync(evidenceDir, { recursive: true })
-  const recorder = createStandaloneRecorder(evidenceDir, "run-1")
+  const recorder = createStandaloneRecorder(evidenceDir, "fixture-run")
   recorder.recordTool(
     "after",
-    { id: "c1", tool: "run_command", sessionID: "run-1" },
+    { id: "c1", tool: "run_command", sessionID: "fixture-run" },
     { status: "completed" },
+  )
+  // R3-004: every run seals a proof anchor for its final tree.
+  recorder.recordTool(
+    "after",
+    { id: "proof-binding", tool: "proof_binding", sessionID: "fixture-run" },
+    { status: "completed", input: { digest: "fixture" } },
   )
   const evidenceFile = path.join(evidenceDir, "evidence.jsonl")
   const baseDir = mk("base", { "a.test.cjs": testBody, ...extra })
@@ -82,6 +88,12 @@ const marker =
   'const fs = require("node:fs");\n' +
   'require("node:test")("marker", () => require("node:assert").equal(fs.existsSync("FIXED"), true))\n'
 
+const ENFORCING_FIXTURE = {
+  source: "fixture-test-double",
+  protectedWritePrevention: true,
+  osIsolation: true,
+} as const
+
 test("BW-062/063: independent checker executes comparisons; fixed transition passes", async () => {
   const f = fixture(marker)
   try {
@@ -98,6 +110,7 @@ test("BW-062/063: independent checker executes comparisons; fixed transition pas
       candidateDir: f.candDir,
       env,
       authority: { actor: "fixture" },
+      capability: ENFORCING_FIXTURE,
     })
     assert.equal(report.verdict, "pass", JSON.stringify(report.findings))
     assert.deepEqual(
@@ -124,6 +137,7 @@ test("BW-062/063: a regression classification fails the independent verdict", as
       candidateDir: f.candDir,
       env,
       authority: { actor: "fixture" },
+      capability: ENFORCING_FIXTURE,
     })
     assert.equal(report.verdict, "fail")
     assert.deepEqual(
@@ -149,6 +163,7 @@ test("BW-062/063: missing baseline keeps the verdict unverified even when compar
       candidateDir: f.candDir,
       env,
       authority: { actor: "fixture" },
+      capability: ENFORCING_FIXTURE,
     })
     assert.equal(report.verdict, "unverified")
   } finally {
@@ -171,6 +186,7 @@ test("BW-062/063: inconclusive comparison (byte drift) never passes", async () =
       candidateDir: f.candDir,
       env,
       authority: { actor: "fixture" },
+      capability: ENFORCING_FIXTURE,
     })
     assert.notEqual(report.verdict, "pass")
     assert.equal(report.verdict, "unverified")

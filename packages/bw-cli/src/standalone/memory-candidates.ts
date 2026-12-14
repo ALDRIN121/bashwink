@@ -36,6 +36,8 @@ export interface MemoryCandidate {
   readonly content: string
   readonly sources: readonly MemorySource[]
   readonly proposedAt: string
+  /** R3-006: an expiry proposed with the candidate survives review and commit. */
+  readonly expiresAt?: string
 }
 
 export interface ToolObservation {
@@ -185,6 +187,8 @@ export interface CommitOptions {
   readonly approvedBy: string
   readonly evidence: readonly string[]
   readonly now?: string
+  /** R3-006: expiry carried from the reviewed candidate into the record. */
+  readonly expiresAt?: string
 }
 
 /**
@@ -219,6 +223,9 @@ export function commitCandidate(
     content: candidate.content,
     provenance: options.provenance,
     ...(options.now === undefined ? {} : { now: options.now }),
+    ...(options.expiresAt === undefined && candidate.expiresAt === undefined
+      ? {}
+      : { expiresAt: options.expiresAt ?? candidate.expiresAt! }),
   })
   const reviewed = setMemoryTrust(added.store, added.record.id, "reviewed")
   const record = reviewed.memories.find((memory) => memory.id === added.record.id)!

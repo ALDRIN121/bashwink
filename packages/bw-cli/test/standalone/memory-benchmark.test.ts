@@ -68,12 +68,13 @@ const cases: BenchmarkCase[] = [
     name: "supersession-keeps-newest",
     query: "which package manager?",
     run: (ctx) => {
-      // Same subject + identical content => same stable id; the older record is
-      // superseded and exactly one (the newest) is recalled.
+      // R3-006: identical content supersedes the older record, and the new
+      // write carries its own revision id (a superseded record must not share
+      // an id with its successor, or one trust/delete decision would hit both).
       const a = ctx.add({ subject: "pkg", content: "use bun" })
       const b = ctx.add({ subject: "pkg", content: "use bun", now: "2026-12-14T01:00:00.000Z" })
-      assert.equal(a, b, "stable id derivation")
-      return { expectedRecalledIds: [b], forbiddenIds: [] }
+      assert.notEqual(a, b, "superseding revision has its own id")
+      return { expectedRecalledIds: [b], forbiddenIds: [a] }
     },
   },
   {

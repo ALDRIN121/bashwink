@@ -158,6 +158,20 @@ const SETUP_PATTERNS: readonly RegExp[] = [
 ]
 
 /**
+ * R3-003: an unexpected runtime exception is NOT an intended assertion.
+ * The recheck showed a generic TypeError being classified as `assertion`,
+ * which would let an exception-to-pass transition (or two identical crashes
+ * at different sites) masquerade as a fix. These are detected before the
+ * assertion path and turn the cause `unknown`, so `fixed`/`preexisting`
+ * can never be earned from them.
+ */
+const EXCEPTION_PATTERNS: readonly RegExp[] = [
+  /^\s*(?:TypeError|ReferenceError|SyntaxError|RangeError|EvalError|URIError):/m,
+  /^\s*error:\s*(?:TypeError|ReferenceError|SyntaxError|RangeError|EvalError|URIError):/m,
+  /UnhandledPromiseRejection|uncaughtException/i,
+]
+
+/**
  * Stable case identities: `<file-subtest>#<tap-number>:<title>`.
  *
  * Duplicate titles are distinguished by TAP number within their file subtest,
@@ -210,6 +224,8 @@ export function classifyFailureCause(
 ): FailureCause {
   if (passing) return "none"
   if (SETUP_PATTERNS.some((p) => p.test(output))) return "setup"
+  // R3-003: a thrown runtime exception is not an intended assertion failure.
+  if (EXCEPTION_PATTERNS.some((p) => p.test(output))) return "unknown"
   if (observed !== null && observed.failures > 0) return "assertion"
   if (failingCaseIdentities(output).length > 0) return "assertion"
   if (exitCode !== null && exitCode !== 0) return "unknown"

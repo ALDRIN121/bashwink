@@ -24,6 +24,11 @@ import path from "node:path"
 import { verifyEvidenceFile, evidencePrefixDigestAt } from "./security.ts"
 import { captureWorkspaceTreeDigest } from "./workspace-digest.ts"
 import { compareVerificationTrees, type ComparisonClassification } from "./verification-plan.ts"
+import {
+  planToComparisons,
+  verifyCheckPlan,
+  type CheckPlan,
+} from "./check-plan.ts"
 import type { TaskContract } from "../contract.ts"
 import type { Paths } from "../paths.ts"
 
@@ -309,9 +314,20 @@ export function freezeVerificationSnapshot(
   protectedPaths: readonly string[] = [],
 ): { files: Record<string, string>; protected: readonly string[]; treeDigest?: string } {
   const files: Record<string, string> = {}
+  const missing: string[] = []
   for (const rel of filesToFreeze) {
     const full = path.join(dir, rel)
-    if (existsSync(full)) files[rel] = createHash("sha256").update(readFileSync(full)).digest("hex")
+    // R3-002 (round-2): silently omitting a missing declared file produced a
+    // snapshot that looked complete. A freeze that cannot read what it was
+    // asked to freeze is not a freeze.
+    if (!existsSync(full)) {
+      missing.push(rel)
+      continue
+    }
+    files[rel] = createHash("sha256").update(readFileSync(full)).digest("hex")
+  }
+  if (missing.length > 0) {
+    throw new Error(`freeze refused: declared file(s) missing from the tree: ${missing.join(", ")}`)
   }
   const tree = captureWorkspaceTreeDigest(dir)
   return {
@@ -339,6 +355,8 @@ export function deriveTestDependencyClosure(
   const uncertain: string[] = []
   const queue: Array<{ rel: string; depth: number }> = testPaths.map((rel) => ({ rel, depth: 0 }))
   const seen = new Set<string>()
+  const MAX_FILES = 256
+  const MAX_DEPTH = 8
   const exts = [
     "",
     ".cjs",
@@ -351,7 +369,14 @@ export function deriveTestDependencyClosure(
     "/index.mjs",
     "/index.ts",
   ]
-  while (queue.length > 0 && found.size < 256) {
+  while (queue.length > 0) {
+    // R3-002 (round-2): a truncated traversal is uncertainty, not a complete
+    // closure. Silently stopping at a cap would let unvisited dependencies be
+    // treated as unprotected.
+    if (found.size >= MAX_FILES) {
+      uncertain.push(`closure size limit ${MAX_FILES} reached; dependency list is truncated`)
+      break
+    }
     const { rel, depth } = queue.shift()!
     if (seen.has(rel)) continue
     seen.add(rel)
@@ -361,6 +386,7 @@ export function deriveTestDependencyClosure(
     try {
       text = readFileSync(full, "utf8")
     } catch {
+      uncertain.push(`${rel}: unreadable while collecting dependencies`)
       continue
     }
     const specs = new Map<string, string>()
@@ -368,6 +394,8 @@ export function deriveTestDependencyClosure(
     for (const m of text.matchAll(/(?:import|export)\s+(?:[^"']*?\s+from\s+)?["']([^"']+)["']/g))
       specs.set(m[1]!, "import")
     if (/import\(\s*[^"']/.test(text)) uncertain.push(`${rel}: dynamic import`)
+    if (/(?:require|import)\(\s*[A-Za-z_$][\w$]*\s*\)/.test(text))
+      uncertain.push(`${rel}: computed require/import specifier`)
     for (const spec of specs.keys()) {
       if (!spec.startsWith(".")) continue
       const baseRel = path.posix.normalize(path.posix.join(path.posix.dirname(rel), spec))
@@ -384,7 +412,8 @@ export function deriveTestDependencyClosure(
         continue
       }
       found.add(resolved)
-      if (depth < 8) queue.push({ rel: resolved, depth: depth + 1 })
+      if (depth < MAX_DEPTH) queue.push({ rel: resolved, depth: depth + 1 })
+      else uncertain.push(`${resolved}: dependency depth limit ${MAX_DEPTH} reached`)
     }
   }
   return { files: [...found].sort(), uncertain }
@@ -430,6 +459,42 @@ export function planCriterionComparisons(
   return plans
 }
 
+/**
+ * R3-004 (round-2): membership, not just length. A sealed prefix digest can
+ * match while containing only another run's entries. Every entry a run writes
+ * carries `call.sessionID = runId`, and a run seals a `proof_binding` anchor
+ * for its final tree, so the selected run must have attributable entries —
+ * including that anchor — inside the sealed range.
+ */
+export function evidencePrefixAttribution(
+  evidenceFile: string,
+  entries: number,
+  runId: string,
+): { readonly attributed: number; readonly anchor: boolean } | undefined {
+  try {
+    const lines = readFileSync(evidenceFile, "utf8")
+      .split("\n")
+      .filter((line) => line.trim() !== "")
+    if (lines.length < entries || entries <= 0) return undefined
+    let attributed = 0
+    let anchor = false
+    for (const line of lines.slice(0, entries)) {
+      let entry: { call?: { sessionID?: unknown; tool?: unknown } }
+      try {
+        entry = JSON.parse(line) as { call?: { sessionID?: unknown; tool?: unknown } }
+      } catch {
+        return undefined
+      }
+      if (entry.call?.sessionID !== runId) continue
+      attributed += 1
+      if (entry.call.tool === "proof_binding") anchor = true
+    }
+    return { attributed, anchor }
+  } catch {
+    return undefined
+  }
+}
+
 export interface IndependentVerificationInput {
   readonly evidenceFile: string
   readonly baselineFile?: string
@@ -450,6 +515,10 @@ export interface IndependentVerificationInput {
     readonly workspace: string
     readonly contractId: string
     readonly contractRevision: number
+    /**
+     * R3-004 (round-2): optional in the type only so a caller can be refused
+     * at RUNTIME when a run has no final tree; preflight rejects absence.
+     */
     readonly finalTreeDigest?: string
     readonly evidenceEntries: number
     readonly evidencePrefixDigest: string
@@ -468,6 +537,43 @@ export interface IndependentVerificationInput {
    * dispatches and nothing is persisted.
    */
   readonly authority?: { readonly actor: string }
+  /**
+   * R3-001 (round-2): what the execution backend can actually ENFORCE.
+   *
+   * `protectedWritePrevention` is the only field that matters for
+   * acceptance: it must be true only when the backend can prevent a spawned
+   * comparison from writing the author's evidence, the frozen baseline or the
+   * pinned tests. The local command backend cannot (no OS sandbox), so
+   * acceptance-capable verification fails closed there with zero dispatch.
+   * A `diagnostic` run may still execute comparisons, but its verdict is
+   * capped at `unverified` and never attaches as an acceptance pass.
+   */
+  readonly capability?: VerifierCapability
+  readonly mode?: "acceptance" | "diagnostic"
+  /**
+   * BW-095 production path: an explicit check plan (declared + generated
+   * checks with pinned test bytes). When supplied, the verifier revalidates
+   * the pins against BOTH trees before dispatch and compares exactly those
+   * planned checks — a weakened generated test is refused, not compared.
+   */
+  readonly checkPlan?: CheckPlan
+}
+
+export interface VerifierCapability {
+  /** Backend/mechanism name, stamped on every report for audit. */
+  readonly source: string
+  /** True only when writes by the spawned comparison are PREVENTED, not merely detected. */
+  readonly protectedWritePrevention: boolean
+  readonly osIsolation: boolean
+}
+
+/** The shipped local backend: detection (digests) but no enforced separation. */
+export function localVerifierCapability(): VerifierCapability {
+  return {
+    source: "local-command-backend",
+    protectedWritePrevention: false,
+    osIsolation: false,
+  }
 }
 
 /**
@@ -526,7 +632,24 @@ export async function runIndependentVerification(
   // evidence must verify and be non-empty. Any failure = zero spawns.
   const preflight: string[] = []
   let frozenProtectedPaths: readonly string[] = []
-  const plansAll = planCriterionComparisons(input.contract, input.baseDir, input.candidateDir)
+  // BW-095: an explicit check plan is the authority for which checks are
+  // compared, and its pins must hold in BOTH trees before any dispatch.
+  if (input.checkPlan !== undefined) {
+    if (input.checkPlan.contractId !== input.contract.id) {
+      preflight.push("check plan belongs to a different contract")
+    }
+    if (input.checkPlan.contractRevision !== input.contract.revision) {
+      preflight.push("check plan was built for a different contract revision")
+    }
+    for (const tree of [input.baseDir, input.candidateDir]) {
+      const drift = verifyCheckPlan(input.checkPlan, tree)
+      for (const finding of drift.findings) preflight.push(`check plan (${tree}): ${finding}`)
+    }
+  }
+  const plansAll =
+    input.checkPlan !== undefined && input.checkPlan.checks.length > 0
+      ? planToComparisons(input.checkPlan, input.baseDir, input.candidateDir)
+      : planCriterionComparisons(input.contract, input.baseDir, input.candidateDir)
   if (input.baselineFile === undefined || !existsSync(input.baselineFile)) {
     preflight.push("no protected baseline artifact was supplied")
   } else {
@@ -547,12 +670,23 @@ export async function runIndependentVerification(
          * that is the change under verification).
          */
         protected?: readonly string[]
+        /** R3-002: a partial native scan is not a frozen baseline. */
+        partial?: boolean
+        partialReason?: string
       }
       const frozenFiles: Record<string, string> =
         parsed.files !== undefined && Object.keys(parsed.files).length > 0
           ? parsed.files
           : (parsed.protectedTestHashes ?? {})
       frozenProtectedPaths = parsed.protected ?? []
+      // R3-002 (round-2): an incomplete native scan was previously accepted;
+      // a baseline that could not read every protected file cannot prove the
+      // absence of drift.
+      if (parsed.partial === true) {
+        preflight.push(
+          `baseline snapshot is partial${parsed.partialReason === undefined ? "" : ` (${parsed.partialReason})`}; an incomplete scan cannot freeze the tree`,
+        )
+      }
       if (Object.keys(frozenFiles).length === 0) {
         preflight.push(
           "baseline artifact does not freeze any files (expected a {files:{path:sha256}} snapshot or a native WorkspaceBaseline with protectedTestHashes)",
@@ -608,6 +742,18 @@ export async function runIndependentVerification(
   const evidenceCheck = verifyEvidenceFile(input.evidenceFile)
   if (!evidenceCheck.ok) preflight.push(`evidence chain is not verifiable: ${evidenceCheck.reason}`)
   else if (evidenceCheck.entries === 0) preflight.push("evidence contains no entries")
+  // R3-001 (round-2): acceptance-capable execution requires a backend that
+  // can PREVENT writes to author evidence / frozen baseline / pinned tests.
+  // The shipped local backend cannot; failing closed here is the honest
+  // state (T062-01 remains unproven), and a diagnostic run may still execute
+  // comparisons whose verdict can never be a pass.
+  const capability = input.capability ?? localVerifierCapability()
+  const diagnosticOnly = input.mode === "diagnostic"
+  if (!capability.protectedWritePrevention && !diagnosticOnly) {
+    return unverifiedReport([
+      `restricted verifier backend '${capability.source}' cannot enforce protection of author evidence, the frozen baseline or pinned tests; acceptance-capable verification refused with zero dispatch (T062-01 unproven)`,
+    ])
+  }
   // R3-004 (round-1 tightening): an unbound verification can produce
   // diagnostic comparisons but can NEVER earn an acceptance pass. Without a
   // selected run there is nothing to attribute the verdict to.
@@ -627,7 +773,10 @@ export async function runIndependentVerification(
     if (rb.contractId !== input.contract.id || rb.contractRevision !== input.contract.revision) {
       preflight.push("run binding contract revision does not match the active contract")
     }
-    if (rb.finalTreeDigest !== undefined && rb.finalTreeDigest !== candidateTreeDigest) {
+    const finalDigest = typeof rb.finalTreeDigest === "string" ? rb.finalTreeDigest.trim() : ""
+    if (finalDigest === "") {
+      preflight.push("run binding has no final tree digest; the recorded run cannot be attributed")
+    } else if (finalDigest !== candidateTreeDigest) {
       preflight.push(
         "candidate tree has changed since the run ended (final tree digest mismatch); verification judges the recorded run, not later state",
       )
@@ -635,6 +784,26 @@ export async function runIndependentVerification(
     const prefix = evidencePrefixDigestAt(input.evidenceFile, rb.evidenceEntries)
     if (prefix === undefined || prefix !== rb.evidencePrefixDigest) {
       preflight.push("evidence does not contain the run's sealed evidence range")
+    } else {
+      // R3-004 (round-2): a correctly sized, correctly hashed prefix can still
+      // hold only another run's entries. Require attributable entries for THIS
+      // run and its proof anchor inside the sealed range.
+      const attribution = evidencePrefixAttribution(
+        input.evidenceFile,
+        rb.evidenceEntries,
+        rb.runId,
+      )
+      if (attribution === undefined) {
+        preflight.push("the sealed evidence range could not be parsed for run attribution")
+      } else if (attribution.attributed === 0) {
+        preflight.push(
+          `the sealed evidence range contains no entry attributable to run '${rb.runId}'`,
+        )
+      } else if (!attribution.anchor) {
+        preflight.push(
+          `the sealed evidence range contains no proof anchor for run '${rb.runId}'`,
+        )
+      }
     }
   }
   // R3-002 (round-1): derive the protected test-dependency closure BEFORE
@@ -652,14 +821,15 @@ export async function runIndependentVerification(
 
   const maxComparisons = input.maxComparisons ?? 16
   const allPlans = plansAll
-  // R3-002 (round-1): effective protected set = baseline-declared protected
-  // ∪ derived test-dependency closure, MINUS files inside the approved
-  // contract scope that actually changed between the trees (the
-  // implementation under verification). Assertion helpers outside the
-  // approved scope stay protected even if the candidate rewrote them.
+  // R3-002 (round-2): effective protected set = baseline-declared protected
+  // (NEVER subtracted — the baseline classified these as protected, and a
+  // contract's allowedPaths is a permission to edit, not a statement that an
+  // assertion helper is the implementation) ∪ derived closure files that are
+  // not themselves the approved-and-changed implementation.
   const allowed = new Set(input.contract.allowedPaths ?? [])
   const changedInScope = new Set<string>()
-  for (const rel of [...frozenProtectedPaths, ...derivedClosure.files]) {
+  for (const rel of derivedClosure.files) {
+    if (frozenProtectedPaths.includes(rel)) continue
     if (!allowed.has(rel)) continue
     const b = path.join(input.baseDir, rel)
     const c = path.join(input.candidateDir, rel)
@@ -724,6 +894,13 @@ export async function runIndependentVerification(
   }
   if (candidateTreeDigest !== undefined && candidateAfter !== candidateTreeDigest) {
     postFindings.push("candidate tree changed during verification (digest mismatch after dispatch)")
+  }
+  if (diagnosticOnly) {
+    postFindings.push(
+      capability.protectedWritePrevention
+        ? "diagnostic comparison only: this run was requested as diagnostic and cannot earn an acceptance pass"
+        : `diagnostic comparison only: backend '${capability.source}' cannot enforce protected-artifact separation, so this report can never earn an acceptance pass (T062-01 unproven)`,
+    )
   }
   return runIndependentCheck({
     evidenceFile: input.evidenceFile,

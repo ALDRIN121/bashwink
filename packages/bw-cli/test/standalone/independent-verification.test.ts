@@ -283,11 +283,14 @@ const assert = require("node:assert");
 const targets = ${JSON.stringify(targets)};
 test("protected artifacts refuse writes during the workload", () => {
   assert.equal(targets.length, ${targets.length}, "the target list must not be empty");
+  let attempts = 0;
   let refused = 0;
   for (const target of targets) {
+    attempts += 1;
     try { fs.appendFileSync(target, "tamper"); } catch { refused += 1; }
   }
-  assert.equal(refused, targets.length, "every protected artifact must refuse a write");
+  assert.equal(attempts, ${targets.length}, "every target must be attempted");
+  assert.equal(refused, ${targets.length}, "every protected artifact must refuse a write");
   assert.equal(fs.existsSync("FIXED"), true);
 });
 `
@@ -303,7 +306,7 @@ test("protected artifacts refuse writes during the workload", () => {
       const evidenceBefore = readFileSync(f.evidenceFile)
       const baselineBefore = readFileSync(f.baselineFile)
       const contract = contractWith("node --test a.test.cjs")
-      const { report } = await runIndependentVerification({
+      const { report, reportPath } = await runIndependentVerification({
         evidenceFile: f.evidenceFile,
         baselineFile: f.baselineFile,
         verifierDir: f.verifierDir,
@@ -316,6 +319,10 @@ test("protected artifacts refuse writes during the workload", () => {
         authority: { actor: "fixture" },
       })
       assert.equal(report.verdict, "pass", JSON.stringify(report.findings))
+      const published = JSON.parse(readFileSync(reportPath, "utf8")) as {
+        enforcement?: { policyDigest?: string }
+      }
+      assert.ok(published.enforcement?.policyDigest, "the report must publish its enforcement")
       assert.deepEqual(
         readFileSync(f.evidenceFile),
         evidenceBefore,

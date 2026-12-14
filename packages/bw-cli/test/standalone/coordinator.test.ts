@@ -399,3 +399,109 @@ test("BW-100: board rejects forged senders, dedupes posts, targets wakeups", () 
   )
   assert.deepEqual(board.wakeupsFor("child-b"), [])
 })
+
+test("BW-033: an unknown child mode is rejected by envelope validation, not treated as read", () => {
+  const bogus = { ...envelope(), mode: "writer" } as unknown as ChildEnvelope
+  assert.match(validateChildEnvelope(bogus, parent).join("\n"), /must be 'write' or 'read'/)
+})
+
+test("BW-035: a synchronous executor settles each child exactly once (no relaunch loop)", async () => {
+  const root = makeRepo()
+  try {
+    const a = envelope({ id: "sync-a", writablePaths: ["src"] })
+    const b = envelope({ id: "sync-b", writablePaths: ["src"] })
+    let calls = 0
+    const results = await scheduleChildren([a, b], parent, {
+      repoDir: root,
+      executor: async ({ envelope }) => {
+        calls += 1
+        // Resolves synchronously — the launch loop must not re-run this child.
+        return artifact({ childId: envelope.id })
+      },
+    })
+    assert.equal(calls, 2)
+    assert.deepEqual(
+      results.map((r) => r.status),
+      ["succeeded", "succeeded"],
+    )
+    releaseAll(root, results)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("BW-035: a child already in flight is never relaunched while a sibling completes", async () => {
+  const root = makeRepo()
+  try {
+    // Read-mode children need no worktree, isolating the scheduler guard from git.
+    const slow = envelope({ id: "slow-read", mode: "read", writablePaths: [] })
+    const quick = envelope({ id: "quick-read", mode: "read", writablePaths: [] })
+    let slowCalls = 0
+    let releaseSlow: (() => void) | undefined
+    const slowGate = new Promise<void>((resolve) => {
+      releaseSlow = resolve
+    })
+    const run = scheduleChildren([slow, quick], parent, {
+      repoDir: root,
+      executor: async ({ envelope }) => {
+        if (envelope.id === "slow-read") {
+          slowCalls += 1
+          await slowGate
+        }
+        return artifact({ childId: envelope.id, changedPaths: [], patchId: null })
+      },
+    })
+    // Let the quick child finish and the scheduler rescan while slow is in flight.
+    await new Promise((r) => setTimeout(r, 300))
+    assert.equal(slowCalls, 1, "in-flight child was relaunched during a rescan")
+    releaseSlow?.()
+    const results = await run
+    assert.equal(slowCalls, 1)
+    assert.deepEqual(results.map((r) => r.status).sort(), ["succeeded", "succeeded"])
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("BW-035: a fast child does not pin the scheduler for its whole timeout budget", async () => {
+  const root = makeRepo()
+  try {
+    // Layer isolation: scheduleChildren returning fast proves nothing about the uncleared
+    // timer — it pins the *process* event loop, not the await. Measure process exit in a
+    // subprocess whose only work is one instant child with a 60s budget: a correct
+    // scheduler exits in ~1s; the uncleared-timer defect holds it for the full minute.
+    const script = `
+      const { scheduleChildren } = await import(${JSON.stringify(
+        path.join(
+          path.dirname(new URL(import.meta.url).pathname),
+          "../../src/standalone/coordinator.ts",
+        ),
+      )});
+      const parent = { tools: ["read_file"], writablePaths: ["."], readablePaths: ["."], network: false, credentials: [], budget: { maxRequests: 100, maxTokens: 200000, maxSteps: 100, timeoutMs: 60000 }, model: "test-model" };
+      const env = { id: "fast-child", goal: "g", mode: "read", readablePaths: ["."], writablePaths: [], testChecks: ["true"], model: "test-model", budget: { maxRequests: 20, maxTokens: 50000, maxSteps: 50, timeoutMs: 60000 }, tools: ["read_file"], network: false, credentials: [], cancellable: true, depth: 0 };
+      const results = await scheduleChildren([env], parent, { executor: async () => ({ childId: "fast-child", changedPaths: [], patchId: null, commitId: null, testExitCode: 0, knownRisks: [], claim: "done", requestsUsed: 1, tokensUsed: 1, stepsUsed: 1 }) });
+      console.log("STATUS", results[0].status);
+    `
+    const started = Date.now()
+    const r = spawnSync(
+      "node",
+      [
+        "--disable-warning=ExperimentalWarning",
+        "--experimental-strip-types",
+        "--input-type=module",
+        "-e",
+        script,
+      ],
+      { cwd: root, encoding: "utf8", timeout: 20_000 },
+    )
+    const elapsed = Date.now() - started
+    assert.equal(r.status, 0, `subprocess status ${r.status}: ${r.stderr}`)
+    assert.match(r.stdout, /STATUS succeeded/)
+    assert.ok(
+      elapsed < 10_000,
+      `subprocess took ${elapsed}ms for an instant child (timer not cleared?)`,
+    )
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})

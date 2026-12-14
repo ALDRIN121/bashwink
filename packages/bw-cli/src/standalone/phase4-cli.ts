@@ -255,7 +255,11 @@ async function handleTeamRun(
       return artifact
     }
     if (spec.executor?.kind === "shell") {
-      const r = spawnSync(spec.executor.command, [...spec.executor.args], {
+      // {{childId}} / {{worktree}} placeholders bind per-child data the spec cannot name
+      // statically (e.g. node worker.cjs {{childId}} writes src/dir<child-specific>/).
+      const subst = (s: string): string =>
+        s.replaceAll("{{childId}}", envelope.id).replaceAll("{{worktree}}", worktree ?? repoDir)
+      const r = spawnSync(spec.executor.command, spec.executor.args.map(subst), {
         cwd: worktree ?? repoDir,
         encoding: "utf8",
         timeout: envelope.budget.timeoutMs,
@@ -301,7 +305,10 @@ async function handleTeamRun(
 }
 
 function changedPathsOf(worktree: string): string[] {
-  const r = gitOut(worktree, ["status", "--porcelain"])
+  // --untracked-files=all expands untracked directories into individual files;
+  // the default porcelain collapses them to `src/`, which falsely reads as an
+  // out-of-scope change and fails the artifact gate for in-scope writes.
+  const r = gitOut(worktree, ["status", "--porcelain", "--untracked-files=all"])
   if (r.status !== 0) return []
   return r.stdout
     .split("\n")

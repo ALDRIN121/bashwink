@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import test from "node:test"
@@ -72,7 +72,7 @@ test("BW-033..038: team validate rejects an escalating envelope, accepts a valid
     const bad = {
       id: "bad-child",
       goal: "escape",
-      mode: "writer",
+      mode: "write",
       writablePaths: ["src"],
       readablePaths: ["."],
       tools: ["run_command"],
@@ -364,6 +364,86 @@ test("unknown Phase 4 subcommand refuses with usage (exit 2)", async () => {
     assert.match(bad.err, /usage/)
     const missingFile = await runCli(f, ["team", "validate"])
     assert.equal(missingFile.code, 2)
+  } finally {
+    rmSync(f.root, { recursive: true, force: true })
+  }
+})
+
+test("BW-035: team run drives two writers through real worktrees to persisted succeeded results", async () => {
+  const f = fixture()
+  try {
+    // Worker: writes one file per child into that child's writable scope.
+    writeFileSync(
+      path.join(f.root, "worker.cjs"),
+      [
+        "const fs = require('fs');",
+        "const id = process.argv[2];",
+        "const dir = 'src/dir' + (id === 'kid-1' ? '1' : '2');",
+        "fs.mkdirSync(dir, { recursive: true });",
+        "fs.writeFileSync(dir + '/value.cjs', 'module.exports = 1;\\n');",
+        "console.log('wrote ' + id);",
+        "",
+      ].join("\n"),
+    )
+    const child = (id: string, n: number) => ({
+      id,
+      goal: "write value",
+      mode: "write",
+      readablePaths: ["."],
+      writablePaths: [`src/dir${n}`],
+      testChecks: [`node --check src/dir${n}/value.cjs`],
+      model: "cli-model",
+      budget: { maxRequests: 10, maxTokens: 1000, maxSteps: 5, timeoutMs: 30_000 },
+      tools: ["run_command"],
+      network: false,
+      credentials: [],
+      cancellable: true,
+      depth: 0,
+    })
+    writeFileSync(
+      path.join(f.root, "team.json"),
+      JSON.stringify({
+        children: [child("kid-1", 1), child("kid-2", 2)],
+        executor: {
+          kind: "shell",
+          command: "node",
+          args: [path.join(f.root, "worker.cjs"), "{{childId}}"],
+        },
+      }),
+    )
+    const started = Date.now()
+    const ran = await runCli(f, [
+      "team",
+      "run",
+      "--file",
+      path.join(f.root, "team.json"),
+      "--repo",
+      f.repo,
+      "--run",
+      "team-run-test",
+    ])
+    const elapsed = Date.now() - started
+    assert.equal(ran.code, 0, `${ran.out}\n${ran.err}`)
+    assert.match(ran.out, /kid-1: succeeded/)
+    assert.match(ran.out, /kid-2: succeeded/)
+    // The uncleared-timer defect pinned this for the full 30s budget per child.
+    assert.ok(elapsed < 20_000, `team run took ${elapsed}ms (timer pinning?)`)
+    // Work happened in per-child worktrees, never the main checkout.
+    assert.ok(!existsSync(path.join(f.repo, "src", "dir1", "value.cjs")))
+    assert.ok(
+      existsSync(path.join(f.repo, ".bashwink-worktrees", "kid-1", "src", "dir1", "value.cjs")),
+    )
+    assert.ok(
+      existsSync(path.join(f.repo, ".bashwink-worktrees", "kid-2", "src", "dir2", "value.cjs")),
+    )
+    // Persisted run state carries both results and the evidence chain.
+    const results = JSON.parse(
+      readFileSync(path.join(f.home, "data", "phase4", "team-run-test", "results.json"), "utf8"),
+    ) as { envelope: { id: string }; status: string }[]
+    assert.deepEqual(results.map((r) => `${r.envelope.id}:${r.status}`).sort(), [
+      "kid-1:succeeded",
+      "kid-2:succeeded",
+    ])
   } finally {
     rmSync(f.root, { recursive: true, force: true })
   }

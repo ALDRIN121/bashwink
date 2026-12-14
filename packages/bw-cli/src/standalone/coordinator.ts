@@ -144,6 +144,8 @@ export function validateChildEnvelope(
     problems.push("child model differs from parent and parent grant names no model authority")
   if (envelope.depth > 0)
     problems.push("recursive delegation is rejected: only the root coordinator may spawn children")
+  if (envelope.mode !== "write" && envelope.mode !== "read")
+    problems.push(`child mode '${String(envelope.mode)}' must be 'write' or 'read'`)
   if (envelope.mode === "write" && envelope.writablePaths.length === 0)
     problems.push("write child must declare at least one writable path")
   if (envelope.mode === "read" && envelope.writablePaths.length > 0)
@@ -318,10 +320,16 @@ export async function scheduleChildren(
     }
   }
 
+  const running = new Set<string>()
+  const inFlight = new Map<string, Promise<void>>()
   const runnable = () => {
     const ready: ChildEnvelope[] = []
     for (const envelope of envelopes) {
       if (results.has(envelope.id)) continue
+      // A child already in flight is not runnable again. Without this a fast
+      // (synchronous) executor can complete between scans and — if its result was
+      // never recorded — relaunch in a tight loop instead of settling blocked.
+      if (running.has(envelope.id)) continue
       const deps = envelope.dependsOn ?? []
       const depResults = deps.map((d) => results.get(d))
       if (depResults.some((r) => r === undefined)) continue
@@ -340,8 +348,6 @@ export async function scheduleChildren(
     return ready
   }
 
-  const running = new Set<string>()
-  const inFlight = new Map<string, Promise<void>>()
   const runningWriters = () => [...running].filter((id) => byId.get(id)?.mode === "write").length
   const scopeConflict = (candidate: ChildEnvelope) =>
     [...running].some((id) => {
@@ -368,16 +374,23 @@ export async function scheduleChildren(
           alloc.set(envelope.id, a)
         }
         const controller = new AbortController()
+        let timer: ReturnType<typeof setTimeout> | undefined
         const timed = new Promise<never>((_resolve, reject) => {
-          setTimeout(() => {
+          timer = setTimeout(() => {
             controller.abort()
             reject(new Error(`child '${envelope.id}' exceeded its timeout budget`))
           }, envelope.budget.timeoutMs)
         })
+        // The loser of the race must never surface as an unhandled rejection, and its
+        // timer must not pin the event loop for the child's whole budget after the
+        // executor already finished.
+        timed.catch(() => {})
         const artifact = await Promise.race([
           options.executor({ envelope, worktree, branch, signal: controller.signal }),
           timed,
-        ])
+        ]).finally(() => {
+          if (timer !== undefined) clearTimeout(timer)
+        })
         const problems = validateChildArtifact(envelope, artifact)
         const located = {
           ...(worktree !== null ? { worktree } : {}),

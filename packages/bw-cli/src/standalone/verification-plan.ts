@@ -697,6 +697,11 @@ export async function compareVerificationTrees(
   return {
     version: 1,
     classification,
+    // The evidence the backend produced, not a claim the caller supplied. Absent when confinement
+    // was not requested, so a reader can never infer enforcement from a missing field.
+    ...(confinement !== undefined
+      ? { enforcement: { ...confinement.evidence, policyPath: confinement.policyPath } }
+      : {}),
     testPath: input.testPath,
     testBytesDigest,
     command: input.command.join(" "),

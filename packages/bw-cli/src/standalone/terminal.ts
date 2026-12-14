@@ -5,7 +5,17 @@
  * communicates with `runTask` through plain `TaskInput`, `ApprovalRequest`, and `TaskEvent`s.
  */
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
+import { spawnSync } from "node:child_process"
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
+import os, { tmpdir } from "node:os"
 import path from "node:path"
 import { createInterface, type Interface as ReadlineInterface } from "node:readline/promises"
 import { ensurePaths } from "../paths.ts"
@@ -37,6 +47,7 @@ import { buildImpactMap } from "./impact-map.ts"
 import { buildReviewPack, renderReviewPack } from "./review-pack.ts"
 import { captureWorkspaceTreeDigest } from "./workspace-digest.ts"
 import { freezeVerificationSnapshot, runIndependentVerification } from "./verifier.ts"
+import { compareVerificationTrees } from "./verification-plan.ts"
 import {
   attachManualReviews,
   exportProofBundle,
@@ -578,6 +589,7 @@ export function renderHelp(configDir: string, dataDir: string): string {
     "                           Review and manage Memory Engine project notes",
     "  bashwink contract new|show|approve|reject|edit|revise|status",
     "  bashwink proof show [runId] | proof verify [file|runId]",
+    "  bashwink proof verify-confined --base <dir> --candidate <dir> --test <path>",
     "  bashwink --require-contract --max-requests <n> --max-tokens <n> --max-time-ms <ms>",
     "  bashwink --version       Print version",
     "  bashwink --help          Print this help",
@@ -2404,6 +2416,89 @@ async function handleProofCli(
     }
     io.write(`${renderProofSummary(syntheticResult)}\n`)
     return 0
+  }
+
+  if (action === "verify-confined") {
+    // BW-062/T062-01: exercise the verifier-only restriction through the installed CLI.
+    //
+    //   bashwink proof verify-confined --base <dir> --candidate <dir> --test <path>
+    //                                  [--protect <path>]... [--command <exe> [args...]]
+    //
+    // Prints one JSON record: host, revision, policy identity, the five enforcement checks, the
+    // comparison classification and both exit codes. Exits 0 only when enforcement was demonstrated
+    // AND the comparison classified `fixed`. Anything else is a non-zero exit with the reason, so a
+    // caller cannot mistake an unenforced run for a passing one.
+    const readFlag = (flag: string): string | undefined => {
+      const idx = subArgs.indexOf(flag)
+      return idx === -1 ? undefined : subArgs[idx + 1]
+    }
+    const readRepeated = (flag: string): string[] => {
+      const out: string[] = []
+      for (let i = 0; i < subArgs.length; i += 1) {
+        if (subArgs[i] === flag && subArgs[i + 1] !== undefined) out.push(subArgs[i + 1]!)
+      }
+      return out
+    }
+    const baseDir = readFlag("--base")
+    const candidateDir = readFlag("--candidate")
+    const testPath = readFlag("--test")
+    if (!baseDir || !candidateDir || !testPath) {
+      io.writeError(
+        "usage: bashwink proof verify-confined --base <dir> --candidate <dir> --test <path> [--protect <path>]... [--command <exe> [args...]]\n",
+      )
+      return 2
+    }
+    const cmdIdx = subArgs.indexOf("--command")
+    const command = cmdIdx !== -1 ? subArgs.slice(cmdIdx + 1) : [process.execPath, testPath]
+    const scratchDir = mkdtempSync(path.join(tmpdir(), "bw-verify-confined-"))
+    const record: Record<string, unknown> = {
+      command: "proof verify-confined",
+      revision: (() => {
+        const r = spawnSync("git", ["rev-parse", "HEAD"], { cwd, encoding: "utf8" })
+        return r.status === 0 ? r.stdout.trim() : "unknown"
+      })(),
+      executable: process.argv[1] ?? "unknown",
+      os: { platform: process.platform, arch: process.arch, release: os.release() },
+      testPath,
+      baseDir: path.resolve(cwd, baseDir),
+      candidateDir: path.resolve(cwd, candidateDir),
+    }
+    try {
+      // Protected by default: the author's test file in both trees. `--protect` adds more.
+      const protectedTargets = [
+        path.join(path.resolve(cwd, baseDir), testPath),
+        path.join(path.resolve(cwd, candidateDir), testPath),
+        ...readRepeated("--protect").map((t) => path.resolve(cwd, t)),
+      ]
+      const comparison = await compareVerificationTrees({
+        testPath,
+        command,
+        baseDir: path.resolve(cwd, baseDir),
+        candidateDir: path.resolve(cwd, candidateDir),
+        authority: {
+          actor: "proof-verify-confined",
+          baseDir: path.resolve(cwd, baseDir),
+          candidateDir: path.resolve(cwd, candidateDir),
+        },
+        confinement: { protectedTargets, scratchDir },
+      })
+      record.comparison = comparison
+      const enforced =
+        comparison.classification === "fixed" &&
+        comparison.base.executionUncertain === false &&
+        comparison.candidate.executionUncertain === false
+      record.accepted = enforced && comparison.classification === "fixed"
+      io.write(`${JSON.stringify(record, null, 2)}\n`)
+      if (comparison.classification !== "fixed") {
+        io.writeError(
+          `confined comparison did not establish a red-to-green fix (${comparison.classification}); T062-01 not satisfied\n`,
+        )
+        return 1
+      }
+      return 0
+    } finally {
+      rmSync(scratchDir, { recursive: true, force: true })
+    }
   }
 
   if (action === "review") {

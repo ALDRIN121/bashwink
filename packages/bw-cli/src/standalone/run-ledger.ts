@@ -591,10 +591,32 @@ export class RunLedger {
   }
 
   /** Verify every linked actor chain against its linked head. Throws on mismatch. */
-  verifyActors(): { readonly ok: boolean; readonly checked: number; readonly reason?: string } {
+  verifyActors(expectedActorIds?: readonly string[]): {
+    readonly ok: boolean
+    readonly checked: number
+    readonly reason?: string
+  } {
+    // R4-004: when the caller knows the run's actor set (production runs do),
+    // every expected actor must have a link — zero links is not "verified".
+    if (expectedActorIds !== undefined) {
+      for (const actorId of expectedActorIds) {
+        if (this.index.actors[actorId] === undefined)
+          throw new Error(
+            `actor '${actorId}' has no linked evidence (expected actor set incomplete)`,
+          )
+      }
+    }
     let checked = 0
     for (const link of Object.values(this.index.actors)) {
       checked += 1
+      // R4-004: each actor's evidence must live at its canonical exclusive
+      // path. A same-run sibling's file (valid chain, valid head/seq when
+      // copied) is NOT this actor's evidence — substitution refused here.
+      const canonical = path.join(this.dir, `evidence-${link.actorId}.jsonl`)
+      if (path.resolve(link.evidenceFile) !== path.resolve(canonical))
+        throw new Error(
+          `actor '${link.actorId}' evidence link points at '${link.evidenceFile}', not its canonical '${canonical}' (sibling/foreign substitution refused)`,
+        )
       const result = verifyEvidenceFile(link.evidenceFile)
       if (!result.ok)
         throw new Error(`actor '${link.actorId}' evidence chain invalid: ${result.reason}`)

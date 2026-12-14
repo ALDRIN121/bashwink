@@ -145,19 +145,28 @@ test("BW-097 T097-02: per-actor chains verify even interleaved; substituted chai
         "foreign chain is internally valid — this is the substitution control",
       )
       ledger.linkActorHead("kid-1", foreignFile, fv.ok ? fv.head : "", fv.ok ? fv.entries : 0)
-      assert.throws(() => ledger.verifyActors(), /belongs to session|substituted chain refused/)
+      assert.throws(
+        () => ledger.verifyActors(),
+        /belongs to session|substitution refused|canonical/,
+      )
       // Rebinding to the foreign session is refused too.
       assert.throws(() => ledger.bindActorSession("kid-1", "someone-elses-run"), /already bound/)
 
       // The sibling-link control: pointing kid-1 at kid-2's same-run file
-      // keeps session validity but breaks the exclusive-head link.
-      const kid2 = verifyEvidenceFile(path.join(dir, "evidence-kid-2.jsonl"))
-      assert.equal(kid2.ok, true)
+      // keeps session validity but breaks the exclusive-head link. R4-004:
+      // verification must REFUSE in the substituted state itself.
+      const kid2Before = verifyEvidenceFile(path.join(dir, "evidence-kid-2.jsonl"))
+      assert.equal(kid2Before.ok, true)
       ledger.linkActorHead(
         "kid-1",
         path.join(dir, "evidence-kid-2.jsonl"),
-        kid2.ok ? kid2.head : "",
-        kid2.ok ? kid2.entries : 0,
+        kid2Before.ok ? kid2Before.head : "",
+        kid2Before.ok ? kid2Before.entries : 0,
+      )
+      assert.throws(
+        () => ledger.verifyActors(),
+        /head mismatch|belongs to session|invalid|canonical|substitution refused/,
+        "sibling substitution must fail verification while substituted",
       )
       const own = verifyEvidenceFile(path.join(dir, "evidence-kid-1.jsonl"))
       assert.equal(own.ok, true)

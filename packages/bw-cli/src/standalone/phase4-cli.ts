@@ -277,6 +277,13 @@ async function handleTeamRun(
         stepsUsed: 1,
         ...(envelope.budget.maxCostUsd !== undefined ? { costUsd: 0 } : {}),
       }
+      // R4-004: per-actor evidence chain linked into the coordinator index.
+      recordChildEvent(ledger, envelope.id, "execute_code", {
+        outcome: record.outcome,
+        exitCode: record.exitCode,
+        changedPaths,
+        testExitCode: artifact.testExitCode,
+      })
       return artifact
     }
     if (spec.executor?.kind === "shell") {
@@ -314,6 +321,12 @@ async function handleTeamRun(
         ...(envelope.budget.maxCostUsd !== undefined ? { costUsd: 0 } : {}),
       }
       chain.append(envelope.id, "shell", (r.stdout ?? "") + (r.stderr ?? ""))
+      // R4-004: per-actor evidence chain linked into the coordinator index.
+      recordChildEvent(ledger, envelope.id, "shell", {
+        exitCode: r.status,
+        changedPaths,
+        testExitCode: artifact.testExitCode,
+      })
       return artifact
     }
     throw new Error("team run requires --executor-program <file> or a shell executor in the spec")
@@ -329,6 +342,12 @@ async function handleTeamRun(
   // BW-100: persist the board after the run so a later CLI invocation sees the
   // exact posts the scheduler delivered.
   saveBoard(ctx, runId, board, boardMembers)
+  // R4-004: results are persisted only after every linked actor chain
+  // verifies against the coordinator index. A verification failure here is
+  // a hard error, not a silent pass.
+  const actorCheck = ledger.verifyActors(spec.children.map((c) => c.id))
+  if (!actorCheck.ok)
+    throw new Error(`actor evidence verification failed: ${actorCheck.reason ?? "unknown"}`)
   for (const r of results) {
     if (r.worktree !== undefined)
       worktrees.push({
@@ -354,6 +373,24 @@ async function handleTeamRun(
  * passes `undefined` through as an explicit error at observation time —
  * never silently diffs against the wrong base.
  */
+/**
+ * R4-004: record one lifecycle event in a child's exclusive evidence chain
+ * and link the new head into the coordinator index immediately — the index
+ * is the authority `verifyActors` checks on reopen/resume, so linking must
+ * happen during the run, not as an afterthought.
+ */
+function recordChildEvent(
+  ledger: RunLedger,
+  childId: string,
+  tool: string,
+  payload: Record<string, unknown>,
+): void {
+  const recorder = ledger.actorRecorder(childId)
+  const file = path.join(ledger.dir, `evidence-${childId}.jsonl`)
+  recorder.recordTool("after", { id: `${childId}:${tool}`, tool, sessionID: ledger.runId }, payload)
+  ledger.linkActorHead(childId, file, recorder.head, recorder.length)
+}
+
 function baseCommitOf(repoDir: string): string {
   const r = gitOut(repoDir, ["rev-parse", "HEAD"])
   if (r.status !== 0 || r.stdout.trim() === "")
@@ -805,7 +842,7 @@ async function handleTeamDelegate(
           ? runDeclaredChecks(input.envelope, input.worktree, input.envelope.budget.timeoutMs)
           : { failedCheck: "(no worktree)", exitCode: null }
       const checksPassed = checks.failedCheck === null
-      return {
+      const artifact: ChildArtifact = {
         childId: input.envelope.id,
         changedPaths,
         patchId: null,
@@ -818,6 +855,13 @@ async function handleTeamDelegate(
         stepsUsed: 1,
         ...(input.envelope.budget.maxCostUsd !== undefined ? { costUsd: 0 } : {}),
       }
+      // R4-004: per-actor evidence chain linked into the coordinator index.
+      recordChildEvent(ledger, input.envelope.id, "shell", {
+        exitCode: r.status,
+        changedPaths,
+        testExitCode: artifact.testExitCode,
+      })
+      return artifact
     }
     const { plan, results } = await runDelegated({
       parent,
@@ -829,6 +873,10 @@ async function handleTeamDelegate(
       console: loadTeamConsole(ctx, runId),
     })
     saveBoard(ctx, runId, board, boardMembers)
+    // R4-004: verify actor chains before persisting results.
+    const actorCheck = ledger.verifyActors(spec.children.map((c) => c.id))
+    if (!actorCheck.ok)
+      throw new Error(`actor evidence verification failed: ${actorCheck.reason ?? "unknown"}`)
     const stateDir = phase4Dir(ctx.dataDir, runId)
     writeJsonFile(path.join(stateDir, "results.json"), results)
     for (const r of results) {

@@ -24,7 +24,7 @@ import {
   enqueue,
   type ReviewContext,
 } from "../../src/standalone/memory-review.ts"
-import { runIndependentVerification } from "../../src/standalone/verifier.ts"
+import { localVerifierCapability, runIndependentVerification } from "../../src/standalone/verifier.ts"
 
 function sha(text: string): string {
   return createHash("sha256").update(text).digest("hex")
@@ -287,6 +287,9 @@ test("R3-001: acceptance is refused with zero dispatch on a non-enforcing backen
       env: { ...process.env, PATH: process.env.PATH ?? process.env.Path },
       paths: f.dirs,
       authority: { actor: "fixture" },
+      // The default now MEASURES isolation and succeeds on a capable host. This test is about the
+      // refusal path itself, so it names an incapable backend instead of relying on the old default.
+      capability: localVerifierCapability(),
     })
     assert.equal(report.verdict, "unverified")
     assert.deepEqual(report.comparisons, [], "acceptance refusal must dispatch zero comparisons")

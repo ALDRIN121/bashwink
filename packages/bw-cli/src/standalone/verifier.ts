@@ -20,6 +20,12 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs"
+import {
+  buildPolicy,
+  canonicalPolicyPath,
+  type EnforcementEvidence,
+  probeEnforcement,
+} from "./verifier-sandbox.ts"
 import path from "node:path"
 import { verifyEvidenceFile, evidencePrefixDigestAt } from "./security.ts"
 import { captureWorkspaceTreeDigest } from "./workspace-digest.ts"
@@ -753,8 +759,56 @@ export async function runIndependentVerification(
   // The shipped local backend cannot; failing closed here is the honest
   // state (T062-01 remains unproven), and a diagnostic run may still execute
   // comparisons whose verdict can never be a pass.
-  const capability = input.capability ?? localVerifierCapability()
   const diagnosticOnly = input.mode === "diagnostic"
+  // Baseline entries and plan test paths are relative to the tree they came from; a policy can only
+  // name absolute, resolvable paths.
+  const resolveTarget = (target: string, dir: string) =>
+    path.isAbsolute(target) ? target : path.join(dir, target)
+  const isolationTargets = [
+    input.evidenceFile,
+    ...(input.baselineFile !== undefined ? [input.baselineFile] : []),
+    ...frozenProtectedPaths.map((target) => resolveTarget(target, input.baseDir)),
+  ].filter((target) => target.trim() !== "")
+  // Round 6: the production path defaulted to an incapable capability and never supplied
+  // confinement, so `verify-confined` was the only confined path. The capability is now measured
+  // here, before dispatch, against a policy built over the real protected targets. A caller override
+  // remains available for tests; it is never the default.
+  let nativeEvidence: EnforcementEvidence | undefined
+  let confinementScratch: string | undefined
+  if (input.capability === undefined && isolationTargets.length > 0) {
+    try {
+      const scratchRoot = path.join(input.verifierDir, "confinement")
+      mkdirSync(scratchRoot, { recursive: true })
+      // Seatbelt matches literal paths, so the canary must be named exactly as the policy names it.
+      const scratch = realpathSync(scratchRoot)
+      const policyPath = path.join(scratch, "verifier-native.sb")
+      const canary = {
+        protectedFile: path.join(scratch, "policy-canary.jsonl"),
+        scratchFile: path.join(scratch, "policy-scratch.txt"),
+      }
+      writeFileSync(
+        policyPath,
+        buildPolicy([
+          ...isolationTargets.map((target) => canonicalPolicyPath(target).path),
+          canonicalPolicyPath(canary.protectedFile).path,
+        ]),
+      )
+      const measured = probeEnforcement(isolationTargets, { policyPath, canary })
+      // A refusal here is not fatal: without enforcement the run falls through to the incapable
+      // capability and the pre-dispatch refusal below, which is the honest state.
+      if (measured.enforced) {
+        nativeEvidence = measured
+        confinementScratch = scratch
+      }
+    } catch {
+      nativeEvidence = undefined
+    }
+  }
+  const capability =
+    input.capability ??
+    (nativeEvidence !== undefined
+      ? { source: "seatbelt-native", protectedWritePrevention: true, osIsolation: true }
+      : localVerifierCapability())
   if (!capability.protectedWritePrevention && !diagnosticOnly) {
     return unverifiedReport([
       `restricted verifier backend '${capability.source}' cannot enforce protection of author evidence, the frozen baseline or pinned tests; acceptance-capable verification refused with zero dispatch (T062-01 unproven)`,
@@ -870,6 +924,18 @@ export async function runIndependentVerification(
       ...(input.env !== undefined ? { env: input.env } : {}),
       ...(input.signal !== undefined ? { signal: input.signal } : {}),
       ...(input.paths !== undefined ? { paths: input.paths } : {}),
+      ...(nativeEvidence !== undefined && confinementScratch !== undefined
+        ? {
+            confinement: {
+              protectedTargets: [
+                ...isolationTargets,
+                ...plan.testPaths.map((target) => resolveTarget(target, plan.baseDir)),
+                ...plan.testPaths.map((target) => resolveTarget(target, plan.candidateDir)),
+              ],
+              scratchDir: confinementScratch,
+            },
+          }
+        : {}),
       ...(input.authority !== undefined
         ? {
             authority: {

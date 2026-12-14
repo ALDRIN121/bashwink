@@ -1,6 +1,14 @@
 import { createHash } from "node:crypto"
 import assert from "node:assert/strict"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync, existsSync, readFileSync } from "node:fs"
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import test from "node:test"
@@ -194,3 +202,45 @@ test("BW-062/063: inconclusive comparison (byte drift) never passes", async () =
     f.cleanup()
   }
 })
+
+// R3-001 round 6: the production path defaulted to localVerifierCapability and never supplied
+// confinement, so a caller-declared capability was the only way to earn a pass. This test supplies
+// no capability at all: the verdict can only be reached if the verifier measured enforcement.
+test(
+  "R3-001: the production path measures protection rather than trusting a declaration",
+  { skip: process.platform !== "darwin" },
+  async () => {
+    const f = fixture(marker)
+    try {
+      writeFileSync(path.join(f.candDir, "FIXED"), "")
+      const contract = contractWith("node --test a.test.cjs")
+      const { report } = await runIndependentVerification({
+        evidenceFile: f.evidenceFile,
+        baselineFile: f.baselineFile,
+        verifierDir: f.verifierDir,
+        scope: "fixture",
+        contract,
+        runBinding: f.bindingFor(contract, f.candDir),
+        baseDir: f.baseDir,
+        candidateDir: f.candDir,
+        env,
+        authority: { actor: "fixture" },
+        // intentionally no `capability`
+      })
+      assert.equal(report.verdict, "pass", JSON.stringify(report.findings))
+
+      // The policy the comparison ran under must exist and must name the evidence it protects.
+      const policyPath = path.join(f.verifierDir, "confinement", "verifier-native.sb")
+      assert.ok(existsSync(policyPath), "the production path must write the policy it enforces")
+      const policy = readFileSync(policyPath, "utf8")
+      // This policy denies writes to named artifacts; network is out of its scope.
+      assert.match(policy, /\(deny file-write\*/)
+      assert.ok(
+        policy.includes(realpathSync(f.evidenceFile)),
+        "the policy must protect the author's evidence, not a fixture beside it",
+      )
+    } finally {
+      f.cleanup()
+    }
+  },
+)

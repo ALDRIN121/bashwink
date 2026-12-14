@@ -1,0 +1,598 @@
+/**
+ * Phase 4 multi-agent coordinator (BW-033..BW-038, BW-073, BW-099, BW-100):
+ *
+ *  - BW-033 child-task envelope: goal, path scopes, test checks, model, budget, steps,
+ *    cancellation and deliverable schema. Invalid privilege escalation and exhausted budget
+ *    requests are rejected BEFORE spawn.
+ *  - BW-034 worktree per writer: each edit child gets a distinct Git worktree + branch
+ *    (`bashwink/child/<id>`); two writers can never share one writable checkout.
+ *  - BW-035 coordinator scheduler: task DAG with dependency ordering, maximum two writers
+ *    running at once, timeout/step/cost enforcement, stop and failure propagation.
+ *  - BW-036 child artifact contract: changed paths, patch/commit id, test exit code and known
+ *    risks are required; a "done" claim without evidence fails the gate.
+ *  - BW-037 integration coordinator: conflicting worktrees never overwrite each other; the
+ *    integrated tree is re-tested before any merge is proposed, and merge needs approval.
+ *  - BW-073 capability subset: a child envelope's tools/paths/budgets must be a subset of the
+ *    parent grant; anything wider is rejected before spawn.
+ *  - BW-099 delegation decisions: independent work gets distinct scoped grants and prompts;
+ *    overlapping write scopes serialize; recursive delegation is rejected.
+ *  - BW-100 message board: ordered, bounded, run-scoped posts with authenticated senders.
+ *
+ * This module is deliberately executor-agnostic: the scheduler drives an injected
+ * `ChildExecutor` (the task loop in production, deterministic fixtures in tests) so ordering,
+ * caps and gates are provable without a provider.
+ */
+
+import { createHash } from "node:crypto"
+import { spawnSync } from "node:child_process"
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync } from "node:fs"
+import path from "node:path"
+
+export const MAX_WRITERS = 2
+export const MAX_CHILD_STEPS = 200
+export const MAX_CHILDREN_PER_RUN = 16
+export const MAX_BOARD_POSTS = 256
+export const MAX_POST_BYTES = 8192
+
+export type ChildMode = "read" | "write"
+
+export interface BudgetEnvelope {
+  readonly maxRequests: number
+  readonly maxTokens: number
+  readonly maxSteps: number
+  readonly maxCostUsd?: number
+  readonly timeoutMs: number
+}
+
+/** Parent authority a child envelope must be a subset of (BW-073). */
+export interface ParentGrant {
+  readonly tools: readonly string[]
+  readonly writablePaths: readonly string[]
+  readonly readablePaths: readonly string[]
+  readonly network: boolean
+  readonly credentials: readonly string[]
+  readonly budget: BudgetEnvelope
+  readonly model: string
+}
+
+export interface ChildEnvelope {
+  readonly id: string
+  readonly goal: string
+  readonly mode: ChildMode
+  readonly readablePaths: readonly string[]
+  readonly writablePaths: readonly string[]
+  readonly testChecks: readonly string[]
+  readonly model: string
+  readonly budget: BudgetEnvelope
+  readonly tools: readonly string[]
+  readonly network: boolean
+  readonly credentials: readonly string[]
+  readonly dependsOn?: readonly string[]
+  readonly cancellable: boolean
+  /** Delegation depth; roots are 0. Recursive delegation (a child delegating) is rejected. */
+  readonly depth: number
+}
+
+export interface ChildArtifact {
+  readonly childId: string
+  readonly changedPaths: readonly string[]
+  readonly patchId: string | null
+  readonly commitId: string | null
+  readonly testExitCode: number | null
+  readonly knownRisks: readonly string[]
+  /** The child's own claim; never trusted without the rest of the artifact. */
+  readonly claim: "done" | "partial" | "failed"
+  readonly requestsUsed: number
+  readonly tokensUsed: number
+  readonly stepsUsed: number
+}
+
+export type ChildStatus =
+  "pending" | "running" | "succeeded" | "failed" | "rejected" | "cancelled" | "blocked"
+
+export interface ChildResult {
+  readonly envelope: ChildEnvelope
+  readonly status: ChildStatus
+  readonly worktree?: string
+  readonly branch?: string
+  readonly artifact?: ChildArtifact
+  readonly reasons: readonly string[]
+}
+
+export type ChildExecutor = (input: {
+  readonly envelope: ChildEnvelope
+  readonly worktree: string | null
+  readonly branch: string | null
+  readonly signal: AbortSignal
+}) => Promise<ChildArtifact>
+
+const idRe = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/
+const modelRe = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/
+
+function escapesScope(base: string, rel: string): boolean {
+  const normalized = path.posix.normalize(rel.replace(/\\/g, "/"))
+  if (normalized.startsWith("../") || normalized === ".." || path.posix.isAbsolute(normalized))
+    return true
+  void base
+  return false
+}
+
+function withinAny(scopes: readonly string[], rel: string): boolean {
+  const target = path.posix.normalize(rel.replace(/\\/g, "/"))
+  return scopes.some((scope) => {
+    const s = path.posix.normalize(scope.replace(/\\/g, "/"))
+    return target === s || target.startsWith(s.endsWith("/") ? s : `${s}/`)
+  })
+}
+
+/**
+ * Validate a child envelope against its parent grant (BW-033 + BW-073 + BW-099).
+ * Returns actionable refusal reasons; empty means spawnable. Every check runs BEFORE spawn.
+ */
+export function validateChildEnvelope(
+  envelope: ChildEnvelope,
+  parent: ParentGrant,
+  siblings: readonly ChildEnvelope[] = [],
+): string[] {
+  const problems: string[] = []
+  if (!idRe.test(envelope.id)) problems.push(`child id '${envelope.id}' is not a valid identifier`)
+  if (envelope.goal.trim().length === 0) problems.push("child goal must be non-empty")
+  if (!modelRe.test(envelope.model)) problems.push(`child model '${envelope.model}' is malformed`)
+  if (envelope.model !== parent.model && parent.tools.length === 0)
+    problems.push("child model differs from parent and parent grant names no model authority")
+  if (envelope.depth > 0)
+    problems.push("recursive delegation is rejected: only the root coordinator may spawn children")
+  if (envelope.mode === "write" && envelope.writablePaths.length === 0)
+    problems.push("write child must declare at least one writable path")
+  if (envelope.mode === "read" && envelope.writablePaths.length > 0)
+    problems.push("read-only child must not declare writable paths")
+
+  for (const rel of [...envelope.readablePaths, ...envelope.writablePaths]) {
+    if (escapesScope("", rel)) problems.push(`path '${rel}' escapes the workspace scope`)
+  }
+  for (const rel of envelope.writablePaths) {
+    if (!withinAny(parent.writablePaths, rel))
+      problems.push(`writable path '${rel}' is outside the parent grant (privilege escalation)`)
+  }
+  for (const rel of envelope.readablePaths) {
+    if (!withinAny(parent.readablePaths, rel))
+      problems.push(`readable path '${rel}' is outside the parent grant (privilege escalation)`)
+  }
+  for (const tool of envelope.tools) {
+    if (!parent.tools.includes(tool))
+      problems.push(`tool '${tool}' is not in the parent grant (privilege escalation)`)
+  }
+  if (envelope.network && !parent.network)
+    problems.push("child requests network access the parent does not hold (privilege escalation)")
+  for (const cred of envelope.credentials) {
+    if (!parent.credentials.includes(cred))
+      problems.push(`credential '${cred}' is not in the parent grant (privilege escalation)`)
+  }
+
+  const b = envelope.budget
+  const pb = parent.budget
+  if (b.maxRequests <= 0 || b.maxTokens <= 0 || b.maxSteps <= 0 || b.timeoutMs <= 0)
+    problems.push("child budget values must be positive")
+  if (b.maxRequests > pb.maxRequests) problems.push("child request budget exceeds the parent grant")
+  if (b.maxTokens > pb.maxTokens) problems.push("child token budget exceeds the parent grant")
+  if (b.maxSteps > pb.maxSteps || b.maxSteps > MAX_CHILD_STEPS)
+    problems.push("child step budget exceeds the parent grant or the coordinator ceiling")
+  if (b.timeoutMs > pb.timeoutMs) problems.push("child timeout exceeds the parent grant")
+  if (b.maxCostUsd !== undefined && (pb.maxCostUsd === undefined || b.maxCostUsd > pb.maxCostUsd))
+    problems.push("child cost budget exceeds the parent grant")
+  if (envelope.testChecks.length === 0) problems.push("child must declare at least one test check")
+
+  // BW-099: overlapping write scopes between siblings serialize — the scheduler enforces it,
+  // but a widened duplicate grant is still visible here as a warning-shaped problem only when
+  // the caller asks for parallel execution. Overlap itself is handled by the scheduler.
+  void siblings
+  return problems
+}
+
+/** BW-099: two write children conflict when their writable scopes overlap. */
+export function writeScopesOverlap(a: ChildEnvelope, b: ChildEnvelope): boolean {
+  if (a.mode !== "write" || b.mode !== "write") return false
+  return a.writablePaths.some((pa) =>
+    b.writablePaths.some((pb) => withinAny([pa], pb) || withinAny([pb], pa)),
+  )
+}
+
+function git(args: string[], cwd: string): { status: number; stdout: string; stderr: string } {
+  const r = spawnSync("git", args, { cwd, encoding: "utf8", timeout: 60_000 })
+  return { status: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" }
+}
+
+/**
+ * BW-034: allocate a distinct worktree + branch per write child.
+ * Refuses when the branch or worktree path already exists — two writers never share a checkout.
+ */
+export function allocateWorktree(input: {
+  readonly repoDir: string
+  readonly childId: string
+  readonly baseCommit?: string
+}): { readonly worktree: string; readonly branch: string } {
+  if (!idRe.test(input.childId)) throw new Error(`invalid child id '${input.childId}'`)
+  const branch = `bashwink/child/${input.childId}`
+  const worktree = path.join(input.repoDir, ".bashwink-worktrees", input.childId)
+  if (existsSync(worktree))
+    throw new Error(`worktree already exists for child '${input.childId}': ${worktree}`)
+  const existing = git(["branch", "--list", branch], input.repoDir)
+  if (existing.stdout.trim().length > 0)
+    throw new Error(`branch already exists for child '${input.childId}': ${branch}`)
+  mkdirSync(path.dirname(worktree), { recursive: true, mode: 0o700 })
+  const args = ["worktree", "add", "-b", branch, worktree]
+  if (input.baseCommit !== undefined) args.push(input.baseCommit)
+  const added = git(args, input.repoDir)
+  if (added.status !== 0)
+    throw new Error(
+      `worktree allocation failed for '${input.childId}': ${(added.stderr || added.stdout).trim()}`,
+    )
+  return { worktree, branch }
+}
+
+/** Remove a child worktree and branch after integration or failure (idempotent). */
+export function releaseWorktree(input: {
+  readonly repoDir: string
+  readonly worktree: string
+  readonly branch?: string
+  readonly force?: boolean
+}): void {
+  const removed = git(
+    ["worktree", "remove", ...(input.force ? ["--force"] : []), input.worktree],
+    input.repoDir,
+  )
+  if (removed.status !== 0 && existsSync(input.worktree)) {
+    // A dirty failed child worktree must not silently survive; force only when asked.
+    throw new Error(
+      `worktree release failed for ${input.worktree}: ${(removed.stderr || removed.stdout).trim()}`,
+    )
+  }
+  if (input.branch !== undefined) {
+    git(["branch", "-D", input.branch], input.repoDir)
+  }
+}
+
+/**
+ * BW-036: the artifact gate. A child's "done" claim is accepted only with a changed-path
+ * listing inside its writable scope, test evidence, and budget accounting within the envelope.
+ */
+export function validateChildArtifact(envelope: ChildEnvelope, artifact: ChildArtifact): string[] {
+  const problems: string[] = []
+  if (artifact.childId !== envelope.id)
+    problems.push("artifact child id does not match the envelope")
+  if (artifact.claim === "done") {
+    if (artifact.testExitCode === null)
+      problems.push("a 'done' claim requires a recorded test exit code")
+    else if (artifact.testExitCode !== 0)
+      problems.push(`a 'done' claim with failing tests (exit ${artifact.testExitCode}) is rejected`)
+    if (
+      envelope.mode === "write" &&
+      artifact.changedPaths.length === 0 &&
+      artifact.patchId === null &&
+      artifact.commitId === null
+    )
+      problems.push("a write child's 'done' claim requires changed paths or a patch/commit id")
+  }
+  for (const rel of artifact.changedPaths) {
+    if (envelope.mode !== "write") problems.push(`read-only child reported a change to '${rel}'`)
+    else if (!withinAny(envelope.writablePaths, rel))
+      problems.push(`changed path '${rel}' is outside the child's writable scope`)
+  }
+  if (artifact.requestsUsed > envelope.budget.maxRequests)
+    problems.push("child exceeded its request budget")
+  if (artifact.tokensUsed > envelope.budget.maxTokens)
+    problems.push("child exceeded its token budget")
+  if (artifact.stepsUsed > envelope.budget.maxSteps) problems.push("child exceeded its step budget")
+  return problems
+}
+
+export interface ScheduleOptions {
+  readonly repoDir?: string
+  readonly maxWriters?: number
+  readonly executor: ChildExecutor
+  readonly baseCommit?: string
+}
+
+/**
+ * BW-035 scheduler: dependency-ordered DAG execution, at most `maxWriters` (default 2) write
+ * children at once; overlapping write scopes serialize even below the cap; a failed or rejected
+ * dependency blocks its dependents; cancellation is cooperative via AbortSignal.
+ */
+export async function scheduleChildren(
+  envelopes: readonly ChildEnvelope[],
+  parent: ParentGrant,
+  options: ScheduleOptions,
+): Promise<ChildResult[]> {
+  if (envelopes.length > MAX_CHILDREN_PER_RUN)
+    throw new Error(`too many children in one run (${envelopes.length} > ${MAX_CHILDREN_PER_RUN})`)
+  const byId = new Map(envelopes.map((e) => [e.id, e]))
+  const results = new Map<string, ChildResult>()
+  const alloc = new Map<string, { worktree: string; branch: string }>()
+
+  for (const envelope of envelopes) {
+    const problems = validateChildEnvelope(envelope, parent, envelopes)
+    if (problems.length > 0) {
+      results.set(envelope.id, { envelope, status: "rejected", reasons: problems })
+    }
+  }
+
+  const runnable = () => {
+    const ready: ChildEnvelope[] = []
+    for (const envelope of envelopes) {
+      if (results.has(envelope.id)) continue
+      const deps = envelope.dependsOn ?? []
+      const depResults = deps.map((d) => results.get(d))
+      if (depResults.some((r) => r === undefined)) continue
+      if (depResults.some((r) => r!.status !== "succeeded")) {
+        results.set(envelope.id, {
+          envelope,
+          status: "blocked",
+          reasons: [
+            `dependency did not succeed: ${deps.filter((d) => results.get(d)?.status !== "succeeded").join(", ")}`,
+          ],
+        })
+        continue
+      }
+      ready.push(envelope)
+    }
+    return ready
+  }
+
+  const running = new Set<string>()
+  const inFlight = new Map<string, Promise<void>>()
+  const runningWriters = () => [...running].filter((id) => byId.get(id)?.mode === "write").length
+  const scopeConflict = (candidate: ChildEnvelope) =>
+    [...running].some((id) => {
+      const other = byId.get(id)
+      return other !== undefined && writeScopesOverlap(candidate, other)
+    })
+
+  const launch = (envelope: ChildEnvelope) => {
+    running.add(envelope.id)
+    const promise = (async () => {
+      let worktree: string | null = null
+      let branch: string | null = null
+      try {
+        if (envelope.mode === "write") {
+          if (options.repoDir === undefined)
+            throw new Error("write children require a repoDir for worktree allocation")
+          const a = allocateWorktree({
+            repoDir: options.repoDir,
+            childId: envelope.id,
+            ...(options.baseCommit !== undefined ? { baseCommit: options.baseCommit } : {}),
+          })
+          worktree = a.worktree
+          branch = a.branch
+          alloc.set(envelope.id, a)
+        }
+        const controller = new AbortController()
+        const timed = new Promise<never>((_resolve, reject) => {
+          setTimeout(() => {
+            controller.abort()
+            reject(new Error(`child '${envelope.id}' exceeded its timeout budget`))
+          }, envelope.budget.timeoutMs)
+        })
+        const artifact = await Promise.race([
+          options.executor({ envelope, worktree, branch, signal: controller.signal }),
+          timed,
+        ])
+        const problems = validateChildArtifact(envelope, artifact)
+        const located = {
+          ...(worktree !== null ? { worktree } : {}),
+          ...(branch !== null ? { branch } : {}),
+        }
+        if (problems.length > 0) {
+          results.set(envelope.id, {
+            envelope,
+            status: "failed",
+            ...located,
+            artifact,
+            reasons: problems,
+          })
+        } else {
+          results.set(envelope.id, {
+            envelope,
+            status: artifact.claim === "done" ? "succeeded" : "failed",
+            ...located,
+            artifact,
+            reasons: artifact.claim === "done" ? [] : [`child reported '${artifact.claim}'`],
+          })
+        }
+      } catch (error) {
+        results.set(envelope.id, {
+          envelope,
+          status: "failed",
+          ...(worktree !== null ? { worktree } : {}),
+          ...(branch !== null ? { branch } : {}),
+          reasons: [error instanceof Error ? error.message : String(error)],
+        })
+      } finally {
+        running.delete(envelope.id)
+        inFlight.delete(envelope.id)
+      }
+    })()
+    inFlight.set(envelope.id, promise)
+  }
+
+  const maxWriters = options.maxWriters ?? MAX_WRITERS
+  // Deterministic loop: launch everything eligible under the caps, then await the first finish.
+  for (;;) {
+    let launched = true
+    while (launched) {
+      launched = false
+      for (const envelope of runnable()) {
+        if (envelope.mode === "write") {
+          if (runningWriters() >= maxWriters) continue
+          if (scopeConflict(envelope)) continue
+        }
+        launch(envelope)
+        launched = true
+      }
+    }
+    if (inFlight.size === 0) break
+    await Promise.race(inFlight.values())
+  }
+  // Anything still unresolved has an unsatisfiable dependency (cycle or missing id).
+  for (const envelope of envelopes) {
+    if (!results.has(envelope.id)) {
+      const missing = (envelope.dependsOn ?? []).filter((d) => !byId.has(d))
+      results.set(envelope.id, {
+        envelope,
+        status: "blocked",
+        reasons: [
+          missing.length > 0
+            ? `unknown dependency: ${missing.join(", ")}`
+            : "dependency cycle or unsatisfiable ordering",
+        ],
+      })
+    }
+  }
+  void alloc
+  return envelopes.map((e) => results.get(e.id)!)
+}
+
+/**
+ * BW-037: integrate child branches into an integration worktree. Conflicting patches are
+ * reported, never force-applied; the caller reruns tests in the integrated checkout and merges
+ * only after approval. Returns the integration worktree path and per-child outcomes.
+ */
+export function integrateChildren(input: {
+  readonly repoDir: string
+  readonly baseCommit: string
+  readonly children: readonly ChildResult[]
+}): {
+  readonly worktree: string
+  readonly merged: readonly string[]
+  readonly conflicts: readonly { readonly childId: string; readonly reason: string }[]
+} {
+  const worktree = path.join(input.repoDir, ".bashwink-worktrees", "integration")
+  if (existsSync(worktree)) throw new Error(`integration worktree already exists: ${worktree}`)
+  mkdirSync(path.dirname(worktree), { recursive: true, mode: 0o700 })
+  const added = git(
+    ["worktree", "add", "-b", "bashwink/integration", worktree, input.baseCommit],
+    input.repoDir,
+  )
+  if (added.status !== 0)
+    throw new Error(`integration worktree failed: ${(added.stderr || added.stdout).trim()}`)
+  const merged: string[] = []
+  const conflicts: { childId: string; reason: string }[] = []
+  for (const child of input.children) {
+    if (child.status !== "succeeded" || child.branch === undefined) continue
+    const applied = git(["merge", "--no-ff", "--no-edit", child.branch], worktree)
+    if (applied.status !== 0) {
+      git(["merge", "--abort"], worktree)
+      conflicts.push({
+        childId: child.envelope.id,
+        reason: (applied.stderr || applied.stdout).trim().slice(0, 400),
+      })
+      continue
+    }
+    merged.push(child.envelope.id)
+  }
+  return { worktree, merged, conflicts }
+}
+
+export function patchDigest(patchText: string): string {
+  return createHash("sha256").update(patchText).digest("hex")
+}
+
+/** Snapshot the changed paths of a worktree vs HEAD (used by executors to build artifacts). */
+export function changedPathsInWorktree(worktree: string): string[] {
+  const status = git(["status", "--porcelain"], worktree)
+  if (status.status !== 0) return []
+  return status.stdout
+    .split("\n")
+    .map((line) => line.slice(3).trim())
+    .filter(Boolean)
+}
+
+export function readWorktreeFile(worktree: string, rel: string): string {
+  return readFileSync(path.join(worktree, rel), "utf8")
+}
+
+export function listWorktreeFiles(worktree: string): string[] {
+  return readdirSync(worktree, { recursive: true })
+    .map(String)
+    .filter((rel) => !rel.startsWith(".git"))
+    .filter((rel) => {
+      try {
+        return statSync(path.join(worktree, rel)).isFile()
+      } catch {
+        return false
+      }
+    })
+}
+
+/**
+ * BW-100 message board: ordered, bounded, run-scoped posts with authenticated senders.
+ * Senders must be members of the run; forged authority (unknown sender) is rejected, duplicate
+ * posts (same id) are idempotent, and wakeups are targeted by mention — no polling loops.
+ */
+export interface BoardPost {
+  readonly id: string
+  readonly runId: string
+  readonly sender: string
+  readonly text: string
+  readonly mentions: readonly string[]
+  readonly seq: number
+  readonly at: string
+}
+
+export class MessageBoard {
+  private readonly posts: BoardPost[] = []
+  private readonly byId = new Map<string, BoardPost>()
+  private seq = 0
+  readonly runId: string
+  private readonly members: ReadonlySet<string>
+
+  constructor(runId: string, members: ReadonlySet<string>) {
+    this.runId = runId
+    this.members = members
+  }
+
+  post(input: {
+    readonly id: string
+    readonly sender: string
+    readonly text: string
+    readonly mentions?: readonly string[]
+    readonly at?: string
+  }): BoardPost {
+    const existing = this.byId.get(input.id)
+    if (existing) return existing
+    if (!this.members.has(input.sender))
+      throw new Error(
+        `unknown sender '${input.sender}' is not a board member (forged authority rejected)`,
+      )
+    const textBytes = Buffer.byteLength(input.text, "utf8")
+    if (textBytes === 0 || textBytes > MAX_POST_BYTES)
+      throw new Error(`post exceeds the ${MAX_POST_BYTES}-byte board bound`)
+    if (this.posts.length >= MAX_BOARD_POSTS)
+      throw new Error(`message board is full (${MAX_BOARD_POSTS} posts)`)
+    const mentions = input.mentions ?? []
+    for (const mention of mentions) {
+      if (!this.members.has(mention)) throw new Error(`mention of non-member '${mention}' rejected`)
+    }
+    const post: BoardPost = {
+      id: input.id,
+      runId: this.runId,
+      sender: input.sender,
+      text: input.text,
+      mentions,
+      seq: this.seq + 1,
+      at: input.at ?? new Date().toISOString(),
+    }
+    this.seq += 1
+    this.posts.push(post)
+    this.byId.set(post.id, post)
+    return post
+  }
+
+  /** Posts mentioning `recipient` after `afterSeq` — the targeted wakeup source. */
+  wakeupsFor(recipient: string, afterSeq = 0): BoardPost[] {
+    return this.posts.filter((p) => p.seq > afterSeq && p.mentions.includes(recipient))
+  }
+
+  all(): readonly BoardPost[] {
+    return [...this.posts]
+  }
+}

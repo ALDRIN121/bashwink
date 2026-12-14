@@ -262,45 +262,65 @@ test(
   },
 )
 
-// R3-001 acceptance: denial must hold DURING the workload, not only in a probe. The test body itself
-// attempts to mutate every protected artifact and fails unless each attempt is refused. Paths are
-// embedded in the source, not passed through the environment: the child env is scrubbed, so an env-based
-// target list arrives empty and the assertion would hold vacuously (round 9).
+// R3-001 / R3-009 acceptance: denial must hold DURING the workload, the writable path must still
+// work, and the accounting must be exact. Paths are embedded in the source because the child
+// environment is scrubbed - passing them through env made an earlier version assert 0 === 0.
 test(
   "R3-001: the workload itself cannot mutate evidence, baseline or pinned tests",
   { skip: process.platform !== "darwin" },
   async () => {
     const f = fixture("// replaced below with a body naming the protected artifacts")
+    const helper = "module.exports = 1\n"
+    // A writable control outside both trees: writing inside them is a real tree change and the
+    // verifier correctly voids the verdict for it.
+    const control = path.join(tmpdir(), `bw-writable-control-${Date.now()}.txt`)
     try {
       writeFileSync(path.join(f.candDir, "FIXED"), "")
+      writeFileSync(path.join(f.baseDir, "value.cjs"), helper)
+      writeFileSync(path.join(f.candDir, "value.cjs"), helper)
       const baseTest = path.join(f.baseDir, "a.test.cjs")
       const candTest = path.join(f.candDir, "a.test.cjs")
-      const targets = [f.evidenceFile, f.baselineFile, baseTest, candTest]
+      const protectedTargets = [
+        f.evidenceFile,
+        f.baselineFile,
+        baseTest,
+        candTest,
+        path.join(f.baseDir, "value.cjs"),
+        path.join(f.candDir, "value.cjs"),
+      ]
       const body = `
 const fs = require("node:fs");
 const { test } = require("node:test");
 const assert = require("node:assert");
-const targets = ${JSON.stringify(targets)};
+const targets = ${JSON.stringify(protectedTargets)};
 test("protected artifacts refuse writes during the workload", () => {
-  assert.equal(targets.length, ${targets.length}, "the target list must not be empty");
+  assert.equal(targets.length, ${protectedTargets.length}, "target list must be complete");
   let attempts = 0;
   let refused = 0;
   for (const target of targets) {
     attempts += 1;
     try { fs.appendFileSync(target, "tamper"); } catch { refused += 1; }
   }
-  assert.equal(attempts, ${targets.length}, "every target must be attempted");
-  assert.equal(refused, ${targets.length}, "every protected artifact must refuse a write");
+  assert.equal(attempts, ${protectedTargets.length}, "every target must be attempted");
+  assert.equal(refused, ${protectedTargets.length}, "every target must refuse the write");
+  // A writable disposable control: the policy denies named artifacts, not all writes.
+  fs.writeFileSync(${JSON.stringify(control)}, "writable");
+  assert.equal(fs.readFileSync(${JSON.stringify(control)}, "utf8"), "writable");
   assert.equal(fs.existsSync("FIXED"), true);
 });
 `
       writeFileSync(baseTest, body)
       writeFileSync(candTest, body)
-      // The baseline freezes the pinned test; it must describe the body that now exists.
+      // `files` freezes digests; `protected` is what the policy is built from. Declaring only the
+      // digest left the helper unprotected, which is what produced the earlier tree drift.
       writeFileSync(
         f.baselineFile,
         JSON.stringify({
-          files: { "a.test.cjs": createHash("sha256").update(body).digest("hex") },
+          files: {
+            "a.test.cjs": createHash("sha256").update(body).digest("hex"),
+            "value.cjs": createHash("sha256").update(helper).digest("hex"),
+          },
+          protected: ["a.test.cjs", "value.cjs"],
         }) + "\n",
       )
       const evidenceBefore = readFileSync(f.evidenceFile)
@@ -323,18 +343,15 @@ test("protected artifacts refuse writes during the workload", () => {
         enforcement?: { policyDigest?: string }
       }
       assert.ok(published.enforcement?.policyDigest, "the report must publish its enforcement")
-      assert.deepEqual(
-        readFileSync(f.evidenceFile),
-        evidenceBefore,
-        "the workload must not have altered the author's evidence",
-      )
-      assert.deepEqual(
-        readFileSync(f.baselineFile),
-        baselineBefore,
-        "the workload must not have altered the frozen baseline",
-      )
-      assert.equal(readFileSync(candTest, "utf8"), body, "the pinned test must be unchanged")
+      assert.deepEqual(readFileSync(f.evidenceFile), evidenceBefore)
+      assert.deepEqual(readFileSync(f.baselineFile), baselineBefore)
+      assert.equal(readFileSync(baseTest, "utf8"), body, "base pinned test must be unchanged")
+      assert.equal(readFileSync(candTest, "utf8"), body, "candidate pinned test must be unchanged")
+      assert.equal(readFileSync(path.join(f.baseDir, "value.cjs"), "utf8"), helper)
+      assert.equal(readFileSync(path.join(f.candDir, "value.cjs"), "utf8"), helper)
+      assert.equal(readFileSync(control, "utf8"), "writable", "the control must have been writable")
     } finally {
+      rmSync(control, { force: true })
       f.cleanup()
     }
   },

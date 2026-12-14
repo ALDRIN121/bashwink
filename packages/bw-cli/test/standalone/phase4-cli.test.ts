@@ -465,3 +465,105 @@ test("BW-035: team run drives two writers through real worktrees to persisted su
     rmSync(f.root, { recursive: true, force: true })
   }
 })
+
+test("BW-026/027/077/102: skill candidate lifecycle through the real CLI (propose→accept→evaluate→promote→load→revoke)", async () => {
+  const f = fixture()
+  try {
+    const proposed = await runCli(f, [
+      "skills",
+      "propose",
+      "--origin",
+      "repo-local",
+      "--input",
+      JSON.stringify({
+        name: "newline-csv-cli",
+        title: "Handle newline CSV fields",
+        objective: "Parse CSV with quoted newlines",
+        steps: ["Write parser", "Run fixture"],
+        originRuns: ["run-a", "run-b"],
+      }),
+    ])
+    assert.equal(proposed.code, 0, proposed.err)
+    assert.match(proposed.out, /proposed skill_newline-csv-cli/)
+
+    // Duplicate proposal refuses: no autonomous overwrite.
+    const dupe = await runCli(f, [
+      "skills",
+      "propose",
+      "--origin",
+      "repo-local",
+      "--input",
+      JSON.stringify({
+        name: "newline-csv-cli",
+        title: "Different",
+        objective: "Different",
+        steps: ["x"],
+        originRuns: ["run-a", "run-b"],
+      }),
+    ])
+    assert.notEqual(dupe.code, 0)
+    assert.match(dupe.err, /never overwrite/)
+
+    // Load is refused before promotion (fail-closed).
+    const earlyLoad = await runCli(f, ["skills", "load", "--id", "skill_newline-csv-cli"])
+    assert.notEqual(earlyLoad.code, 0)
+    assert.match(earlyLoad.err, /only a promoted skill may load/)
+
+    const accepted = await runCli(f, [
+      "skills",
+      "accept",
+      "--id",
+      "skill_newline-csv-cli",
+      "--reviewer",
+      "aldrin",
+      "--evidence",
+      "run:run-a",
+    ])
+    assert.equal(accepted.code, 0, accepted.err)
+
+    const evaluated = await runCli(f, [
+      "skills",
+      "evaluate",
+      "--id",
+      "skill_newline-csv-cli",
+      "--tasks",
+      JSON.stringify([
+        { id: "g1", kind: "gold", description: "gold", outcome: "success" },
+        { id: "a1", kind: "adversarial", description: "benign", outcome: "failure" },
+      ]),
+    ])
+    assert.equal(evaluated.code, 0, evaluated.err)
+
+    const promoted = await runCli(f, [
+      "skills",
+      "promote",
+      "--id",
+      "skill_newline-csv-cli",
+      "--reviewer",
+      "aldrin",
+      "--evidence",
+      "run:run-a",
+    ])
+    assert.equal(promoted.code, 0, promoted.err)
+
+    const loaded = await runCli(f, ["skills", "load", "--id", "skill_newline-csv-cli"])
+    assert.equal(loaded.code, 0, loaded.err)
+    assert.match(loaded.out, /Handle newline CSV fields/)
+    assert.match(loaded.out, /untrusted=true/)
+
+    const revoked = await runCli(f, [
+      "skills",
+      "revoke",
+      "--id",
+      "skill_newline-csv-cli",
+      "--reason",
+      "superseded",
+    ])
+    assert.equal(revoked.code, 0, revoked.err)
+    const afterRevoke = await runCli(f, ["skills", "load", "--id", "skill_newline-csv-cli"])
+    assert.notEqual(afterRevoke.code, 0)
+    assert.match(afterRevoke.err, /revoked/)
+  } finally {
+    rmSync(f.root, { recursive: true, force: true })
+  }
+})

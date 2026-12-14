@@ -71,6 +71,11 @@ import {
   type SharedBudget,
 } from "./phase4-support.ts"
 import { RunLedger } from "./run-ledger.ts"
+import { SkillCandidateStore } from "./skill-store.ts"
+import { ToolTrustStore } from "./tool-trust.ts"
+import { classifySkillTrust } from "./skill-proposals.ts"
+import type { SkillOrigin } from "./skill-proposals.ts"
+import type { EvalTask } from "./skill-evaluation.ts"
 import type { ProgramRunRecord } from "./execute-code.ts"
 import type { StandaloneConfig } from "./types.ts"
 
@@ -836,7 +841,195 @@ async function handleSkills(
       return 1
     }
   }
-  io.writeError("usage: bashwink skills audit|review ...\n")
+  // BW-026/027/077/102: durable candidate store (propose -> accept -> evaluate
+  // -> promote -> load-for-use; revoke/delete for rollback).
+  if (
+    sub === "propose" ||
+    sub === "list" ||
+    sub === "show" ||
+    sub === "accept" ||
+    sub === "evaluate" ||
+    sub === "promote" ||
+    sub === "revoke" ||
+    sub === "delete" ||
+    sub === "load"
+  ) {
+    return handleSkillStore(sub, args, ctx, io)
+  }
+  // BW-072: enforced fingerprint trust at load time (approve pins a digest;
+  // check-load refuses changed/untrusted tools).
+  if (sub === "approve" || sub === "check-load") {
+    return handleToolTrust(sub, args, ctx, io)
+  }
+  io.writeError(
+    "usage: bashwink skills audit|review|propose|list|show|accept|evaluate|promote|revoke|delete|load|approve|check-load ...\n",
+  )
+  return 2
+}
+
+function toolTrust(ctx: Phase4CliContext): ToolTrustStore {
+  return new ToolTrustStore(ToolTrustStore.fileFor(ctx.dataDir))
+}
+
+async function handleToolTrust(
+  sub: string,
+  args: readonly string[],
+  ctx: Phase4CliContext,
+  io: Phase4CliIO,
+): Promise<number> {
+  const dir = readFlag(args, "--dir")
+  const name = readFlag(args, "--name")
+  const kindRaw = readFlag(args, "--kind") ?? "skill"
+  if (!dir || !name || (kindRaw !== "skill" && kindRaw !== "mcp")) {
+    io.writeError(
+      `usage: bashwink skills ${sub} --dir <toolDir> --name <name> [--kind skill|mcp] [--by <approver>]\n`,
+    )
+    return 2
+  }
+  const kind = kindRaw as "skill" | "mcp"
+  const absDir = path.resolve(ctx.cwd, dir)
+  const store = toolTrust(ctx)
+  try {
+    if (sub === "approve") {
+      const by = readFlag(args, "--by") ?? ""
+      const record = store.approve({ name, kind, dir: absDir, approvedBy: by })
+      io.write(
+        `approved ${name} (${kind}) digest=${record.approvedDigest.slice(0, 16)} by ${record.approvedBy}\n`,
+      )
+      return 0
+    }
+    const decision = store.decideLoad({ name, kind, dir: absDir })
+    io.write(`${JSON.stringify(decision, null, 2)}\n`)
+    io.write(`allowed: ${decision.allowed}\n`)
+    if (!decision.allowed) {
+      try {
+        store.assertLoadable({ name, kind, dir: absDir })
+      } catch (error) {
+        io.writeError(`${error instanceof Error ? error.message : String(error)}\n`)
+      }
+    }
+    return decision.allowed ? 0 : 1
+  } catch (error) {
+    io.writeError(`${error instanceof Error ? error.message : String(error)}\n`)
+    return 1
+  }
+}
+
+function skillStore(ctx: Phase4CliContext): SkillCandidateStore {
+  return new SkillCandidateStore(path.join(ctx.dataDir, "phase4", "skills"))
+}
+
+function readSkillJsonFlag(args: readonly string[], flag: string): unknown {
+  const raw = readFlag(args, flag)
+  if (raw === undefined) throw new Error(`${flag} is required`)
+  return JSON.parse(raw) as unknown
+}
+
+async function handleSkillStore(
+  sub: string,
+  args: readonly string[],
+  ctx: Phase4CliContext,
+  io: Phase4CliIO,
+): Promise<number> {
+  const store = skillStore(ctx)
+  try {
+    if (sub === "list") {
+      io.write(
+        `${JSON.stringify(
+          store.list().map((c) => ({
+            id: c.id,
+            state: c.state,
+            origin: c.proposal.origin,
+            trust: classifySkillTrust(c.proposal.origin),
+            reviewed: c.proposal.trust === "reviewed",
+            digest: c.contentDigest.slice(0, 16),
+          })),
+          null,
+          2,
+        )}\n`,
+      )
+      return 0
+    }
+    if (sub === "propose") {
+      const originRaw = readFlag(args, "--origin") ?? "repo-local"
+      if (
+        originRaw !== "local-verified" &&
+        originRaw !== "repo-local" &&
+        originRaw !== "external"
+      ) {
+        io.writeError("--origin must be local-verified|repo-local|external\n")
+        return 2
+      }
+      const origin = originRaw as SkillOrigin
+      const input = readSkillJsonFlag(args, "--input") as {
+        name: string
+        title: string
+        objective: string
+        steps: readonly string[]
+        prerequisites?: readonly string[]
+        caveats?: readonly string[]
+        originRuns: readonly string[]
+      }
+      const record = store.create({ ...input, origin })
+      io.write(`proposed ${record.id} (state=${record.state}, trust=${record.proposal.trust})\n`)
+      return 0
+    }
+    const id = readFlag(args, "--id")
+    if (!id) {
+      io.writeError(`usage: bashwink skills ${sub} --id <candidate-id> ...\n`)
+      return 2
+    }
+    if (sub === "show") {
+      const record = store.get(id)
+      if (record === undefined) {
+        io.writeError(`unknown skill candidate '${id}'\n`)
+        return 1
+      }
+      io.write(`${JSON.stringify(record, null, 2)}\n`)
+      return 0
+    }
+    if (sub === "accept" || sub === "promote") {
+      const reviewer = readFlag(args, "--reviewer") ?? ""
+      const evidence = readRepeated(args, "--evidence")
+      const record =
+        sub === "accept"
+          ? store.accept(id, { reviewer, evidence })
+          : store.promote(id, { reviewer, evidence })
+      io.write(
+        `${sub === "accept" ? "accepted" : "promoted"} ${record.id} (state=${record.state})\n`,
+      )
+      return 0
+    }
+    if (sub === "evaluate") {
+      const tasks = readSkillJsonFlag(args, "--tasks") as readonly EvalTask[]
+      const report = store.evaluate(id, tasks)
+      io.write(`${JSON.stringify(report, null, 2)}\n`)
+      return report.decision === "promote-candidate" ? 0 : 1
+    }
+    if (sub === "revoke") {
+      const reason = readFlag(args, "--reason") ?? ""
+      const record = store.revoke(id, reason)
+      io.write(`revoked ${record.id}: ${record.revokedReason ?? ""}\n`)
+      return 0
+    }
+    if (sub === "delete") {
+      store.delete(id)
+      io.write(`deleted ${id}\n`)
+      return 0
+    }
+    if (sub === "load") {
+      const loaded = store.loadForUse(id)
+      io.write(`${loaded.content}`)
+      io.write(
+        `[skill ${id} digest=${loaded.digest.slice(0, 16)} trust=${loaded.trust} untrusted=true]\n`,
+      )
+      return 0
+    }
+  } catch (error) {
+    io.writeError(`${error instanceof Error ? error.message : String(error)}\n`)
+    return 1
+  }
+  io.writeError(`usage: bashwink skills ${sub} ...\n`)
   return 2
 }
 

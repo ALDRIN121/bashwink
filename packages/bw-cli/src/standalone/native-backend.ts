@@ -10,7 +10,7 @@
  * It is not a general-purpose security boundary for arbitrary hostile code, and it is not the
  * qualified program runner BW-098 requires.
  */
-import { spawn } from "node:child_process"
+import { spawn, spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import {
   existsSync,
@@ -399,12 +399,92 @@ async function executeSandboxed(
   signal: AbortSignal,
 ): Promise<CommandRunResult> {
   const { executePreparedCommand } = await import("./tools.ts")
-  return await executePreparedCommand(sandboxedCommand(request, options.policyPath), config, {
-    timeoutMs: options.timeoutMs ?? 2_147_483_647,
-    signal,
-    ...(options.baseEnv !== undefined ? { baseEnv: options.baseEnv } : {}),
-    ...(options.activeSecret !== undefined ? { activeSecret: options.activeSecret } : {}),
-  })
+  // BW-032: `killProcessTree` reaches only the child's process group; a detached descendant
+  // (its own session) survives it and, once the workload exits, is reparented to pid 1 — after
+  // which no post-hoc ancestry sweep can find it. Track the subtree DURING the run instead:
+  // poll `ps` every 100ms, record every pid descending from this run's sandbox root (scoped by
+  // the exact policy path in argv), and SIGKILL any survivor before returning.
+  const tracker =
+    process.platform === "darwin" ? new DescendantTracker(options.policyPath) : undefined
+  tracker?.sample()
+  const sampler = tracker === undefined ? undefined : setInterval(() => tracker.sample(), 100)
+  sampler?.unref()
+  try {
+    return await executePreparedCommand(sandboxedCommand(request, options.policyPath), config, {
+      timeoutMs: options.timeoutMs ?? 2_147_483_647,
+      signal,
+      ...(options.baseEnv !== undefined ? { baseEnv: options.baseEnv } : {}),
+      ...(options.activeSecret !== undefined ? { activeSecret: options.activeSecret } : {}),
+    })
+  } finally {
+    if (sampler !== undefined) clearInterval(sampler)
+    tracker?.sample()
+    tracker?.reap()
+  }
+}
+
+interface ProcessRow {
+  readonly pid: number
+  readonly ppid: number
+  readonly command: string
+}
+
+function listProcesses(): ProcessRow[] {
+  try {
+    const listing = spawnSync("ps", ["-axo", "pid,ppid,command"], { encoding: "utf8" })
+    if (listing.status !== 0 || !listing.stdout) return []
+    return listing.stdout
+      .split("\n")
+      .map((line) => /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line))
+      .filter((m): m is RegExpExecArray => m !== null)
+      .map((m) => ({ pid: Number(m[1]), ppid: Number(m[2]), command: m[3]! }))
+  } catch {
+    return []
+  }
+}
+
+class DescendantTracker {
+  readonly seen = new Set<number>()
+  readonly policyPath: string
+  constructor(policyPath: string) {
+    this.policyPath = policyPath
+  }
+
+  sample(): void {
+    const rows = listProcesses()
+    // Roots: our direct children (the sandbox-exec launcher execs the workload in place, so the
+    // workload IS our child and its argv no longer carries the policy path — matching argv alone
+    // catches only a launcher that has not exec'd yet), plus anything carrying the policy path
+    // (a second generation still under a launcher), plus descendants of pids already seen (a
+    // detached grandchild is reparented to pid 1 when its parent dies; `seen` survives that).
+    const roots = new Set<number>()
+    for (const row of rows) {
+      if (row.pid === process.pid) continue
+      if (row.ppid === process.pid || row.command.includes(this.policyPath)) roots.add(row.pid)
+    }
+    let grew = true
+    while (grew) {
+      grew = false
+      for (const row of rows) {
+        if ((roots.has(row.ppid) || this.seen.has(row.ppid)) && !roots.has(row.pid)) {
+          roots.add(row.pid)
+          grew = true
+        }
+      }
+    }
+    for (const pid of roots) this.seen.add(pid)
+  }
+
+  reap(): void {
+    for (const pid of this.seen) {
+      if (pid === process.pid) continue
+      try {
+        process.kill(pid, "SIGKILL")
+      } catch {
+        // already exited
+      }
+    }
+  }
 }
 
 /** Creates a disposable work/scratch pair for a probe. The caller owns removal. */

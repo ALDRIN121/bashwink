@@ -319,6 +319,63 @@ export class SkillCandidateStore {
     }
   }
 
+  /**
+   * BW-102: retention is explicit. A candidate is created only when the
+   * caller asserts the program passed `reviewGeneratedProgram` (candidate=
+   * true) AND ran sandboxed to a clean exit. The store records the review
+   * digest + run evidence pointers; no automatic promotion ever happens —
+   * accept/evaluate/promote remain separate reviewed acts.
+   */
+  createFromProgram(input: {
+    readonly name: string
+    readonly title: string
+    readonly objective: string
+    readonly steps: readonly string[]
+    readonly programText: string
+    readonly reviewDigest: string
+    readonly runRef: string
+    readonly originRuns: readonly string[]
+  }): SkillCandidateRecord {
+    if (input.reviewDigest.trim() === "")
+      throw new Error("program candidate requires a review digest")
+    if (input.runRef.trim() === "")
+      throw new Error("program candidate requires a sandboxed run reference")
+    const record = this.create({
+      name: input.name,
+      title: input.title,
+      objective: input.objective,
+      steps: input.steps,
+      origin: "local-verified",
+      originRuns: input.originRuns,
+    })
+    const enriched: SkillCandidateRecord = {
+      ...record,
+      proposal: {
+        ...record.proposal,
+        prerequisites: [
+          ...(record.proposal.prerequisites ?? []),
+          `program-review: ${input.reviewDigest}`,
+          `sandboxed-run: ${input.runRef}`,
+          `program-sha256: ${sha256HexDigest(input.programText)}`,
+        ],
+      },
+    }
+    this.mutate((data) => ({
+      version: 1,
+      candidates: data.candidates.map((c) => (c.id === record.id ? enriched : c)),
+    }))
+    return enriched
+  }
+
+  /** Rollback helper: restore the latest non-revoked promoted record for a name prefix. */
+  rollbackTarget(namePrefix: string): SkillCandidateRecord | undefined {
+    const promoted = this.load().candidates.filter(
+      (c) => c.state === "promoted" && c.proposal.name.startsWith(namePrefix),
+    )
+    return promoted.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0]
+  }
+
+  /** BW-102: release an evaluation record is retained only via evaluate(); deletion is explicit. */
   trustOf(record: SkillCandidateRecord): SkillTrust {
     return classifySkillTrust(record.proposal.origin)
   }

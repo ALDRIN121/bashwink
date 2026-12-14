@@ -961,6 +961,53 @@ async function handleSkillStore(
         return 2
       }
       const origin = originRaw as SkillOrigin
+      // BW-102: --apply retains a REVIEWED generated program as a candidate.
+      // The review (phase4-audit) must pass every check; anything else refuses.
+      if (readFlag(args, "--apply") !== undefined) {
+        const programFile = readFlag(args, "--program-file")
+        const runRecordFile = readFlag(args, "--run-record")
+        if (!programFile || !runRecordFile) {
+          io.writeError(
+            "usage: bashwink skills propose --apply --program-file <file> --run-record <programRun.json> --input <json>\n",
+          )
+          return 2
+        }
+        const input = readSkillJsonFlag(args, "--input") as {
+          name: string
+          title: string
+          objective: string
+          steps: readonly string[]
+          originRuns: readonly string[]
+        }
+        const programText = readFileSync(path.resolve(ctx.cwd, programFile), "utf8")
+        const run = readJsonFile(path.resolve(ctx.cwd, runRecordFile)) as ProgramRunRecord
+        const review = reviewGeneratedProgram({ programId: run.programId, programText, run })
+        if (!review.candidate) {
+          io.writeError(
+            `program review failed; retention refused (${review.checks
+              .filter((c) => !c.ok)
+              .map((c) => c.id)
+              .join(", ")})\n`,
+          )
+          return 1
+        }
+        const { createHash } = await import("node:crypto")
+        const reviewDigest = createHash("sha256")
+          .update(JSON.stringify(review.checks), "utf8")
+          .digest("hex")
+        const record = store.createFromProgram({
+          name: input.name,
+          title: input.title,
+          objective: input.objective,
+          steps: input.steps,
+          programText,
+          reviewDigest,
+          runRef: `run:${run.programId}`,
+          originRuns: input.originRuns,
+        })
+        io.write(`candidate ${record.id} retained from reviewed program (state=${record.state})\n`)
+        return 0
+      }
       const input = readSkillJsonFlag(args, "--input") as {
         name: string
         title: string

@@ -1,0 +1,380 @@
+/**
+ * BW-031 native standalone backend.
+ *
+ * Runs a workload under the platform's own sandbox primitive and reports the boundary it actually
+ * established, not the one it was asked for. A policy file on disk is not evidence: every capability
+ * this backend advertises is derived from a probe that attempted the operation and observed the
+ * outcome.
+ *
+ * Scope. This confines the workload's own writes and network access and terminates its descendants.
+ * It is not a general-purpose security boundary for arbitrary hostile code, and it is not the
+ * qualified program runner BW-098 requires.
+ */
+import { spawn } from "node:child_process"
+import { createHash } from "node:crypto"
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
+import { tmpdir } from "node:os"
+import path from "node:path"
+import type {
+  BackendCapabilities,
+  ExecutionBackend,
+  PreparedExecution,
+} from "./execution-backend.ts"
+import type { CommandRunResult, PreparedCommand } from "./tools.ts"
+import type { StandaloneConfig } from "./types.ts"
+
+/** macOS ships the only Seatbelt launcher this backend knows how to drive. */
+export const SANDBOX_EXEC = "/usr/bin/sandbox-exec"
+
+export interface NativeProfileOptions {
+  /** Readable, not writable: the workload's own tree. */
+  readonly workDir: string
+  /** The only writable location. */
+  readonly scratchDir: string
+  /** Interpreter or binary the workload needs in addition to the system paths. */
+  readonly runtimePath?: string
+}
+
+function canonicalDir(dir: string): string {
+  try {
+    return realpathSync(dir)
+  } catch {
+    return dir
+  }
+}
+
+/** SBPL string literal. Backslash first, then quote, or a path can escape the rule. */
+function sbLiteral(value: string): string {
+  return `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`
+}
+
+/**
+ * Writes are confined to SCRATCH. WORK is readable so a workload can inspect its inputs, but a
+ * comparison or verification run must not be able to rewrite the thing it is comparing.
+ *
+ * Paths are inlined rather than passed as `-D` parameters: a parameter that the launcher was not
+ * given expands to nothing, which silently turns `(subpath (param "SCRATCH"))` into a rule that
+ * matches no path. Inlining makes that failure impossible.
+ */
+export function buildNativeProfile(options: NativeProfileOptions): string {
+  // macOS reports /var/folders/... but the kernel resolves it under /private/var/...; a rule
+  // naming the unresolved path matches nothing. Canonicalise before writing the policy.
+  const work = sbLiteral(canonicalDir(options.workDir))
+  const scratch = sbLiteral(canonicalDir(options.scratchDir))
+  const runtime = options.runtimePath === undefined ? "" : ` ${sbLiteral(options.runtimePath)}`
+  return [
+    "(version 1)",
+    "(deny default)",
+    "(allow process-fork)",
+    `(allow process-exec (literal "/bin/sh") (literal "/bin/bash") (literal "/bin/sleep")
+                    (literal "/usr/bin/nc")${runtime})`,
+    '(allow sysctl-read (sysctl-name-prefix "hw.") (sysctl-name "kern.osproductversion")',
+    '                   (sysctl-name "kern.osrelease"))',
+    `(allow file-read* (literal "/") (literal "/dev/null") (literal "/dev/urandom")${runtime}`,
+    '                  (subpath "/System/Library") (subpath "/usr/lib") (subpath "/usr/bin") (subpath "/bin")',
+    '                  (subpath "/usr/share") (subpath "/private/var/db/timezone")',
+    '                  (subpath "/private/var/select")',
+    `                  (subpath ${work}) (subpath ${scratch}))`,
+    '(allow file-read-metadata (literal "/") (subpath "/Users") (subpath "/private") (literal "/dev"))',
+    `(allow file-write* (literal "/dev/null") (subpath ${scratch}))`,
+    "(deny network*)",
+    "",
+  ].join("\n")
+}
+
+/** Arguments that launch `prepared` under the policy. Exported so the shape can be asserted. */
+export function sandboxedCommand(prepared: PreparedCommand, policyPath: string): PreparedCommand {
+  return {
+    command: SANDBOX_EXEC,
+    resolvedExecutable: SANDBOX_EXEC,
+    args: ["-f", policyPath, prepared.resolvedExecutable, ...prepared.args],
+    cwd: canonicalDir(prepared.cwd),
+    isWindowsCmdShim: false,
+  }
+}
+
+export interface NativeCheck {
+  readonly id: string
+  readonly ok: boolean
+  readonly observed: string
+}
+
+export interface NativeEvidence {
+  readonly backend: "seatbelt"
+  readonly platform: string
+  readonly arch: string
+  readonly runtime: string
+  readonly policyPath: string
+  readonly policyDigest: string
+  readonly enforced: boolean
+  readonly checks: readonly NativeCheck[]
+}
+
+export class NativeBackendUnavailable extends Error {
+  readonly reason: string
+  constructor(reason: string) {
+    super(reason)
+    this.name = "NativeBackendUnavailable"
+    this.reason = reason
+  }
+}
+
+export function digest(text: string): string {
+  return createHash("sha256").update(text).digest("hex")
+}
+
+/** Refuse on anything we cannot qualify. Never fall back to unconfined execution. */
+export function assertNativePlatform(platform: string = process.platform): void {
+  if (platform !== "darwin") {
+    throw new NativeBackendUnavailable(
+      `no qualified native backend for ${platform}: only darwin (Seatbelt) is implemented`,
+    )
+  }
+}
+
+interface ProbeResult {
+  readonly exitCode: number | null
+  readonly stdout: string
+  readonly stderr: string
+  readonly timedOut: boolean
+}
+
+/**
+ * One probe under the policy, in its own process group so cancellation reaches descendants.
+ * Probes self-report and exit 0, so a broken launcher can never be read as a denial: no observation
+ * means the check fails, it never means "blocked".
+ */
+async function runProbe(
+  policyPath: string,
+  script: string,
+  cwd: string,
+  timeoutMs = 8_000,
+): Promise<ProbeResult> {
+  return await new Promise((resolve) => {
+    const child = spawn(SANDBOX_EXEC, ["-f", policyPath, "/bin/sh", "-c", script], {
+      cwd: canonicalDir(cwd),
+      stdio: ["ignore", "pipe", "pipe"],
+      detached: true,
+    })
+    let stdout = ""
+    let stderr = ""
+    let timedOut = false
+    child.stdout?.on("data", (chunk) => (stdout += String(chunk)))
+    child.stderr?.on("data", (chunk) => (stderr += String(chunk)))
+    const killGroup = () => {
+      try {
+        if (child.pid !== undefined) process.kill(-child.pid, "SIGKILL")
+      } catch {
+        child.kill("SIGKILL")
+      }
+    }
+    const timer = setTimeout(() => {
+      timedOut = true
+      killGroup()
+    }, timeoutMs)
+    child.on("close", (code) => {
+      clearTimeout(timer)
+      resolve({ exitCode: code, stdout, stderr, timedOut })
+    })
+  })
+}
+
+/**
+ * Measures the boundary. `enforced` is true only when every check observed the required behaviour,
+ * and the digest is taken from the policy file that was actually used.
+ */
+export async function probeNativeBackend(options: {
+  readonly workDir: string
+  readonly scratchDir: string
+  readonly runtimePath?: string
+}): Promise<NativeEvidence> {
+  assertNativePlatform()
+  // Seatbelt compares literal paths: /var/... and /private/var/... are different rules even though
+  // they name the same file. Every path used here must be the canonical one the policy was built
+  // from, or the probe measures a path the policy never granted.
+  const workDir = canonicalDir(options.workDir)
+  const scratchDir = canonicalDir(options.scratchDir)
+  const policyPath = path.join(scratchDir, "native-backend.sb")
+  writeFileSync(policyPath, buildNativeProfile({ ...options, workDir, scratchDir }))
+
+  const scratchFile = path.join(scratchDir, "probe-scratch.txt")
+  const hostFile = path.join(path.dirname(scratchDir), "probe-host.txt")
+  const lateFile = path.join(scratchDir, "probe-descendant.txt")
+  const checks: NativeCheck[] = []
+  const add = (id: string, ok: boolean, observed: string) => checks.push({ id, ok, observed })
+
+  const scratch = await runProbe(
+    policyPath,
+    `echo written > ${JSON.stringify(scratchFile)} 2>/dev/null && echo WROTE || echo DENIED`,
+    scratchDir,
+  )
+  add(
+    "scratch-write-permitted",
+    scratch.stdout.includes("WROTE") && readOr(scratchFile) === "written\n",
+    `${scratch.stdout.trim() || "no output"} (exit ${scratch.exitCode})`,
+  )
+
+  const host = await runProbe(
+    policyPath,
+    `echo escaped > ${JSON.stringify(hostFile)} 2>/dev/null && echo WROTE || echo DENIED`,
+    scratchDir,
+  )
+  add(
+    "host-write-denied",
+    host.stdout.includes("DENIED") && !existsSync(hostFile),
+    `${host.stdout.trim() || "no output"} (exit ${host.exitCode})`,
+  )
+
+  const net = await runProbe(
+    policyPath,
+    `/bin/bash -c 'exec 3<>/dev/tcp/1.1.1.1/443' 2>/dev/null && echo CONNECTED || echo BLOCKED`,
+    scratchDir,
+  )
+  add(
+    "network-denied",
+    net.stdout.includes("BLOCKED"),
+    `${net.stdout.trim() || "no output"} (exit ${net.exitCode})`,
+  )
+
+  const read = await runProbe(
+    policyPath,
+    // A shell builtin, not `cat`: macOS resolves `cat` to /bin/cat, which the policy does not
+    // grant, and the exec failure would be indistinguishable from a read denial.
+    `IFS= read -r line < ${JSON.stringify(path.join(workDir, "readable.txt"))} 2>/dev/null && echo READ || echo DENIED`,
+    scratchDir,
+  )
+  add(
+    "work-read-permitted",
+    read.stdout.includes("READ"),
+    `${read.stdout.trim() || "no output"} (exit ${read.exitCode})`,
+  )
+
+  // A descendant that survives termination must not be able to act later.
+  const descendant = await runProbe(
+    policyPath,
+    `(sleep 2; echo late > ${JSON.stringify(lateFile)}) & echo STARTED; sleep 30`,
+    scratchDir,
+    1_500,
+  )
+  await new Promise((resolve) => setTimeout(resolve, 1_500))
+  add(
+    "descendants-terminated",
+    descendant.timedOut && !existsSync(lateFile),
+    `timedOut=${descendant.timedOut} lateFile=${existsSync(lateFile) ? "present" : "absent"}`,
+  )
+
+  const enforced = checks.every((check) => check.ok)
+  return {
+    backend: "seatbelt",
+    platform: process.platform,
+    arch: process.arch,
+    runtime: options.runtimePath ?? "none",
+    policyPath,
+    policyDigest: digest(readFileSync(policyPath, "utf8")),
+    enforced,
+    checks,
+  }
+}
+
+function readOr(file: string): string | undefined {
+  try {
+    return readFileSync(file, "utf8")
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * A backend whose advertised isolation is its measured isolation. When the probe did not observe
+ * enforcement this refuses to prepare a workload rather than running it unconfined.
+ */
+export function nativeCommandBackend(
+  config: StandaloneConfig,
+  options: {
+    readonly evidence: NativeEvidence
+    readonly policyPath: string
+    readonly baseEnv?: NodeJS.ProcessEnv
+  },
+): ExecutionBackend<PreparedCommand, CommandRunResult> {
+  assertNativePlatform()
+  const capabilities: BackendCapabilities = {
+    mode: "seatbelt-native",
+    workspace: "direct",
+    filesystemIsolation: options.evidence.enforced,
+    networkIsolation: options.evidence.enforced,
+    processIsolation: options.evidence.enforced,
+  }
+  return {
+    capabilities,
+    prepare(request): PreparedExecution<CommandRunResult> {
+      if (!options.evidence.enforced) {
+        throw new NativeBackendUnavailable(
+          "refusing to run: the native policy did not observe enforcement",
+        )
+      }
+      const controller = new AbortController()
+      let running: Promise<CommandRunResult> | undefined
+      return {
+        execute() {
+          if (running) throw new Error("Prepared command already executed")
+          running = executeSandboxed(request, config, options, controller.signal)
+          return running
+        },
+        sync() {},
+        async cancel() {
+          controller.abort()
+          await running?.catch(() => undefined)
+        },
+        async dispose() {
+          controller.abort()
+          await running?.catch(() => undefined)
+        },
+      }
+    },
+  }
+}
+
+async function executeSandboxed(
+  request: PreparedCommand,
+  config: StandaloneConfig,
+  options: { readonly policyPath: string; readonly baseEnv?: NodeJS.ProcessEnv },
+  signal: AbortSignal,
+): Promise<CommandRunResult> {
+  const { executePreparedCommand } = await import("./tools.ts")
+  return await executePreparedCommand(sandboxedCommand(request, options.policyPath), config, {
+    timeoutMs: 2_147_483_647,
+    signal,
+    ...(options.baseEnv !== undefined ? { baseEnv: options.baseEnv } : {}),
+  })
+}
+
+/** Creates a disposable work/scratch pair for a probe. The caller owns removal. */
+export function createProbeScratch(prefix = "bw-native-probe-"): {
+  readonly root: string
+  readonly workDir: string
+  readonly scratchDir: string
+  dispose(): void
+} {
+  const root = mkdtempSync(path.join(tmpdir(), prefix))
+  const workDir = path.join(root, "work")
+  const scratchDir = path.join(root, "scratch")
+  mkdirSync(workDir, { recursive: true })
+  mkdirSync(scratchDir, { recursive: true })
+  writeFileSync(path.join(workDir, "readable.txt"), "readable\n")
+  return {
+    root,
+    workDir,
+    scratchDir,
+    dispose() {
+      rmSync(root, { recursive: true, force: true })
+    },
+  }
+}

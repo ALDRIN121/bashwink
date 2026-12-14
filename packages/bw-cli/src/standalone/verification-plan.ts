@@ -127,6 +127,10 @@ export interface VerificationPlanInput {
   readonly confinement?: {
     readonly protectedTargets: readonly string[]
     readonly scratchDir: string
+    /** A policy the caller already built and probed over the full protected set. When supplied the
+     *  comparison runs under these exact bytes instead of building a second policy beside them. */
+    readonly policyPath?: string
+    readonly evidence?: EnforcementEvidence
   }
   /** The exact command tokens to run in each tree (no shell). */
   readonly command: readonly string[]
@@ -561,7 +565,6 @@ export async function compareVerificationTrees(
   // Prove enforcement once, under the exact policy both runs will use, before dispatching either.
   let confinement: AppliedConfinement | undefined
   if (input.confinement !== undefined) {
-    const targets = verifyPolicyTargets(input.confinement.protectedTargets)
     const refuse = (reasons: readonly string[]) => ({
       version: 1 as const,
       classification: "inconclusive" as const,
@@ -572,31 +575,39 @@ export async function compareVerificationTrees(
       candidate: absent("candidate", testBytesDigest),
       reasons: [...reasons],
     })
-    if (!targets.ok) {
-      return refuse([
-        "verifier confinement refused: protected targets are not resolvable",
-        ...targets.problems,
-      ])
-    }
-    // One policy file governs the comparison AND the probe. A disposable canary is added to it so
-    // enforcement can be measured without aiming a write at the author's real artifacts. The digest
-    // therefore attests the bytes the comparison actually runs under (round 6).
-    const policyPath = path.join(input.confinement.scratchDir, "verifier-confinement.sb")
-    const canary = {
-      protectedFile: path.join(input.confinement.scratchDir, "policy-canary.jsonl"),
-      scratchFile: path.join(input.confinement.scratchDir, "policy-scratch.txt"),
-    }
+    let policyPath: string
     let evidence: EnforcementEvidence
-    try {
-      writeFileSync(
-        policyPath,
-        buildPolicy([...targets.canonical, canonicalPolicyPath(canary.protectedFile).path]),
-      )
-      evidence = probeEnforcement(targets.canonical, { policyPath, canary })
-    } catch (error) {
-      return refuse([
-        `verifier confinement refused: policy could not be written (${String(error)})`,
-      ])
+    if (input.confinement.policyPath !== undefined && input.confinement.evidence !== undefined) {
+      // Round 8: one policy governs the comparison and the verdict. Building a second one here
+      // would make the digest describe bytes nobody executed.
+      policyPath = input.confinement.policyPath
+      evidence = input.confinement.evidence
+    } else {
+      const targets = verifyPolicyTargets(input.confinement.protectedTargets)
+      if (!targets.ok) {
+        return refuse([
+          "verifier confinement refused: protected targets are not resolvable",
+          ...targets.problems,
+        ])
+      }
+      // One policy file governs the comparison AND the probe. A disposable canary is added to it so
+      // enforcement can be measured without aiming a write at the author's real artifacts.
+      policyPath = path.join(input.confinement.scratchDir, "verifier-confinement.sb")
+      const canary = {
+        protectedFile: path.join(input.confinement.scratchDir, "policy-canary.jsonl"),
+        scratchFile: path.join(input.confinement.scratchDir, "policy-scratch.txt"),
+      }
+      try {
+        writeFileSync(
+          policyPath,
+          buildPolicy([...targets.canonical, canonicalPolicyPath(canary.protectedFile).path]),
+        )
+        evidence = probeEnforcement(targets.canonical, { policyPath, canary })
+      } catch (error) {
+        return refuse([
+          `verifier confinement refused: policy could not be written (${String(error)})`,
+        ])
+      }
     }
     if (!evidence.enforced) {
       const failed = evidence.checks.filter((c) => !c.ok).map((c) => `${c.name}: ${c.detail}`)

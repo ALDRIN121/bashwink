@@ -229,15 +229,26 @@ test(
       })
       assert.equal(report.verdict, "pass", JSON.stringify(report.findings))
 
-      // The policy the comparison ran under must exist and must name the evidence it protects.
-      const policyPath = path.join(f.verifierDir, "confinement", "verifier-native.sb")
-      assert.ok(existsSync(policyPath), "the production path must write the policy it enforces")
-      const policy = readFileSync(policyPath, "utf8")
+      // The verdict must carry the enforcement it relied on, and that digest must describe the
+      // policy file on disk - the same bytes the comparison executed under.
+      const enforcement = (report as { enforcement?: { policyPath: string; policyDigest: string } })
+        .enforcement
+      assert.ok(enforcement, "the published verdict must record its enforcement evidence")
+      const policy = readFileSync(enforcement.policyPath, "utf8")
+      assert.equal(
+        enforcement.policyDigest,
+        createHash("sha256").update(policy).digest("hex"),
+        "the digest must hash the policy that ran",
+      )
       // This policy denies writes to named artifacts; network is out of its scope.
       assert.match(policy, /\(deny file-write\*/)
       assert.ok(
         policy.includes(realpathSync(f.evidenceFile)),
         "the policy must protect the author's evidence, not a fixture beside it",
+      )
+      assert.ok(
+        report.comparisons.length > 0,
+        "the evidence must come from a dispatched comparison",
       )
     } finally {
       f.cleanup()

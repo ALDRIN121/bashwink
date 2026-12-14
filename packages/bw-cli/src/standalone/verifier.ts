@@ -556,6 +556,12 @@ export interface IndependentVerificationInput {
    * capped at `unverified` and never attaches as an acceptance pass.
    */
   readonly capability?: VerifierCapability
+  /**
+   * Test-only: simulate a host where the native policy cannot be enforced, so the refusal path is
+   * exercisable on a capable machine. It can only make the verifier more restrictive; it never
+   * enables execution.
+   */
+  readonly simulateUnenforceableHost?: boolean
   readonly mode?: "acceptance" | "diagnostic"
   /**
    * BW-095 production path: an explicit check plan (declared + generated
@@ -760,60 +766,6 @@ export async function runIndependentVerification(
   // state (T062-01 remains unproven), and a diagnostic run may still execute
   // comparisons whose verdict can never be a pass.
   const diagnosticOnly = input.mode === "diagnostic"
-  // Baseline entries and plan test paths are relative to the tree they came from; a policy can only
-  // name absolute, resolvable paths.
-  const resolveTarget = (target: string, dir: string) =>
-    path.isAbsolute(target) ? target : path.join(dir, target)
-  const isolationTargets = [
-    input.evidenceFile,
-    ...(input.baselineFile !== undefined ? [input.baselineFile] : []),
-    ...frozenProtectedPaths.map((target) => resolveTarget(target, input.baseDir)),
-  ].filter((target) => target.trim() !== "")
-  // Round 6: the production path defaulted to an incapable capability and never supplied
-  // confinement, so `verify-confined` was the only confined path. The capability is now measured
-  // here, before dispatch, against a policy built over the real protected targets. A caller override
-  // remains available for tests; it is never the default.
-  let nativeEvidence: EnforcementEvidence | undefined
-  let confinementScratch: string | undefined
-  if (input.capability === undefined && isolationTargets.length > 0) {
-    try {
-      const scratchRoot = path.join(input.verifierDir, "confinement")
-      mkdirSync(scratchRoot, { recursive: true })
-      // Seatbelt matches literal paths, so the canary must be named exactly as the policy names it.
-      const scratch = realpathSync(scratchRoot)
-      const policyPath = path.join(scratch, "verifier-native.sb")
-      const canary = {
-        protectedFile: path.join(scratch, "policy-canary.jsonl"),
-        scratchFile: path.join(scratch, "policy-scratch.txt"),
-      }
-      writeFileSync(
-        policyPath,
-        buildPolicy([
-          ...isolationTargets.map((target) => canonicalPolicyPath(target).path),
-          canonicalPolicyPath(canary.protectedFile).path,
-        ]),
-      )
-      const measured = probeEnforcement(isolationTargets, { policyPath, canary })
-      // A refusal here is not fatal: without enforcement the run falls through to the incapable
-      // capability and the pre-dispatch refusal below, which is the honest state.
-      if (measured.enforced) {
-        nativeEvidence = measured
-        confinementScratch = scratch
-      }
-    } catch {
-      nativeEvidence = undefined
-    }
-  }
-  const capability =
-    input.capability ??
-    (nativeEvidence !== undefined
-      ? { source: "seatbelt-native", protectedWritePrevention: true, osIsolation: true }
-      : localVerifierCapability())
-  if (!capability.protectedWritePrevention && !diagnosticOnly) {
-    return unverifiedReport([
-      `restricted verifier backend '${capability.source}' cannot enforce protection of author evidence, the frozen baseline or pinned tests; acceptance-capable verification refused with zero dispatch (T062-01 unproven)`,
-    ])
-  }
   // R3-004 (round-1 tightening): an unbound verification can produce
   // diagnostic comparisons but can NEVER earn an acceptance pass. Without a
   // selected run there is nothing to attribute the verdict to.
@@ -902,12 +854,76 @@ export async function runIndependentVerification(
   const effectiveProtected: string[] = [
     ...new Set([...frozenProtectedPaths, ...derivedClosure.files]),
   ].filter((p) => !changedInScope.has(p))
-  const plans = allPlans.slice(0, maxComparisons)
+
   const comparisonResults: {
     criterionId: string
     classification: ComparisonClassification
     testPath: string
   }[] = []
+  const plans = allPlans.slice(0, maxComparisons)
+  // R3-001 (round 8): ONE policy for the whole run. It is built over the full protected set - author
+  // evidence, frozen baseline, the derived dependency closure, and every plan's tests in both trees -
+  // and probed before any dispatch. The comparison executes under these exact bytes, so the digest
+  // describes the policy that ran rather than a second file built beside it.
+  const resolveTarget = (target: string, dir: string) =>
+    path.isAbsolute(target) ? target : path.join(dir, target)
+  const isolationTargets = [
+    input.evidenceFile,
+    ...(input.baselineFile !== undefined ? [input.baselineFile] : []),
+    ...effectiveProtected.map((target) => resolveTarget(target, input.baseDir)),
+    ...plans.flatMap((plan) => [
+      ...plan.testPaths.map((target) => resolveTarget(target, plan.baseDir)),
+      ...plan.testPaths.map((target) => resolveTarget(target, plan.candidateDir)),
+    ]),
+  ].filter((target) => target.trim() !== "")
+  let evidence: EnforcementEvidence | undefined
+  let confinementScratch: string | undefined
+  let confinementPolicy: string | undefined
+  if (isolationTargets.length > 0 && input.simulateUnenforceableHost !== true) {
+    try {
+      const scratchRoot = path.join(input.verifierDir, "confinement")
+      mkdirSync(scratchRoot, { recursive: true })
+      // Seatbelt matches literal paths, so the canary must be named exactly as the policy names it.
+      const scratch = realpathSync(scratchRoot)
+      confinementPolicy = path.join(scratch, "verifier-native.sb")
+      const canary = {
+        protectedFile: path.join(scratch, "policy-canary.jsonl"),
+        scratchFile: path.join(scratch, "policy-scratch.txt"),
+      }
+      writeFileSync(
+        confinementPolicy,
+        buildPolicy([
+          ...isolationTargets.map((target) => canonicalPolicyPath(target).path),
+          canonicalPolicyPath(canary.protectedFile).path,
+        ]),
+      )
+      const measured = probeEnforcement(isolationTargets, { policyPath: confinementPolicy, canary })
+      if (measured.enforced) {
+        evidence = measured
+        confinementScratch = scratch
+      }
+    } catch {
+      evidence = undefined
+      confinementPolicy = undefined
+    }
+  }
+  // A caller-declared capability is never a substitute for measured enforcement: it can name a
+  // backend, but only the probe can establish that the policy held.
+  const capability =
+    evidence !== undefined
+      ? { source: "seatbelt-native", protectedWritePrevention: true, osIsolation: true }
+      : (input.capability ?? localVerifierCapability())
+  if (!capability.protectedWritePrevention && !diagnosticOnly) {
+    return unverifiedReport([
+      `restricted verifier backend '${capability.source}' cannot enforce protection of author evidence, the frozen baseline or pinned tests; acceptance-capable verification refused with zero dispatch (T062-01 unproven)`,
+    ])
+  }
+  if (evidence === undefined && input.capability?.protectedWritePrevention === true) {
+    preflight.push(
+      "caller-declared verifier capability was not corroborated by any measured enforcement; acceptance cannot be earned on a declaration",
+    )
+  }
+
   for (const plan of plans) {
     const cmp = await compareVerificationTrees({
       testPath: plan.testPath,
@@ -924,15 +940,15 @@ export async function runIndependentVerification(
       ...(input.env !== undefined ? { env: input.env } : {}),
       ...(input.signal !== undefined ? { signal: input.signal } : {}),
       ...(input.paths !== undefined ? { paths: input.paths } : {}),
-      ...(nativeEvidence !== undefined && confinementScratch !== undefined
+      ...(evidence !== undefined &&
+      confinementScratch !== undefined &&
+      confinementPolicy !== undefined
         ? {
             confinement: {
-              protectedTargets: [
-                ...isolationTargets,
-                ...plan.testPaths.map((target) => resolveTarget(target, plan.baseDir)),
-                ...plan.testPaths.map((target) => resolveTarget(target, plan.candidateDir)),
-              ],
+              protectedTargets: isolationTargets,
               scratchDir: confinementScratch,
+              policyPath: confinementPolicy,
+              evidence,
             },
           }
         : {}),
@@ -972,7 +988,7 @@ export async function runIndependentVerification(
         : `diagnostic comparison only: backend '${capability.source}' cannot enforce protected-artifact separation, so this report can never earn an acceptance pass (T062-01 unproven)`,
     )
   }
-  return runIndependentCheck({
+  const checked = runIndependentCheck({
     evidenceFile: input.evidenceFile,
     ...(input.baselineFile !== undefined ? { baselineFile: input.baselineFile } : {}),
     verifierDir: input.verifierDir,
@@ -998,4 +1014,24 @@ export async function runIndependentVerification(
         : {}),
     },
   })
+  // Round 8: the enforcement evidence was discarded, so a published verdict carried no record of
+  // the policy that produced it. The digest now travels with the verdict it justified.
+  return {
+    ...checked,
+    report: {
+      ...checked.report,
+      ...(evidence !== undefined
+        ? {
+            enforcement: {
+              enforced: evidence.enforced,
+              policyPath: confinementPolicy,
+              policyDigest: evidence.policyDigest,
+              mechanism: evidence.mechanism,
+              protectedPaths: evidence.protectedPaths,
+              checks: evidence.checks,
+            },
+          }
+        : {}),
+    },
+  }
 }

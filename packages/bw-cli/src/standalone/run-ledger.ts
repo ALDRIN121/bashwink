@@ -32,6 +32,8 @@ import {
   openSync,
   readFileSync,
   renameSync,
+  rmSync,
+  statSync,
   writeSync,
 } from "node:fs"
 import path from "node:path"
@@ -94,6 +96,30 @@ export interface ReserveResult {
   readonly ok: boolean
   readonly reservation?: ReservationRecord
   readonly reason?: string
+  /**
+   * R4-003: true when this call id was already dispatched (terminal state) —
+   * the caller must reconcile the existing effect, never re-dispatch it.
+   */
+  readonly alreadyDispatched?: boolean
+}
+
+function usageOf(
+  index: RunLedgerIndex,
+): ReservationAmount & { readonly reserved: number; readonly pending: number } {
+  let total = zeroAmount()
+  let reserved = 0
+  let pending = 0
+  for (const record of Object.values(index.reservations)) {
+    if (record.state === "released") continue
+    if (record.state === "settled" && record.settledActual !== undefined) {
+      total = addAmount(total, record.settledActual)
+    } else {
+      total = addAmount(total, record.reserved)
+      reserved += 1
+      if (record.state === "pending") pending += 1
+    }
+  }
+  return { ...total, reserved, pending }
 }
 
 function zeroAmount(): ReservationAmount {
@@ -168,11 +194,18 @@ export class RunLedger {
       },
       input.now ?? (() => new Date()),
     )
-    if (existsSync(RunLedger.indexPath(input.dir)))
-      throw new Error(
-        `run ledger already exists at ${RunLedger.indexPath(input.dir)} — use open() to resume`,
-      )
-    ledger.persist()
+    // R4-002: creation is a locked transaction too — two racing creators
+    // cannot both "succeed" and clobber each other.
+    ledger.acquireLock()
+    try {
+      if (existsSync(RunLedger.indexPath(input.dir)))
+        throw new Error(
+          `run ledger already exists at ${RunLedger.indexPath(input.dir)} — use open() to resume`,
+        )
+      ledger.persist()
+    } finally {
+      ledger.releaseLock()
+    }
     return ledger
   }
 
@@ -192,6 +225,72 @@ export class RunLedger {
     return existsSync(RunLedger.indexPath(dir))
   }
 
+  /**
+   * R4-002: cross-process transaction lock. Every read-modify-write takes an
+   * exclusive lock file (O_EXCL create), reloads the authoritative index from
+   * disk inside the lock, applies the mutation, and persists before releasing.
+   * Two handles in different processes can no longer both observe "free" and
+   * lose one another's update on rename. A lock older than 30s is stale
+   * (holder crashed mid-transaction) and is taken over.
+   */
+  private lockPath(): string {
+    return `${RunLedger.indexPath(this.dir)}.lock`
+  }
+
+  private acquireLock(): void {
+    const lock = this.lockPath()
+    const deadline = Date.now() + 10_000
+    for (;;) {
+      try {
+        const fd = openSync(lock, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600)
+        try {
+          writeSync(fd, `${process.pid}\n`, null, "utf8")
+          fsyncSync(fd)
+        } finally {
+          closeSync(fd)
+        }
+        return
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error
+        // Stale takeover ONLY on a positively observed old lock. A stat error
+        // (lock vanished mid-check) must never delete a live holder's lock —
+        // that would let two transactions interleave.
+        let stale = false
+        try {
+          stale = Date.now() - statSync(lock).mtimeMs > 30_000
+        } catch {
+          stale = false
+        }
+        if (stale) {
+          rmSync(lock, { force: true })
+          continue
+        }
+        if (Date.now() > deadline) throw new Error(`run ledger lock timeout: ${lock}`)
+        const end = Date.now() + 5
+        while (Date.now() < end) {
+          /* spin-wait 5ms slices; the holder's transaction is short */
+        }
+      }
+    }
+  }
+
+  private releaseLock(): void {
+    try {
+      rmSync(this.lockPath(), { force: true })
+    } catch {
+      /* lock already gone */
+    }
+  }
+
+  private reloadFromDisk(): void {
+    const file = RunLedger.indexPath(this.dir)
+    if (!existsSync(file)) return
+    const index = JSON.parse(readFileSync(file, "utf8")) as RunLedgerIndex
+    if (index.version !== 1)
+      throw new Error(`unsupported run-ledger version ${String(index.version)}`)
+    this.index = index
+  }
+
   private persist(): void {
     const tmp = `${RunLedger.indexPath(this.dir)}.tmp-${process.pid}-${Date.now()}`
     const fd = openSync(tmp, constants.O_CREAT | constants.O_WRONLY | constants.O_TRUNC, 0o600)
@@ -206,9 +305,15 @@ export class RunLedger {
   }
 
   private mutate(fn: (index: RunLedgerIndex) => RunLedgerIndex): void {
-    const next = fn(this.index)
-    this.index = { ...next, updatedAt: this.now().toISOString() }
-    this.persist()
+    this.acquireLock()
+    try {
+      this.reloadFromDisk()
+      const next = fn(this.index)
+      this.index = { ...next, updatedAt: this.now().toISOString() }
+      this.persist()
+    } finally {
+      this.releaseLock()
+    }
   }
 
   snapshot(): RunLedgerIndex {
@@ -217,25 +322,19 @@ export class RunLedger {
 
   /** Totals counting settled actuals, live reservations (upper bounds), and uncertain holds. */
   usage(): ReservationAmount & { readonly reserved: number; readonly pending: number } {
-    let total = zeroAmount()
-    let reserved = 0
-    let pending = 0
-    for (const record of Object.values(this.index.reservations)) {
-      if (record.state === "released") continue
-      if (record.state === "settled" && record.settledActual !== undefined) {
-        total = addAmount(total, record.settledActual)
-      } else {
-        total = addAmount(total, record.reserved)
-        reserved += 1
-        if (record.state === "pending") pending += 1
-      }
-    }
-    return { ...total, reserved, pending }
+    return usageOf(this.index)
   }
 
   /**
    * Durable admission: refuse anything that would over-commit the shared
    * budget. The reservation is on disk BEFORE the caller dispatches work.
+   *
+   * R4-002/R4-003: the admission check and the write happen inside ONE locked
+   * transaction against freshly reloaded state — two processes cannot both
+   * win the last unit. A replayed reserve for an already-terminal call
+   * (settled/released/uncertain) is NEVER reported as fresh admission:
+   * `alreadyDispatched` is set so the scheduler can reconcile instead of
+   * re-dispatching the effect.
    */
   reserve(input: {
     readonly actorId: string
@@ -247,45 +346,68 @@ export class RunLedger {
     if (input.callId.trim().length === 0) return { ok: false, reason: "call id must be non-empty" }
     const invalid = validateAmount(input.amount)
     if (invalid !== null) return { ok: false, reason: invalid }
-    const existing = this.index.reservations[input.callId]
-    if (existing !== undefined) {
-      if (sameAmount(existing.reserved, input.amount) && existing.actorId === input.actorId)
-        return { ok: true, reservation: existing }
-      return {
-        ok: false,
-        reason: `call id '${input.callId}' already reserved under a different amount or actor (replay refused)`,
+
+    let result: ReserveResult = { ok: false, reason: "uninitialized" }
+    this.mutate((index) => {
+      const existing = index.reservations[input.callId]
+      if (existing !== undefined) {
+        if (!sameAmount(existing.reserved, input.amount) || existing.actorId !== input.actorId) {
+          result = {
+            ok: false,
+            reason: `call id '${input.callId}' already reserved under a different amount or actor (replay refused)`,
+          }
+          return index
+        }
+        // Idempotent lookup — state decides dispatchability. Only a still-
+        // pending reservation may be (re)dispatched by this caller; terminal
+        // states mean the effect already happened (or was released).
+        result = {
+          ok: existing.state === "pending",
+          reservation: existing,
+          alreadyDispatched: existing.state !== "pending",
+          ...(existing.state !== "pending"
+            ? {
+                reason: `reservation '${input.callId}' is '${existing.state}' — effect already dispatched; reconcile, do not re-dispatch`,
+              }
+            : {}),
+        }
+        return index
       }
-    }
-    const now = this.usage()
-    const candidate = addAmount(now, input.amount)
-    const limits = this.index.limits
-    if (limits.maxRequests >= 0 && candidate.requests > limits.maxRequests)
-      return {
-        ok: false,
-        reason: `shared request budget would be over-committed (${now.requests} + ${input.amount.requests} > ${limits.maxRequests})`,
+      const now = usageOf(index)
+      const candidate = addAmount(now, input.amount)
+      const limits = index.limits
+      if (limits.maxRequests >= 0 && candidate.requests > limits.maxRequests) {
+        result = {
+          ok: false,
+          reason: `shared request budget would be over-committed (${now.requests} + ${input.amount.requests} > ${limits.maxRequests})`,
+        }
+        return index
       }
-    if (limits.maxTokens >= 0 && candidate.tokens > limits.maxTokens)
-      return {
-        ok: false,
-        reason: `shared token budget would be over-committed (${now.tokens} + ${input.amount.tokens} > ${limits.maxTokens})`,
+      if (limits.maxTokens >= 0 && candidate.tokens > limits.maxTokens) {
+        result = {
+          ok: false,
+          reason: `shared token budget would be over-committed (${now.tokens} + ${input.amount.tokens} > ${limits.maxTokens})`,
+        }
+        return index
       }
-    if (limits.maxCostUsd >= 0 && candidate.costUsd > limits.maxCostUsd)
-      return {
-        ok: false,
-        reason: `shared cost budget would be over-committed (${now.costUsd} + ${input.amount.costUsd} > ${limits.maxCostUsd})`,
+      if (limits.maxCostUsd >= 0 && candidate.costUsd > limits.maxCostUsd) {
+        result = {
+          ok: false,
+          reason: `shared cost budget would be over-committed (${now.costUsd} + ${input.amount.costUsd} > ${limits.maxCostUsd})`,
+        }
+        return index
       }
-    const record: ReservationRecord = {
-      callId: input.callId,
-      actorId: input.actorId,
-      reserved: { ...input.amount },
-      state: "pending",
-      createdAt: this.now().toISOString(),
-    }
-    this.mutate((index) => ({
-      ...index,
-      reservations: { ...index.reservations, [input.callId]: record },
-    }))
-    return { ok: true, reservation: record }
+      const record: ReservationRecord = {
+        callId: input.callId,
+        actorId: input.actorId,
+        reserved: { ...input.amount },
+        state: "pending",
+        createdAt: this.now().toISOString(),
+      }
+      result = { ok: true, reservation: record, alreadyDispatched: false }
+      return { ...index, reservations: { ...index.reservations, [input.callId]: record } }
+    })
+    return result
   }
 
   /**
@@ -294,63 +416,82 @@ export class RunLedger {
    * once is never double-counted or silently re-written.
    */
   settle(callId: string, actual: ReservationAmount): ReserveResult {
-    const existing = this.index.reservations[callId]
-    if (existing === undefined) return { ok: false, reason: `unknown reservation '${callId}'` }
     const invalid = validateAmount(actual)
     if (invalid !== null) return { ok: false, reason: invalid }
-    if (existing.state === "settled") {
-      if (existing.settledActual !== undefined && sameAmount(existing.settledActual, actual))
-        return { ok: true, reservation: existing }
-      return {
-        ok: false,
-        reason: `reservation '${callId}' already settled with different usage (replay refused)`,
+    let result: ReserveResult = { ok: false, reason: "uninitialized" }
+    this.mutate((index) => {
+      const existing = index.reservations[callId]
+      if (existing === undefined) {
+        result = { ok: false, reason: `unknown reservation '${callId}'` }
+        return index
       }
-    }
-    if (existing.state === "released")
-      return { ok: false, reason: `reservation '${callId}' was already released` }
-    if (
-      actual.requests > existing.reserved.requests ||
-      actual.tokens > existing.reserved.tokens ||
-      actual.costUsd > existing.reserved.costUsd
-    )
-      return {
-        ok: false,
-        reason: `settlement for '${callId}' exceeds its reservation — overrun must be refused, not booked`,
+      if (existing.state === "settled") {
+        result =
+          existing.settledActual !== undefined && sameAmount(existing.settledActual, actual)
+            ? { ok: true, reservation: existing }
+            : {
+                ok: false,
+                reason: `reservation '${callId}' already settled with different usage (replay refused)`,
+              }
+        return index
       }
-    const settled: ReservationRecord = {
-      ...existing,
-      state: "settled",
-      settledActual: { ...actual },
-      settledAt: this.now().toISOString(),
-    }
-    this.mutate((index) => ({
-      ...index,
-      reservations: { ...index.reservations, [callId]: settled },
-    }))
-    return { ok: true, reservation: settled }
+      if (existing.state === "released") {
+        result = { ok: false, reason: `reservation '${callId}' was already released` }
+        return index
+      }
+      if (
+        actual.requests > existing.reserved.requests ||
+        actual.tokens > existing.reserved.tokens ||
+        actual.costUsd > existing.reserved.costUsd
+      ) {
+        result = {
+          ok: false,
+          reason: `settlement for '${callId}' exceeds its reservation — overrun must be refused, not booked`,
+        }
+        return index
+      }
+      const settled: ReservationRecord = {
+        ...existing,
+        state: "settled",
+        settledActual: { ...actual },
+        settledAt: this.now().toISOString(),
+      }
+      result = { ok: true, reservation: settled }
+      return { ...index, reservations: { ...index.reservations, [callId]: settled } }
+    })
+    return result
   }
 
   /** Mark a reservation whose effect outcome is unknown. It keeps its hold. */
   markUncertain(callId: string, reason: string): ReserveResult {
-    const existing = this.index.reservations[callId]
-    if (existing === undefined) return { ok: false, reason: `unknown reservation '${callId}'` }
-    if (existing.state === "settled") return { ok: true, reservation: existing }
-    if (existing.state !== "pending")
-      return {
-        ok: false,
-        reason: `reservation '${callId}' is '${existing.state}', cannot mark uncertain`,
+    let result: ReserveResult = { ok: false, reason: "uninitialized" }
+    this.mutate((index) => {
+      const existing = index.reservations[callId]
+      if (existing === undefined) {
+        result = { ok: false, reason: `unknown reservation '${callId}'` }
+        return index
       }
-    const updated: ReservationRecord = {
-      ...existing,
-      state: "uncertain",
-      settledActual: { ...existing.reserved },
-    }
-    void reason
-    this.mutate((index) => ({
-      ...index,
-      reservations: { ...index.reservations, [callId]: updated },
-    }))
-    return { ok: true, reservation: updated }
+      if (existing.state === "settled") {
+        result = { ok: true, reservation: existing }
+        return index
+      }
+      if (existing.state !== "pending") {
+        result = {
+          ok: false,
+          reason: `reservation '${callId}' is '${existing.state}', cannot mark uncertain`,
+        }
+        return index
+      }
+      const updated: ReservationRecord = {
+        ...existing,
+        state: "uncertain",
+        settledActual: { ...existing.reserved },
+      }
+      void reason
+      result = { ok: true, reservation: updated }
+      return { ...index, reservations: { ...index.reservations, [callId]: updated } }
+    })
+    return result
   }
 
   /**
@@ -359,24 +500,35 @@ export class RunLedger {
    * this path, so a lost settlement can never double-spend the budget.
    */
   release(callId: string, confirmation: string): ReserveResult {
-    const existing = this.index.reservations[callId]
-    if (existing === undefined) return { ok: false, reason: `unknown reservation '${callId}'` }
     if (confirmation.trim().length === 0)
       return { ok: false, reason: "release requires a confirmation that the effect never happened" }
-    if (existing.state === "settled")
-      return { ok: false, reason: `cannot release settled reservation '${callId}'` }
-    if (existing.state === "uncertain")
-      return {
-        ok: false,
-        reason: `reservation '${callId}' is uncertain — its effect is unknown and its hold must stay`,
+    let result: ReserveResult = { ok: false, reason: "uninitialized" }
+    this.mutate((index) => {
+      const existing = index.reservations[callId]
+      if (existing === undefined) {
+        result = { ok: false, reason: `unknown reservation '${callId}'` }
+        return index
       }
-    if (existing.state === "released") return { ok: true, reservation: existing }
-    const updated: ReservationRecord = { ...existing, state: "released" }
-    this.mutate((index) => ({
-      ...index,
-      reservations: { ...index.reservations, [callId]: updated },
-    }))
-    return { ok: true, reservation: updated }
+      if (existing.state === "settled") {
+        result = { ok: false, reason: `cannot release settled reservation '${callId}'` }
+        return index
+      }
+      if (existing.state === "uncertain") {
+        result = {
+          ok: false,
+          reason: `reservation '${callId}' is uncertain — its effect is unknown and its hold must stay`,
+        }
+        return index
+      }
+      if (existing.state === "released") {
+        result = { ok: true, reservation: existing }
+        return index
+      }
+      const updated: ReservationRecord = { ...existing, state: "released" }
+      result = { ok: true, reservation: updated }
+      return { ...index, reservations: { ...index.reservations, [callId]: updated } }
+    })
+    return result
   }
 
   actorRecorder(actorId: string): EvidenceRecorder {

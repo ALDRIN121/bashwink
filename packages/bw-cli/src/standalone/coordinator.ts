@@ -87,6 +87,12 @@ export interface ChildArtifact {
   readonly requestsUsed: number
   readonly tokensUsed: number
   readonly stepsUsed: number
+  /**
+   * R4-005: measured USD cost actually spent. Absent means "unpriced" — the
+   * ledger refuses to book it as free under a hard cost cap; explicit 0 is a
+   * measurement (e.g. a local model), distinct from unknown.
+   */
+  readonly costUsd?: number
 }
 
 export type ChildStatus =
@@ -410,10 +416,17 @@ export async function scheduleChildren(
         },
       })
       if (!reservation.ok) {
+        // R4-003: a terminal-state replay means this child's effect already
+        // dispatched in a prior attempt — reconcile by refusing to dispatch
+        // again; the reservation's hold/settlement stands as recorded.
         results.set(envelope.id, {
           envelope,
           status: "rejected",
-          reasons: [`shared budget reservation refused: ${reservation.reason ?? "unknown"}`],
+          reasons: [
+            reservation.alreadyDispatched === true
+              ? `already dispatched in a prior attempt (${reservation.reason ?? "terminal reservation"}) — reconcile, re-dispatch refused`
+              : `shared budget reservation refused: ${reservation.reason ?? "unknown"}`,
+          ],
         })
         return
       }
@@ -474,14 +487,19 @@ export async function scheduleChildren(
         })
         // BW-097: settle from the artifact's measured usage. Settlement is
         // idempotent in the ledger, so a retried settle cannot double-count.
+        // R4-003: a refused settlement (e.g. overrun) is surfaced in the
+        // result, never silently booked or dropped.
+        const settlementProblems: string[] = []
         if (options.ledger !== undefined && reservationCallId !== null) {
-          options.ledger.settle(reservationCallId, {
+          const settled = options.ledger.settle(reservationCallId, {
             requests: artifact.requestsUsed,
             tokens: artifact.tokensUsed,
-            costUsd: 0,
+            costUsd: artifact.costUsd ?? 0,
           })
+          if (!settled.ok)
+            settlementProblems.push(`settlement refused: ${settled.reason ?? "unknown"}`)
         }
-        const problems = validateChildArtifact(envelope, artifact)
+        const problems = [...validateChildArtifact(envelope, artifact), ...settlementProblems]
         const located = {
           ...(worktree !== null ? { worktree } : {}),
           ...(branch !== null ? { branch } : {}),

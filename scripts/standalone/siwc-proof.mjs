@@ -45,14 +45,19 @@ function handOffToBrowser(url, noBrowser, signal) {
     manual()
   }
   if (!command) return failed()
-  execFile(command, args, { env, shell: false, windowsHide: true, timeout: 5000, signal }, (err) => {
-    if (signal.aborted) return
-    if (err) failed()
-    else
-      console.log(
-        "Opened your default browser. If it didn't appear, rerun with --no-browser for the link.",
-      )
-  })
+  execFile(
+    command,
+    args,
+    { env, shell: false, windowsHide: true, timeout: 5000, signal },
+    (err) => {
+      if (signal.aborted) return
+      if (err) failed()
+      else
+        console.log(
+          "Opened your default browser. If it didn't appear, rerun with --no-browser for the link.",
+        )
+    },
+  )
 }
 
 const rawArgs = process.argv.slice(2)
@@ -164,6 +169,8 @@ if (rawArgs.length === 0 || (rawArgs.length === 1 && rawArgs[0] === "--help")) {
               requests: result.requests,
               commands: result.commands.length,
               stopReason: result.stopReason,
+              proofSuccess: result.proofSuccess,
+              proofReason: result.proofReason,
               proofFileChanged: readFileSync(proofFile, "utf8") === "after\n",
               workspace,
               evidence: path.join(p.evidence, "evidence.jsonl"),
@@ -172,7 +179,7 @@ if (rawArgs.length === 0 || (rawArgs.length === 1 && rawArgs[0] === "--help")) {
             2,
           ),
         )
-        if (result.outcome !== "completed") process.exitCode = 1
+        if (!result.proofSuccess) process.exitCode = 1
       }
     } catch {
       // Do not expose provider, callback, token, or environment-derived exception text.

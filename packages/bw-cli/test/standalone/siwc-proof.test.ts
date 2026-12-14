@@ -20,7 +20,7 @@ import { paths } from "../../src/paths.ts"
 import { verifyEvidenceFile } from "../../src/standalone/security.ts"
 import { createRegistration } from "../../src/standalone/siwc-auth.ts"
 import { createResponsesAdapter, discoverModels } from "../../src/standalone/siwc-responses.ts"
-import { runProofTask, validateProofPolicy } from "../../src/standalone/siwc-proof.ts"
+import { assessProof, runProofTask, validateProofPolicy } from "../../src/standalone/siwc-proof.ts"
 import type { CompleteRequest } from "../../src/standalone/provider.ts"
 
 const NOW = 1_800_000_000
@@ -650,6 +650,10 @@ for (const approved of [true, false]) {
         },
       })
       assert.equal(approvals, 1, JSON.stringify(result))
+      // A completed conversation alone must not be reported as a successful edit proof.
+      const proof = result as typeof result & { proofSuccess: boolean; proofReason: string }
+      assert.equal(proof.proofSuccess, approved, JSON.stringify(result))
+      if (!approved) assert.equal(proof.proofReason, "edit_declined")
       assert.equal(
         readFileSync(path.join(workspace, "proof.txt"), "utf8"),
         approved ? "after\n" : "before\n",
@@ -661,6 +665,27 @@ for (const approved of [true, false]) {
       assert.ok(recorded.includes("edit_file"))
       assert.ok(!recorded.includes(f.token))
       assert.ok(!recorded.includes("code_verifier"))
+      if (approved) {
+        assert.equal(assessProof(result, workspace, evidence).proofSuccess, true)
+        writeFileSync(path.join(workspace, "proof.txt"), "unexpected\n")
+        assert.equal(
+          assessProof(result, workspace, evidence).proofReason,
+          "unexpected_file_contents",
+        )
+        writeFileSync(path.join(workspace, "proof.txt"), "after\n")
+        writeFileSync(evidence, recorded.replace("Updated proof.txt", "Altered proof.txt"))
+        assert.equal(assessProof(result, workspace, evidence).proofReason, "invalid_evidence")
+        writeFileSync(evidence, recorded)
+        const wrongRun = { ...result, runId: "different-run" }
+        assert.equal(assessProof(wrongRun, workspace, evidence).proofReason, "invalid_evidence")
+        const wrongTarget = {
+          ...result,
+          actions: result.actions!.map((a) => ({ ...a, target: "other.txt" })),
+        }
+        assert.equal(assessProof(wrongTarget, workspace, evidence).proofSuccess, false)
+        unlinkSync(evidence)
+        assert.equal(assessProof(result, workspace, evidence).proofSuccess, false)
+      }
       assert.equal(result.commands.length, 0)
       assert.ok(f.calls.filter((c) => c.url === "/v1/responses").length <= 3)
     } finally {
@@ -669,6 +694,47 @@ for (const approved of [true, false]) {
     }
   })
 }
+
+test("a completed response without an edit does not pass the proof", async () => {
+  const f = await fixture()
+  const root = mkdtempSync(path.join(process.env["TMPDIR"] ?? tmpdir(), "bw-siwc-noedit-"))
+  const workspace = path.join(root, "workspace")
+  mkdirSync(workspace)
+  writeFileSync(path.join(workspace, "proof.txt"), "before\n")
+  f.setStream(
+    sse([
+      completed([
+        {
+          type: "message",
+          status: "completed",
+          role: "assistant",
+          content: [{ type: "output_text", text: "Done." }],
+        },
+      ]),
+    ]),
+  )
+  try {
+    const result = await runProofTask({
+      workspace,
+      paths: paths({ BASHWINK_HOME: path.join(root, "profile") }),
+      model: "fixture-model",
+      getAccessToken: () => f.token,
+      acceptNoHardOutputCap: true,
+      env: {},
+      fetchImpl: f.fetchImpl,
+      confirmAction: async () => {
+        throw new Error("no approval expected")
+      },
+    })
+    const proof = result as typeof result & { proofSuccess: boolean; proofReason: string }
+    assert.equal(proof.proofSuccess, false)
+    assert.equal(proof.proofReason, "no_edit_requested")
+    assert.equal(readFileSync(path.join(workspace, "proof.txt"), "utf8"), "before\n")
+  } finally {
+    await f.close()
+    rmSync(root, { recursive: true, force: true })
+  }
+})
 
 test("a foreign or already-existing profile is refused before credentials or network", async () => {
   const root = mkdtempSync(path.join(process.env["TMPDIR"] ?? tmpdir(), "bw-siwc-isolation-"))

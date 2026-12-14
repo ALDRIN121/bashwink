@@ -2,6 +2,7 @@
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
+import { verifyText, type EvidenceEntry } from "../../../bw-evidence/src/recorder.ts"
 import { paths, type Paths } from "../paths.ts"
 import { parseStandaloneLimits, runTask, type TaskLoopDeps } from "./task-loop.ts"
 import type { TaskBudgets } from "./types.ts"
@@ -53,6 +54,70 @@ export function validateProofPolicy(options: PolicyOptions) {
     maxTransientRetries: 0,
   }
 }
+type ProofResult = Awaited<ReturnType<typeof runTask>>
+
+// Assess the disposable proof separately from the task loop's broader claimStatus.
+export function assessProof(result: ProofResult, workspace: string, evidenceFile: string) {
+  const fail = (proofReason: string) => ({ proofSuccess: false, proofReason })
+  if (result.outcome !== "completed") return fail("task_incomplete")
+  const edits = (result.actions ?? []).filter((action) => action.tool === "edit_file")
+  if (edits.length === 0) return fail("no_edit_requested")
+  if (edits.length !== 1) return fail("unexpected_edit_count")
+  const edit = edits[0]!
+  if (edit.decision === "deny") return fail("edit_declined")
+  if (edit.decision !== "approve" || edit.approvalSource !== "user" || edit.target !== "proof.txt")
+    return fail("edit_not_approved")
+  try {
+    const file = path.join(workspace, "proof.txt")
+    if (!lstatSync(file).isFile() || readFileSync(file, "utf8") !== "after\n")
+      return fail("unexpected_file_contents")
+    const text = readFileSync(evidenceFile, "utf8")
+    const chain = verifyText(text)
+    const binding = result.proofPack?.binding
+    if (
+      !chain.ok ||
+      !binding ||
+      chain.entries !== binding.anchorSeq ||
+      chain.head !== binding.anchorHash
+    )
+      return fail("invalid_evidence")
+    const entries = text
+      .split("\n")
+      .filter((line) => line.trim())
+      .map((line) => JSON.parse(line) as EvidenceEntry)
+    const boot = entries[0]
+    const before = entries.find(
+      (entry) =>
+        entry.phase === "before" &&
+        entry.call.id === edit.callId &&
+        entry.call.tool === "edit_file" &&
+        entry.call.sessionID === result.runId,
+    )
+    const after = entries.find(
+      (entry) => entry.seq === edit.evidenceSeq && entry.hash === edit.evidenceHash,
+    )
+    const input = before?.payload.input as Record<string, unknown> | undefined
+    if (
+      boot?.phase !== "boot" ||
+      boot.call.id !== `boot_${result.runId}` ||
+      input?.["path"] !== "proof.txt" ||
+      input["oldText"] !== "before\n" ||
+      input["newText"] !== "after\n" ||
+      !after ||
+      after.phase !== "after" ||
+      after.call.id !== edit.callId ||
+      after.call.tool !== "edit_file" ||
+      after.call.sessionID !== result.runId ||
+      after.payload.status !== "completed" ||
+      after.payload.output !== "Updated proof.txt"
+    )
+      return fail("invalid_evidence")
+  } catch {
+    return fail("invalid_evidence_or_file")
+  }
+  return { proofSuccess: true, proofReason: "verified_edit" }
+}
+
 interface ProofTaskOptions extends PolicyOptions, ProofHTTPOptions {
   readonly workspace: string
   readonly paths: Paths
@@ -95,7 +160,7 @@ export async function runProofTask(options: ProofTaskOptions) {
       "Proof requires a new isolated sibling profile; never use an existing Bashwink profile",
     )
   const completeImpl = createResponsesAdapter(options.getAccessToken, options)
-  return runTask(
+  const result = await runTask(
     {
       workspace,
       trusted: true,
@@ -125,4 +190,8 @@ export async function runProofTask(options: ProofTaskOptions) {
       },
     },
   )
+  return {
+    ...result,
+    ...assessProof(result, workspace, path.join(options.paths.evidence, "evidence.jsonl")),
+  }
 }

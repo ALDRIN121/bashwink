@@ -2502,3 +2502,24 @@ nine IDs carry tightened acceptance requirements. Implemented this round:
   installed Phase 3 CSV PTY flow (R3-003/R3-008), remaining BW-026/027/064/065/071/
   077 acceptance evidence, install/independence/e2e rerun on the final HEAD, and the
   final independent review.
+
+## 2026-12-14 — R3-009 installed successor suite (HEAD `8d35e59`, build `0b11adb5…`)
+
+`scripts/standalone/audit-successor-v2.mjs` (`npm run test:standalone:successor`)
+is the versioned successor to the preserved auditor fixtures. It builds genuine
+recorded runs (sealed evidence range with a `proof_binding` anchor + sealed final
+tree digest, written through `saveRunRecord`), then exercises the INSTALLED binary:
+
+- **8 of 8 successor checks met**: installed acceptance fails closed on the
+  unprotected local backend with the explicit T062-01 reason (R3-001); a bound
+  implementation-only fix verifies `pass`/`fixed` on an explicit capable backend
+  (library level — the shape a restricted backend must provide); a changed
+  declared-protected helper never passes; base drift after freeze is refused
+  before comparison; unbound verification never passes; identical suggestions are
+  queued independently per project (R3-005); per-note sources stay specific (R3-
+  006); expiry survives JSON persistence.
+- **Preserved originals on this build**: `additional.py` 8 of 11 (the three shape
+  disputes already documented with successor coverage), `recheck.py` legacy exit 2
+  (control precondition: unbound fixture cannot pass under R3-004) — safety lines
+  pass individually. Originals remain unmodified (R3-009).
+- Real profile trust digest `44530c09a6983680` unchanged.

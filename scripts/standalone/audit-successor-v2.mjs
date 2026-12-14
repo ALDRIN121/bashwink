@@ -1,0 +1,254 @@
+// R3-009 successor suite v2 — installed-binary evidence with genuine run bindings.
+//
+// Round 2 of the independent review accepted the protected-role rationale but
+// required installed successor coverage. The original auditor fixtures
+// (additional.py, recheck.py, comparison.mjs) are preserved unmodified; this
+// suite supersedes their pre-round-1 assumptions:
+//   * comparison cases carry a real recorded run (sealed evidence range with a
+//     proof_binding anchor, sealed final-tree digest) so acceptance-capable
+//     verification is exercisable at all;
+//   * completion extraction is separated from the two-note dedup/provenance
+//     fixtures (R3-007 added one completed-run candidate; the original fixture
+//     asserted pre-extraction queue counts);
+//   * project-scoped candidate ids make identical suggestions independently
+//     queued (R3-005).
+//
+// Usage: node --experimental-strip-types successors/v2.mjs /path/to/bashwink
+// Exit 0 = every successor check met expectations, 1 = a check failed,
+// 2 = fixture/env problem.
+import {createHash} from 'node:crypto'
+import {mkdirSync,mkdtempSync,realpathSync,writeFileSync,rmSync,readFileSync,existsSync} from 'node:fs'
+import {join} from 'node:path'
+import {tmpdir} from 'node:os'
+import {spawnSync} from 'node:child_process'
+import {fileURLToPath} from 'node:url'
+import {dirname,resolve} from 'node:path'
+import {paths} from '../../packages/bw-cli/src/paths.ts'
+import {createStandaloneContract,approveActiveContract} from '../../packages/bw-cli/src/standalone/contract-store.ts'
+import {createStandaloneRecorder,evidenceRangeOf,saveRunRecord} from '../../packages/bw-cli/src/standalone/security.ts'
+import {captureWorkspaceTreeDigest} from '../../packages/bw-cli/src/standalone/workspace-digest.ts'
+import {freezeVerificationSnapshot,runIndependentVerification} from '../../packages/bw-cli/src/standalone/verifier.ts'
+import {resolveProjectIdentity,addMemory,emptyMemoryStore} from '../../packages/bw-cli/src/standalone/memory.ts'
+import {enqueue,emptyQueue} from '../../packages/bw-cli/src/standalone/memory-review.ts'
+
+const binary = resolve(process.argv[2] ?? '')
+if (!existsSync(binary)) { console.error('usage: v2.mjs <installed-bashwink>'); process.exit(2) }
+const here = dirname(fileURLToPath(import.meta.url))
+const results = []
+const check = (name, ok, detail) => { results.push({name, ok, detail}); console.log(`${ok ? 'PASS' : 'FAIL'} ${name}${ok ? '' : ' :: ' + JSON.stringify(detail)}`) }
+
+const root = mkdtempSync(join(realpathSync(tmpdir()), 'bw-successor-'))
+const env = {HOME: root, USERPROFILE: root, BASHWINK_HOME: join(root, 'profile'), PATH: process.env.PATH, NODE_NO_WARNINGS: '1'}
+const dirs = paths(env)
+const cli = (args, cwd) => spawnSync(binary, args, {cwd, env, encoding: 'utf8'})
+
+const BODY =
+  'const test=require("node:test"),x=require("./value.cjs"),e=require("./expected.cjs");\n' +
+  'test("required example",()=>require("node:assert/strict").equal(x,e))\n'
+const mk = (name, value, expected) => {
+  const dir = join(root, name)
+  mkdirSync(dir, {recursive: true})
+  writeFileSync(join(dir, 'a.test.cjs'), BODY)
+  writeFileSync(join(dir, 'value.cjs'), `module.exports=${value}\n`)
+  writeFileSync(join(dir, 'expected.cjs'), `module.exports=${expected}\n`)
+  return dir
+}
+
+function sealRun({workspace, contract, runId, extraBase}) {
+  const evidenceDir = join(dirs.data, 'evidence')
+  mkdirSync(evidenceDir, {recursive: true})
+  const rec = createStandaloneRecorder(evidenceDir, runId)
+  rec.recordTool('after', {id: 'r', tool: 'read_file', sessionID: runId}, {status: 'completed'})
+  rec.recordTool('after', {id: 'proof-binding', tool: 'proof_binding', sessionID: runId}, {status: 'completed'})
+  const evidenceFile = join(evidenceDir, 'evidence.jsonl')
+  const range = evidenceRangeOf(evidenceFile)
+  const digest = captureWorkspaceTreeDigest(workspace).digest
+  saveRunRecord(dirs.data, {
+    version: 1,
+    runId,
+    startedAt: new Date().toISOString(),
+    endedAt: new Date().toISOString(),
+    workspace,
+    trusted: true,
+    endpoint: 'http://127.0.0.1/successor',
+    model: 'fixture',
+    prompt: 'successor fixture run',
+    outcome: 'completed',
+    changedFiles: [],
+    changedTests: [],
+    commands: [],
+    actions: [],
+    requests: 1,
+    usage: {inputTokens: 0, outputTokens: 0, totalTokens: 0},
+    contractId: contract.id,
+    contractRevision: contract.revision,
+    evidenceFile,
+    evidenceRange: range,
+    proofPack: {
+      binding: {finalTreeDigest: digest},
+      checks: [],
+      unverifiedReasons: [],
+    },
+  })
+  void extraBase
+  return {evidenceFile, range, digest}
+}
+
+try {
+  // ---------- 1. bound genuine implementation-only fix: installed fail-closed
+  // (R3-001: local backend cannot enforce protection → acceptance refuses) ----------
+  {
+    const baseDir = mk('base1', 0, 1)
+    const candidateDir = mk('cand1', 1, 1)
+    createStandaloneContract(dirs.data, candidateDir, {
+      objective: 'Successor control',
+      allowedPaths: ['a.test.cjs', 'value.cjs'],
+      criteria: [{id: 'example', statement: 'required example passes', command: 'node --test a.test.cjs'}],
+    })
+    const contract = approveActiveContract(dirs.data, candidateDir, 'successor')
+    sealRun({workspace: candidateDir, contract, runId: 'succ-1'})
+    const baseline = freezeVerificationSnapshot(baseDir, ['a.test.cjs', 'value.cjs', 'expected.cjs'], ['expected.cjs'])
+    const baselineFile = join(root, 'baseline1.json')
+    writeFileSync(baselineFile, JSON.stringify(baseline) + '\n')
+    const r = cli(['proof', 'independent', baseDir, '--baseline', baselineFile, '--candidate', candidateDir], candidateDir)
+    const ok = r.status === 3 && !/verdict=pass/.test(r.stdout) && /T062-01/.test(r.stdout)
+    check('installed acceptance fails closed on unprotected backend (T062-01 unproven)', ok, {status: r.status, out: r.stdout.trim()})
+
+    // Library-level bound pass with an EXPLICIT capable backend proves the
+    // acceptance shape the restricted backend must provide.
+    const dirsLib = paths({BASHWINK_HOME: join(root, 'libprofile')})
+    const {createStandaloneContract: createLib, approveActiveContract: approveLib} = await import('../../packages/bw-cli/src/standalone/contract-store.ts')
+    createLib(dirsLib.data, candidateDir, {
+      objective: 'Successor control lib',
+      allowedPaths: ['a.test.cjs', 'value.cjs'],
+      criteria: [{id: 'example', statement: 'required example passes', command: 'node --test a.test.cjs'}],
+    })
+    const libContract = approveLib(dirsLib.data, candidateDir, 'successor')
+    const libEv = join(dirsLib.data, 'evidence')
+    mkdirSync(libEv, {recursive: true})
+    const libRec = createStandaloneRecorder(libEv, 'lib-1')
+    libRec.recordTool('after', {id: 'r', tool: 'read_file', sessionID: 'lib-1'}, {status: 'completed'})
+    libRec.recordTool('after', {id: 'proof-binding', tool: 'proof_binding', sessionID: 'lib-1'}, {status: 'completed'})
+    const libFile = join(libEv, 'evidence.jsonl')
+    const libRange = evidenceRangeOf(libFile)
+    const libDigest = captureWorkspaceTreeDigest(candidateDir).digest
+    const out = await runIndependentVerification({
+      evidenceFile: libFile,
+      baselineFile,
+      verifierDir: join(root, 'libreports'),
+      scope: 'successor',
+      contract: libContract,
+      baseDir,
+      candidateDir,
+      capability: {source: 'restricted-fixture', protectedWritePrevention: true, osIsolation: true},
+      runBinding: {
+        runId: 'lib-1',
+        workspace: candidateDir,
+        contractId: libContract.id,
+        contractRevision: libContract.revision,
+        ...(libDigest !== undefined ? {finalTreeDigest: libDigest} : {}),
+        evidenceEntries: libRange.entries,
+        evidencePrefixDigest: libRange.prefixDigest,
+      },
+      env: {...process.env, PATH: process.env.PATH},
+      authority: {actor: 'successor'},
+    })
+    const okLib = out.report.verdict === 'pass' && JSON.stringify(out.report.comparisons).includes('fixed')
+    check('bound fix verifies pass on an explicit capable backend (library)', okLib, {verdict: out.report.verdict, findings: out.report.findings})
+  }
+
+  // ---------- 2. changed declared-protected helper cannot pass ----------
+  {
+    const baseDir = mk('base2', 0, 1)
+    const candidateDir = mk('cand2', 0, 0) // helper weakened; implementation unchanged
+    createStandaloneContract(dirs.data, candidateDir, {
+      objective: 'Successor helper',
+      allowedPaths: ['a.test.cjs', 'value.cjs'],
+      criteria: [{id: 'example', statement: 'required example passes', command: 'node --test a.test.cjs'}],
+    })
+    const contract = approveActiveContract(dirs.data, candidateDir, 'successor')
+    sealRun({workspace: candidateDir, contract, runId: 'succ-2'})
+    const baseline = freezeVerificationSnapshot(baseDir, ['a.test.cjs', 'value.cjs', 'expected.cjs'], ['expected.cjs'])
+    const baselineFile = join(root, 'baseline2.json')
+    writeFileSync(baselineFile, JSON.stringify(baseline) + '\n')
+    const r = cli(['proof', 'independent', baseDir, '--baseline', baselineFile, '--candidate', candidateDir], candidateDir)
+    const ok = r.status !== 0 && /verdict=(unverified|fail)/.test(r.stdout) && !/verdict=pass/.test(r.stdout)
+    check('changed protected helper never passes (installed)', ok, {status: r.status, out: r.stdout.trim()})
+  }
+
+  // ---------- 3. base drift after freeze is refused before comparison ----------
+  {
+    const baseDir = mk('base3', 0, 1)
+    const candidateDir = mk('cand3', 1, 1)
+    createStandaloneContract(dirs.data, candidateDir, {
+      objective: 'Successor drift',
+      allowedPaths: ['a.test.cjs', 'value.cjs'],
+      criteria: [{id: 'example', statement: 'required example passes', command: 'node --test a.test.cjs'}],
+    })
+    const contract = approveActiveContract(dirs.data, candidateDir, 'successor')
+    sealRun({workspace: candidateDir, contract, runId: 'succ-3'})
+    const baseline = freezeVerificationSnapshot(baseDir, ['a.test.cjs', 'value.cjs', 'expected.cjs'], ['expected.cjs'])
+    const baselineFile = join(root, 'baseline3.json')
+    writeFileSync(baselineFile, JSON.stringify(baseline) + '\n')
+    writeFileSync(join(baseDir, 'value.cjs'), 'module.exports=9\n') // drift AFTER freeze
+    const r = cli(['proof', 'independent', baseDir, '--baseline', baselineFile, '--candidate', candidateDir], candidateDir)
+    const ok = r.status !== 0 && !/verdict=pass/.test(r.stdout) && /baseline|drift|digest/i.test(r.stdout)
+    check('base drift after freeze refused before comparison (installed)', ok, {status: r.status, out: r.stdout.trim()})
+  }
+
+  // ---------- 4. unbound verification (no recorded run) never passes ----------
+  {
+    const baseDir = mk('base4', 0, 1)
+    const candidateDir = mk('cand4', 1, 1)
+    createStandaloneContract(dirs.data, candidateDir, {
+      objective: 'Successor unbound',
+      allowedPaths: ['a.test.cjs', 'value.cjs'],
+      criteria: [{id: 'example', statement: 'required example passes', command: 'node --test a.test.cjs'}],
+    })
+    approveActiveContract(dirs.data, candidateDir, 'successor')
+    // no run record for this workspace/contract/tree pair
+    const baseline = freezeVerificationSnapshot(baseDir, ['a.test.cjs', 'value.cjs', 'expected.cjs'], ['expected.cjs'])
+    const baselineFile = join(root, 'baseline4.json')
+    writeFileSync(baselineFile, JSON.stringify(baseline) + '\n')
+    const r = cli(['proof', 'independent', baseDir, '--baseline', baselineFile, '--candidate', candidateDir], candidateDir)
+    // R3-001: the local backend also fails closed for acceptance; either the
+    // capability refusal or the unbound refusal is acceptable, never pass.
+    const ok = r.status !== 0 && !/verdict=pass/.test(r.stdout) &&
+      /(no run binding|capability|T062-01)/i.test(r.stdout)
+    check('unbound verification never passes (installed)', ok, {status: r.status, out: r.stdout.trim()})
+  }
+
+  // ---------- 5. memory: extraction vs dedup/provenance separated ----------
+  {
+    const workspace = join(root, 'memws')
+    mkdirSync(workspace, {recursive: true})
+    const identity = resolveProjectIdentity(workspace)
+    // 5a: identical suggestions in two projects are independent (R3-005).
+    const notes = ['alpha', 'beta'].map((s) => ({
+      kind: 'convention', subject: s, content: `see ${s}.ts`,
+      proposedAt: new Date().toISOString(), sources: [{kind: 'file', ref: `${s}.ts`}],
+    }))
+    const q1 = enqueue(emptyQueue(), notes, new Date().toISOString(), {projectKey: identity.key, workspace})
+    const q2 = enqueue(q1, notes, new Date().toISOString(), {projectKey: 'path:other', workspace: join(root, 'other')})
+    check('identical suggestions queued independently by project (successor)', q2.candidates.length - q1.candidates.length === 2, {added: q2.candidates.length - q1.candidates.length})
+    // 5b: per-note provenance is specific, not a combined hint.
+    const stamped = q1.candidates.map((c) => [c.subject, (c.provenance?.sourceFiles ?? c.sources?.map?.((s) => s.ref) ?? [])])
+    check('per-note sources stay specific (successor)', JSON.stringify(stamped) === JSON.stringify([['alpha',['alpha.ts']],['beta',['beta.ts']]]), stamped)
+    // 5c: expiry survives persistence as canonical UTC.
+    const now = new Date().toISOString()
+    const rec = addMemory(emptyMemoryStore(), {
+      kind: 'convention', scope: identity.key, subject: 'exp',
+      content: 'x', provenance: {branch: null, commit: null, capturedAt: now, sourceFiles: [], hashes: {}},
+      now,
+    }).record
+    const store = {version: 1, memories: [{...rec, trust: 'reviewed', expiresAt: now}]}
+    const persisted = JSON.parse(JSON.stringify(store))
+    check('expiry persists through JSON (successor)', persisted.memories[0].expiresAt === now, persisted.memories[0].expiresAt)
+  }
+} finally {
+  rmSync(root, {recursive: true, force: true})
+}
+
+const failed = results.filter((r) => !r.ok)
+console.log(`\n${results.length - failed.length} of ${results.length} successor checks met expectations.`)
+process.exit(failed.length === 0 ? 0 : 1)

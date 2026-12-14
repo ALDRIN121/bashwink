@@ -19,6 +19,7 @@
     "test:standalone:install": "node --disable-warning=ExperimentalWarning scripts/standalone/test-install.mjs",
     "test:standalone:e2e": "node --disable-warning=ExperimentalWarning scripts/standalone/test-e2e.mjs",
     "test:standalone:independence": "node --disable-warning=ExperimentalWarning scripts/standalone/test-independence.mjs",
+    "test:standalone:successor": "node --disable-warning=ExperimentalWarning --experimental-strip-types scripts/standalone/audit-successor-v2.mjs",
     "test": "bun test packages",
     "test:evidence": "bun test packages/bw-evidence",
     "test:cli": "bun test packages/bw-cli",

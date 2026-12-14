@@ -253,7 +253,7 @@ test(
       // The PUBLISHED report must carry it: attaching it to the return value after the file was
       // written would leave the artifact without the policy that justified it (round 9).
       const published = JSON.parse(readFileSync(reportPath, "utf8")) as {
-        enforcement?: { policyDigest?: string }
+        enforcement?: { policyDigest?: string; protectedPaths?: string[] }
       }
       assert.equal(published.enforcement?.policyDigest, enforcement.policyDigest)
     } finally {
@@ -340,9 +340,22 @@ test("protected artifacts refuse writes during the workload", () => {
       })
       assert.equal(report.verdict, "pass", JSON.stringify(report.findings))
       const published = JSON.parse(readFileSync(reportPath, "utf8")) as {
-        enforcement?: { policyDigest?: string }
+        enforcement?: { policyDigest?: string; protectedPaths?: string[] }
       }
       assert.ok(published.enforcement?.policyDigest, "the report must publish its enforcement")
+      // Independently asserted expected set (R3-009): the published policy must name all six
+      // artifacts, canonicalised, not merely the evidence file.
+      const expectedProtected = protectedTargets.map((target) => realpathSync(target)).sort()
+      assert.equal(expectedProtected.length, 6)
+      const publishedProtected = (published.enforcement?.protectedPaths ?? [])
+        .map((target) => realpathSync(target))
+        .sort()
+      for (const target of expectedProtected) {
+        assert.ok(
+          publishedProtected.includes(target),
+          `the policy must protect ${target}; protected=${JSON.stringify(publishedProtected)}`,
+        )
+      }
       assert.deepEqual(readFileSync(f.evidenceFile), evidenceBefore)
       assert.deepEqual(readFileSync(f.baselineFile), baselineBefore)
       assert.equal(readFileSync(baseTest, "utf8"), body, "base pinned test must be unchanged")

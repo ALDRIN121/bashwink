@@ -2921,11 +2921,25 @@ async function handleProofCli(
       .split(",")
       .map((f) => f.trim())
       .filter(Boolean)
+    const out = path.resolve(cwd, target)
+    const outRelative = path.relative(path.resolve(dir), out)
+    if (outRelative === "" || (!outRelative.startsWith("..") && !path.isAbsolute(outRelative))) {
+      io.writeError(
+        "proof freeze refused: --baseline output is inside the frozen tree; writing it would invalidate the captured treeDigest.\n",
+      )
+      return 2
+    }
     const roleFlags: string[] = []
     for (let i = 0; i < subArgs.length; i += 1) {
       const arg = subArgs[i]!
       if (arg.startsWith("--role=")) roleFlags.push(arg.slice("--role=".length))
-      else if (arg === "--role" && subArgs[i + 1] !== undefined) roleFlags.push(subArgs[i + 1]!)
+      else if (arg === "--role") {
+        if (subArgs[i + 1] === undefined) {
+          io.writeError("proof freeze --role expects a <path>=<role> value.\n")
+          return 2
+        }
+        roleFlags.push(subArgs[i + 1]!)
+      }
     }
     const roles: Record<string, string> = {}
     for (const raw of roleFlags) {
@@ -2934,7 +2948,19 @@ async function handleProofCli(
         io.writeError("proof freeze --role expects <path>=<role>.\n")
         return 2
       }
-      roles[raw.slice(0, eq)] = raw.slice(eq + 1)
+      const rel = raw.slice(0, eq)
+      const role = raw.slice(eq + 1)
+      if (roles[rel] !== undefined && roles[rel] !== role) {
+        io.writeError(
+          `proof freeze conflicting roles for '${rel}': '${roles[rel]}' and '${role}'.\n`,
+        )
+        return 2
+      }
+      if (roles[rel] !== undefined && roles[rel] === role) {
+        io.writeError(`proof freeze duplicate role declaration for '${rel}'.\n`)
+        return 2
+      }
+      roles[rel] = role
     }
     // Also accept the space-separated form `--role path=role` already handled above when the
     // equals form is absent; validate every declared role before freezing.
@@ -2969,7 +2995,6 @@ async function handleProofCli(
         )
         return 2
       }
-      const out = path.resolve(cwd, target)
       mkdirSync(path.dirname(out), { recursive: true, mode: 0o700 })
       writeFileSync(out, `${JSON.stringify(snapshot, null, 2)}\n`, {
         mode: 0o600,

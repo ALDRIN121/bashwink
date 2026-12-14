@@ -43,6 +43,36 @@ const env = {HOME: root, USERPROFILE: root, BASHWINK_HOME: join(root, 'profile')
 const dirs = paths(env)
 const cli = (args, cwd) => spawnSync(binary, args, {cwd, env, encoding: 'utf8'})
 
+function sha256File(file) {
+  return createHash('sha256').update(readFileSync(file)).digest('hex')
+}
+
+// Installed producer: the genuine positive controls must create their baseline through the fresh
+// binary's `proof freeze`, never through an imported source helper. The output lives outside both
+// trees so writing it cannot invalidate the frozen tree digest.
+function freezeViaInstalledBinary({baseDir, baselineFile, candidateDir}) {
+  const r = cli([
+    'proof', 'freeze', baseDir,
+    '--baseline', baselineFile,
+    '--files', 'a.test.cjs,value.cjs,expected.cjs',
+    '--protected', 'a.test.cjs,expected.cjs',
+    '--role', 'value.cjs=implementation',
+    '--role', 'a.test.cjs=test',
+    '--role', 'expected.cjs=assertion-helper',
+  ], candidateDir)
+  if (r.status !== 0) return {ok: false, status: r.status, detail: (r.stdout + r.stderr).trim()}
+  const snapshot = JSON.parse(readFileSync(baselineFile, 'utf8'))
+  const expectedTreeDigest = captureWorkspaceTreeDigest(baseDir).digest
+  const rolesOk = snapshot.files?.['a.test.cjs']?.role === 'test' &&
+    snapshot.files?.['value.cjs']?.role === 'implementation' &&
+    snapshot.files?.['expected.cjs']?.role === 'assertion-helper'
+  const ok = snapshot.version === 1 && rolesOk && snapshot.treeDigest === expectedTreeDigest &&
+    Array.isArray(snapshot.protected) && snapshot.protected.includes('a.test.cjs') &&
+    snapshot.protected.includes('expected.cjs') && !snapshot.protected.includes('value.cjs')
+  console.log(`INSTALLED_FREEZE exit=${r.status} baselineSha256=${sha256File(baselineFile)} treeDigest=${snapshot.treeDigest} roles=${JSON.stringify(Object.fromEntries(Object.entries(snapshot.files ?? {}).map(([k, v]) => [k, v.role])))}`)
+  return {ok, status: r.status, snapshot, baselineSha256: sha256File(baselineFile)}
+}
+
 const BODY =
   'const test=require("node:test"),x=require("./value.cjs"),e=require("./expected.cjs");\n' +
   'test("required example",()=>require("node:assert/strict").equal(x,e))\n'
@@ -122,10 +152,12 @@ try {
     })
     const contract = approveActiveContract(dirs.data, candidateDir, 'successor')
     sealRun({workspace: candidateDir, contract, runId: 'succ-1'})
-    const baseline = freezeVerificationSnapshot(baseDir, ['a.test.cjs', 'value.cjs', 'expected.cjs'], ['a.test.cjs', 'expected.cjs'], {'value.cjs': 'implementation'})
     const baselineFile = join(root, 'baseline1.json')
-    writeFileSync(baselineFile, JSON.stringify(baseline) + '\n')
+    const freeze = freezeViaInstalledBinary({baseDir, baselineFile, candidateDir})
+    if (!freeze.ok) { check('installed freeze produces the succ-1 baseline', false, freeze); throw new Error('installed freeze failed for succ-1') }
+    const baselineShaBefore = sha256File(baselineFile)
     const r = cli(['proof', 'independent', baseDir, '--baseline', baselineFile, '--candidate', candidateDir], candidateDir)
+    const baselineShaAfter = sha256File(baselineFile)
     const reportPath = (r.stdout.match(/report=(\S+)/) ?? [])[1]
     const published = reportPath ? JSON.parse(readFileSync(reportPath, 'utf8')) : undefined
     const measured = r.status === 0 && /verdict=pass/.test(r.stdout) &&
@@ -134,8 +166,9 @@ try {
       /^[0-9a-f]{64}$/.test(published?.enforcement?.policyDigest ?? '')
     const unavailable = r.status === 3 && !/verdict=pass/.test(r.stdout) && /T062-01/.test(r.stdout)
     const ok = measured || unavailable
-    check('installed acceptance follows measured enforcement or fails closed (T062-01)', ok, {status: r.status, out: r.stdout.trim(), runId: published?.binding?.runId, enforcement: published?.enforcement?.enforced, policyDigest: published?.enforcement?.policyDigest})
-    console.log(`INSTALLED_RECORD succ-1 exit=${r.status} verdict=${published?.verdict ?? (/verdict=(pass|fail|unverified)/.exec(r.stdout)?.[1] ?? 'none')} runId=${published?.binding?.runId ?? 'none'} enforced=${published?.enforcement?.enforced ?? 'none'} policyDigest=${published?.enforcement?.policyDigest ?? 'none'}`)
+    const baselineUnchanged = baselineShaBefore === baselineShaAfter
+    check('installed acceptance follows measured enforcement or fails closed (T062-01)', ok && baselineUnchanged, {status: r.status, out: r.stdout.trim(), runId: published?.binding?.runId, enforcement: published?.enforcement?.enforced, policyDigest: published?.enforcement?.policyDigest, baselineSha256: baselineShaBefore, baselineUnchanged})
+    console.log(`INSTALLED_RECORD succ-1 exit=${r.status} verdict=${published?.verdict ?? (/verdict=(pass|fail|unverified)/.exec(r.stdout)?.[1] ?? 'none')} runId=${published?.binding?.runId ?? 'none'} enforced=${published?.enforcement?.enforced ?? 'none'} policyDigest=${published?.enforcement?.policyDigest ?? 'none'} baselineSha256=${baselineShaBefore} baselineUnchanged=${baselineUnchanged} reportSha256=${reportPath ? sha256File(reportPath) : 'none'}`)
 
     // Library-level bound pass with an EXPLICIT capable backend proves the
     // acceptance shape the restricted backend must provide.
@@ -289,9 +322,9 @@ try {
     const contract = approveActiveContract(dirs.data, candidateDir, 'successor')
     sealRun({workspace: candidateDir, contract, runId: 'succ-1c-a'})
     sealRun({workspace: candidateDir, contract, runId: 'succ-1c-b'})
-    const baseline = freezeVerificationSnapshot(baseDir, ['a.test.cjs', 'value.cjs', 'expected.cjs'], ['a.test.cjs', 'expected.cjs'], {'value.cjs': 'implementation'})
     const baselineFile = join(root, 'baseline1c.json')
-    writeFileSync(baselineFile, JSON.stringify(baseline) + '\n')
+    const freeze1c = freezeViaInstalledBinary({baseDir, baselineFile, candidateDir})
+    if (!freeze1c.ok) { check('installed freeze produces the succ-1c baseline', false, freeze1c); throw new Error('installed freeze failed for succ-1c') }
     const ambiguous = cli(['proof', 'independent', baseDir, '--baseline', baselineFile, '--candidate', candidateDir], candidateDir)
     const okAmb = ambiguous.status === 3 && /[Aa]mbiguous/.test(ambiguous.stdout + ambiguous.stderr)
     check('two sealed runs refused as ambiguous without --run (installed)', okAmb, {status: ambiguous.status, out: (ambiguous.stdout + ambiguous.stderr).trim()})

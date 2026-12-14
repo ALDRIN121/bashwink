@@ -156,6 +156,53 @@ test("R3-002: installed `proof freeze` parses <dir> positionally and freezes dec
     )
     assert.equal(missing, 2)
     assert.match(out.join(""), /missing from the tree/)
+    // Conflicting/duplicate roles, a dangling --role, and an in-tree output all refuse before writing.
+    const freezeArgs = (extra: string[], baseline = path.join(root, "outside", "b3.json")) => [
+      "proof",
+      "freeze",
+      baseDir,
+      "--baseline",
+      baseline,
+      "--files",
+      "a.test.cjs,value.cjs,expected.cjs",
+      "--protected",
+      "a.test.cjs,expected.cjs",
+      "--role",
+      "value.cjs=implementation",
+      ...extra,
+    ]
+    const conflict = await runStandalone(freezeArgs(["--role", "value.cjs=test"]), {
+      cwd: root,
+      io: io as never,
+      env: { ...process.env, PATH: process.env.PATH ?? process.env.Path },
+      paths: dirs,
+    } as never)
+    assert.equal(conflict, 2)
+    assert.match(out.join(""), /conflicting roles/)
+    const duplicate = await runStandalone(freezeArgs(["--role", "value.cjs=implementation"]), {
+      cwd: root,
+      io: io as never,
+      env: { ...process.env, PATH: process.env.PATH ?? process.env.Path },
+      paths: dirs,
+    } as never)
+    assert.equal(duplicate, 2)
+    assert.match(out.join(""), /duplicate role/)
+    const dangling = await runStandalone(freezeArgs(["--role"]), {
+      cwd: root,
+      io: io as never,
+      env: { ...process.env, PATH: process.env.PATH ?? process.env.Path },
+      paths: dirs,
+    } as never)
+    assert.equal(dangling, 2)
+    assert.match(out.join(""), /--role expects a/)
+    const insideTree = await runStandalone(freezeArgs([], path.join(baseDir, "baseline.json")), {
+      cwd: root,
+      io: io as never,
+      env: { ...process.env, PATH: process.env.PATH ?? process.env.Path },
+      paths: dirs,
+    } as never)
+    assert.equal(insideTree, 2)
+    assert.match(out.join(""), /inside the frozen tree/)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

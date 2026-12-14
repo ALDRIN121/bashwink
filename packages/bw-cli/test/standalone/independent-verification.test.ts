@@ -262,6 +262,41 @@ test(
   },
 )
 
+// R3-001 acceptance: a policy whose identity changes after measurement must fail closed before
+// any workload dispatch. This uses the production verifier path with no caller capability.
+test(
+  "R3-001: a policy mutated after measurement cannot earn acceptance",
+  { skip: process.platform !== "darwin" },
+  async () => {
+    const f = fixture(marker)
+    try {
+      writeFileSync(path.join(f.candDir, "FIXED"), "")
+      const contract = contractWith("node --test a.test.cjs")
+      const { report } = await runIndependentVerification({
+        evidenceFile: f.evidenceFile,
+        baselineFile: f.baselineFile,
+        verifierDir: f.verifierDir,
+        scope: "fixture",
+        contract,
+        runBinding: f.bindingFor(contract, f.candDir),
+        baseDir: f.baseDir,
+        candidateDir: f.candDir,
+        env,
+        authority: { actor: "fixture" },
+        simulatePolicyMutationAfterMeasurement: true,
+      })
+      assert.equal(report.verdict, "unverified", JSON.stringify(report.findings))
+      assert.match(
+        report.findings.join(" "),
+        /measured verifier policy identity is no longer current|identity changed|continuity refused/i,
+      )
+      assert.deepEqual(report.comparisons ?? [], [], "no comparison may be credited after mutation")
+    } finally {
+      f.cleanup()
+    }
+  },
+)
+
 // R3-001 / R3-009 acceptance: denial must hold DURING the workload, the writable path must still
 // work, and the accounting must be exact. Paths are embedded in the source because the child
 // environment is scrubbed - passing them through env made an earlier version assert 0 === 0.

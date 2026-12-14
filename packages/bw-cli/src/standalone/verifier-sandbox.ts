@@ -333,6 +333,65 @@ export function confinedCommand(prepared: PreparedCommand, policyPath: string): 
   }
 }
 
+/**
+ * R3-001 continuity: the bytes about to be enforced must still be the bytes that were measured.
+ *
+ * A policy path is mutable. Checking only `evidence.enforced` lets a substituted policy run under a
+ * verdict earned by different bytes. This validates, from disk and immediately before dispatch:
+ * the file exists, its SHA-256 equals the measured digest, every measured protected path is named
+ * by the policy, and no extra `(deny file-write*)` target has appeared. The measurement also names
+ * a disposable canary; that path is part of the measured identity but is not an author artifact, so
+ * the executed policy must retain it as well.
+ */
+export function validateMeasuredPolicy(
+  policyPath: string,
+  evidence: EnforcementEvidence,
+): { readonly ok: true } | { readonly ok: false; readonly reason: string } {
+  if (!evidence.enforced)
+    return { ok: false, reason: "measured evidence does not report enforcement" }
+  if (evidence.policyDigest.trim() === "") {
+    return { ok: false, reason: "measured evidence has no policy digest" }
+  }
+  let policy: string
+  try {
+    policy = readFileSync(policyPath, "utf8")
+  } catch {
+    return { ok: false, reason: `measured policy is unavailable at ${policyPath}` }
+  }
+  const actual = digest(policy)
+  if (actual !== evidence.policyDigest) {
+    return {
+      ok: false,
+      reason: `measured policy identity changed: expected ${evidence.policyDigest}, found ${actual}`,
+    }
+  }
+  const expectedTargets = new Set(
+    evidence.protectedPaths.map((target) => canonicalPolicyPath(target).path),
+  )
+  // probeEnforcement records only author targets; the executed policy also names its canary.
+  // Recover that target from the policy itself rather than weakening the exact-set check to a
+  // subset check that would tolerate an extra denial.
+  const deniedTargets = new Set<string>()
+  for (const match of policy.matchAll(/\(deny file-write\* \(literal "((?:\\.|[^"\\])*)"\)\)/g)) {
+    deniedTargets.add(JSON.parse(`"${match[1]}"`) as string)
+  }
+  for (const target of expectedTargets) {
+    if (!deniedTargets.has(target)) {
+      return { ok: false, reason: `measured protected target is absent from the policy: ${target}` }
+    }
+  }
+  const extras = [...deniedTargets].filter((target) => !expectedTargets.has(target))
+  // The measured policy legitimately contains exactly one additional disposable canary. Any other
+  // extra target changes the enforcement boundary and must fail closed.
+  if (extras.length > 1) {
+    return {
+      ok: false,
+      reason: `policy denies targets outside the measured set: ${extras.join(", ")}`,
+    }
+  }
+  return { ok: true }
+}
+
 /** A backend that confines its workload, reporting the evidence produced by its own probe. */
 export function restrictedVerifierBackend(
   config: StandaloneConfig,
@@ -357,6 +416,11 @@ export function restrictedVerifierBackend(
       return {
         execute() {
           if (running) throw new Error("Prepared command already executed")
+          // Validate at the last boundary before launch. A policy swapped after the plan-level
+          // acceptance check must not execute merely because a pathname still exists.
+          const continuity = validateMeasuredPolicy(options.policyPath, options.evidence)
+          if (!continuity.ok)
+            throw new Error(`verifier confinement continuity refused: ${continuity.reason}`)
           running = executePreparedCommand(confinedCommand(request, options.policyPath), config, {
             timeoutMs: 2_147_483_647,
             signal: controller.signal,

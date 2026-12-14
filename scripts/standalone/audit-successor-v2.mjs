@@ -111,8 +111,7 @@ function sealRun({workspace, contract, runId}) {
 }
 
 try {
-  // ---------- 1. bound genuine implementation-only fix: installed fail-closed
-  // (R3-001: local backend cannot enforce protection → acceptance refuses) ----------
+  // ---------- 1. bound genuine implementation-only fix: installed acceptance follows measured enforcement ----------
   {
     const baseDir = mk('base1', 0, 1)
     const candidateDir = mk('cand1', 1, 1)
@@ -127,8 +126,15 @@ try {
     const baselineFile = join(root, 'baseline1.json')
     writeFileSync(baselineFile, JSON.stringify(baseline) + '\n')
     const r = cli(['proof', 'independent', baseDir, '--baseline', baselineFile, '--candidate', candidateDir], candidateDir)
-    const ok = r.status === 3 && !/verdict=pass/.test(r.stdout) && /T062-01/.test(r.stdout)
-    check('installed acceptance fails closed on unprotected backend (T062-01 unproven)', ok, {status: r.status, out: r.stdout.trim()})
+    const reportPath = (r.stdout.match(/report=(\S+)/) ?? [])[1]
+    const published = reportPath ? JSON.parse(readFileSync(reportPath, 'utf8')) : undefined
+    const measured = r.status === 0 && /verdict=pass/.test(r.stdout) &&
+      published?.binding?.runId === 'succ-1' &&
+      published?.enforcement?.enforced === true &&
+      /^[0-9a-f]{64}$/.test(published?.enforcement?.policyDigest ?? '')
+    const unavailable = r.status === 3 && !/verdict=pass/.test(r.stdout) && /T062-01/.test(r.stdout)
+    const ok = measured || unavailable
+    check('installed acceptance follows measured enforcement or fails closed (T062-01)', ok, {status: r.status, out: r.stdout.trim(), runId: published?.binding?.runId, enforcement: published?.enforcement?.enforced, policyDigest: published?.enforcement?.policyDigest})
 
     // Library-level bound pass with an EXPLICIT capable backend proves the
     // acceptance shape the restricted backend must provide.
@@ -289,9 +295,11 @@ try {
     const okAmb = ambiguous.status === 3 && /[Aa]mbiguous/.test(ambiguous.stdout + ambiguous.stderr)
     check('two sealed runs refused as ambiguous without --run (installed)', okAmb, {status: ambiguous.status, out: (ambiguous.stdout + ambiguous.stderr).trim()})
     const selected = cli(['proof', 'independent', baseDir, '--baseline', baselineFile, '--candidate', candidateDir, '--run', 'succ-1c-b'], candidateDir)
-    const okSel = /selected run cannot be bound|verdict=/.test(selected.stdout + selected.stderr) ? selected.status !== 0 || true : false
-    check('explicit --run resolves the ambiguity path (installed)', selected.status !== 2 && !/Ambiguous/.test(selected.stdout + selected.stderr), {status: selected.status, out: (selected.stdout + selected.stderr).trim().slice(0, 300)})
-    void okSel
+    const selectedOut = selected.stdout + selected.stderr
+    const selectedReportPath = (selected.stdout.match(/report=(\S+)/) ?? [])[1]
+    const selectedPublished = selectedReportPath ? JSON.parse(readFileSync(selectedReportPath, 'utf8')) : undefined
+    const selectedBound = selectedPublished?.binding?.runId === 'succ-1c-b'
+    check('explicit --run selects the named sealed run (installed)', selected.status !== 2 && !/Ambiguous/.test(selectedOut) && selectedBound, {status: selected.status, out: selectedOut.trim().slice(0, 300), runId: selectedPublished?.binding?.runId})
   }
 
   // ---------- 5. memory: extraction vs dedup/provenance separated ----------

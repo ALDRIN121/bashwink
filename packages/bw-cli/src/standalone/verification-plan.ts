@@ -43,6 +43,7 @@ import {
   canonicalPolicyPath,
   probeEnforcement,
   restrictedVerifierBackend,
+  validateMeasuredPolicy,
   verifyPolicyTargets,
   type EnforcementEvidence,
 } from "./verifier-sandbox.ts"
@@ -95,6 +96,8 @@ export interface VerificationComparison {
   readonly base: TreeRunObservation
   readonly candidate: TreeRunObservation
   readonly reasons: readonly string[]
+  /** Present only when a measured Seatbelt policy governed dispatch. */
+  readonly enforcement?: EnforcementEvidence & { readonly policyPath: string }
 }
 
 export interface VerificationPlanInput {
@@ -131,6 +134,13 @@ export interface VerificationPlanInput {
      *  comparison runs under these exact bytes instead of building a second policy beside them. */
     readonly policyPath?: string
     readonly evidence?: EnforcementEvidence
+    /**
+     * Test-only continuity seam: invoked after the supplied policy has been
+     * accepted and immediately before the first workload dispatch. It can
+     * only simulate an external policy change; production callers do not set
+     * it. The dispatch itself still revalidates the measured identity.
+     */
+    readonly onBeforeDispatch?: () => void
   }
   /** The exact command tokens to run in each tree (no shell). */
   readonly command: readonly string[]
@@ -580,8 +590,50 @@ export async function compareVerificationTrees(
     if (input.confinement.policyPath !== undefined && input.confinement.evidence !== undefined) {
       // Round 8: one policy governs the comparison and the verdict. Building a second one here
       // would make the digest describe bytes nobody executed.
+      // Round 11: supplied bytes are still mutable. Resolve the caller's targets, require the
+      // measured set to name exactly that canonical set, then validate the file's digest and
+      // denied-target set against the measurement before accepting it. The restricted backend
+      // repeats this check immediately before every launch.
+      const suppliedTargets = verifyPolicyTargets(input.confinement.protectedTargets)
+      if (!suppliedTargets.ok) {
+        return refuse([
+          "verifier confinement refused: protected targets are not resolvable",
+          ...suppliedTargets.problems,
+        ])
+      }
+      const measuredTargets = new Set(
+        input.confinement.evidence.protectedPaths.map((target) => canonicalPolicyPath(target).path),
+      )
+      const suppliedCanonical = new Set(suppliedTargets.canonical)
+      const missingMeasured = [...suppliedCanonical].filter(
+        (target) => !measuredTargets.has(target),
+      )
+      const extraMeasured = [...measuredTargets].filter((target) => !suppliedCanonical.has(target))
+      if (missingMeasured.length > 0 || extraMeasured.length > 0) {
+        return refuse([
+          "verifier confinement refused: supplied protected targets do not match the measured canonical set",
+          ...missingMeasured.map((target) => `measured policy does not protect: ${target}`),
+          ...extraMeasured.map(
+            (target) => `measured evidence names an unrequested target: ${target}`,
+          ),
+        ])
+      }
+      const continuity = validateMeasuredPolicy(
+        input.confinement.policyPath,
+        input.confinement.evidence,
+      )
+      if (!continuity.ok) {
+        return refuse([`verifier confinement refused: ${continuity.reason}`])
+      }
       policyPath = input.confinement.policyPath
       evidence = input.confinement.evidence
+    } else if (
+      input.confinement.policyPath !== undefined ||
+      input.confinement.evidence !== undefined
+    ) {
+      return refuse([
+        "verifier confinement refused: a supplied policy path and measured evidence must be provided together",
+      ])
     } else {
       const targets = verifyPolicyTargets(input.confinement.protectedTargets)
       if (!targets.ok) {
@@ -617,6 +669,43 @@ export async function compareVerificationTrees(
       ])
     }
     confinement = { policyPath, evidence }
+  }
+
+  // Test-only seam for R3-001 continuity: any change made here occurs after acceptance of the
+  // supplied identity and before the first launch. The backend must still refuse at execute().
+  try {
+    input.confinement?.onBeforeDispatch?.()
+  } catch (error) {
+    const baseRefusal = absent("base", testBytesDigest)
+    const candidateRefusal = absent("candidate", testBytesDigest)
+    return {
+      version: 1,
+      classification: "inconclusive",
+      testPath: input.testPath,
+      testBytesDigest,
+      command: input.command.join(" "),
+      base: baseRefusal,
+      candidate: candidateRefusal,
+      reasons: [
+        `verifier confinement refused: before-dispatch continuity check failed (${String(error)})`,
+      ],
+    }
+  }
+
+  if (confinement !== undefined) {
+    const continuity = validateMeasuredPolicy(confinement.policyPath, confinement.evidence)
+    if (!continuity.ok) {
+      return {
+        version: 1,
+        classification: "inconclusive",
+        testPath: input.testPath,
+        testBytesDigest,
+        command: input.command.join(" "),
+        base: absent("base", testBytesDigest),
+        candidate: absent("candidate", testBytesDigest),
+        reasons: [`verifier confinement refused: ${continuity.reason}`],
+      }
+    }
   }
 
   const base = await runOnce("base", input.baseDir, input, "base", baseDigest, confinement)

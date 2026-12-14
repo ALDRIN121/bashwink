@@ -26,6 +26,7 @@ import {
   canonicalPolicyPath,
   type EnforcementEvidence,
   probeEnforcement,
+  validateMeasuredPolicy,
 } from "./verifier-sandbox.ts"
 import path from "node:path"
 import { verifyEvidenceFile, evidencePrefixDigestAt } from "./security.ts"
@@ -579,6 +580,12 @@ export interface IndependentVerificationInput {
    * exercisable on a capable machine. It can only make the verifier more restrictive; it never
    * enables execution.
    */
+  /**
+   * Test-only: simulate the measured policy file changing after measurement
+   * and before dispatch. It makes the production path more restrictive only;
+   * it never enables execution. The changed bytes must be refused.
+   */
+  readonly simulatePolicyMutationAfterMeasurement?: boolean
   readonly simulateUnenforceableHost?: boolean
   readonly mode?: "acceptance" | "diagnostic"
   /**
@@ -922,11 +929,28 @@ export async function runIndependentVerification(
       if (measured.enforced) {
         evidence = measured
         confinementScratch = scratch
+        if (input.simulatePolicyMutationAfterMeasurement === true) {
+          // Controlled test-only identity change after measurement. The plan/backend must refuse
+          // rather than execute under these substituted bytes.
+          writeFileSync(
+            confinementPolicy,
+            `${readFileSync(confinementPolicy, "utf8")}\n; continuity-mutation\n`,
+          )
+        }
       }
     } catch {
       evidence = undefined
       confinementPolicy = undefined
     }
+  }
+  const policyContinuity =
+    evidence !== undefined && confinementPolicy !== undefined
+      ? validateMeasuredPolicy(confinementPolicy, evidence)
+      : undefined
+  if (policyContinuity?.ok === false) {
+    return unverifiedReport([
+      `measured verifier policy identity is no longer current before dispatch: ${policyContinuity.reason}; acceptance refused with zero workload dispatch`,
+    ])
   }
   // A caller-declared capability is never a substitute for measured enforcement: it can name a
   // backend, but only the probe can establish that the policy held.

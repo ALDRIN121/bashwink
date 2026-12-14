@@ -2550,3 +2550,18 @@ tree digest, written through `saveRunRecord`), then exercises the INSTALLED bina
   (control precondition: unbound fixture cannot pass under R3-004) — safety lines
   pass individually. Originals remain unmodified (R3-009).
 - Real profile trust digest `44530c09a6983680` unchanged.
+
+## 2026-12-14 — Phase 3 CSV PTY flow, 13/13 installed e2e
+
+`scripts/standalone/test-e2e.mjs` scenario 13 (installed binary, real PTY, mock
+provider) drives the Phase 3 CSV fixture: a quoted field whose content contains a
+generated newline, plus comma-field and plain-field positive controls in ONE test
+file whose bytes are byte-identical before and after the run; an unrelated
+`legacy.test.cjs` failure exists in the repo and is verified to remain failing and
+untouched; the run records `Changed csv.js`, the test command exit 0, `Status
+completed`, and `evidence verify` passes. Without an approved contract the run
+claims NO acceptance binding (fail-closed), asserted explicitly; the contract-bound
+fresh-final-tree seal is proven by the installed successor suite (bound run +
+`verifyProofPack` + ambiguity/`--run` controls).
+
+`npm run test:standalone:e2e` → **13/13** scenarios PASS.

@@ -377,15 +377,37 @@ function inferVerificationRole(rel: string): VerificationFileRole {
 export function verificationSnapshotFromWorkspaceBaseline(
   baseline: WorkspaceBaseline,
   treeDigest: string,
+  roles: Readonly<Record<string, VerificationFileRole>> = {},
 ): VerificationSnapshotDocument {
+  if (baseline.partial === true) {
+    throw new Error(
+      `native baseline conversion refused: partial capture${baseline.partialReason === undefined ? "" : ` (${baseline.partialReason})`}`,
+    )
+  }
+  if (!/^[0-9a-f]{64}$/.test(treeDigest)) {
+    throw new Error("native baseline conversion refused: treeDigest is not a complete SHA-256")
+  }
   const files: Record<string, VerificationSnapshotFile> = {}
   for (const [rel, digest] of Object.entries(baseline.protectedTestHashes)) {
-    files[rel] = { digest, role: inferVerificationRole(rel) }
+    files[rel] = { digest, role: roles[rel] ?? inferVerificationRole(rel) }
   }
+  for (const [rel, role] of Object.entries(roles)) {
+    const entry = files[rel]
+    if (entry === undefined) {
+      throw new Error(
+        `native baseline conversion refused: role declared for unfrozen file '${rel}'`,
+      )
+    }
+    files[rel] = { ...entry, role }
+  }
+  const protectedPaths = Object.entries(files)
+    .filter(([, entry]) => entry.role !== "implementation")
+    .map(([rel]) => rel)
+    .sort()
   return {
     version: 1,
     files,
-    protected: Object.keys(files).sort(),
+    protected: protectedPaths,
     treeDigest,
   }
 }
@@ -1083,6 +1105,15 @@ export async function runIndependentVerification(
       ...derivedClosure.files.filter((rel) => frozenRoles[rel] !== "implementation"),
     ]),
   ].sort()
+  // Consistency: a file declared implementation in the snapshot must actually be the thing that
+  // changed, and no protected/helper file may masquerade as implementation-changed. The set is
+  // computed above from frozen roles; assert it contains no protected path.
+  for (const rel of implementationChanged) {
+    if (effectiveProtected.includes(rel)) {
+      preflight.push(`implementation-changed file '${rel}' is also in the protected set`)
+    }
+  }
+  if (preflight.length > 0) return unverifiedReport(preflight)
 
   const comparisonResults: {
     criterionId: string

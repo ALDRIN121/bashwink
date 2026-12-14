@@ -26,6 +26,8 @@ import {
 import { retrievableMemories } from "../../src/standalone/memory-review.ts"
 import { compareVerificationTrees } from "../../src/standalone/verification-plan.ts"
 import {
+  freezeVerificationSnapshot,
+  parseVerificationSnapshot,
   runIndependentVerification,
   verificationSnapshotFromWorkspaceBaseline,
 } from "../../src/standalone/verifier.ts"
@@ -91,7 +93,13 @@ test("R3-002: installed `proof freeze` parses <dir> positionally and freezes dec
         "--files",
         "a.test.cjs,value.cjs,expected.cjs",
         "--protected",
-        "expected.cjs",
+        "a.test.cjs,expected.cjs",
+        "--role",
+        "value.cjs=implementation",
+        "--role",
+        "a.test.cjs=test",
+        "--role",
+        "expected.cjs=assertion-helper",
       ],
       {
         cwd: root,
@@ -112,8 +120,12 @@ test("R3-002: installed `proof freeze` parses <dir> positionally and freezes dec
       "expected.cjs",
       "value.cjs",
     ])
-    assert.deepEqual(snapshot.protected, ["expected.cjs"])
+    assert.deepEqual(snapshot.protected, ["a.test.cjs", "expected.cjs"])
     assert.match(snapshot.treeDigest, /^[0-9a-f]{64}$/)
+    assert.deepEqual(parseVerificationSnapshot(snapshot).problems, [])
+    assert.equal(snapshot.files["a.test.cjs"]?.role, "test")
+    assert.equal(snapshot.files["value.cjs"]?.role, "implementation")
+    assert.equal(snapshot.files["expected.cjs"]?.role, "assertion-helper")
     for (const [rel, entry] of Object.entries(snapshot.files)) {
       assert.equal(
         entry.digest,
@@ -149,6 +161,33 @@ test("R3-002: installed `proof freeze` parses <dir> positionally and freezes dec
   }
 })
 
+test("R3-002: native conversion refuses a partial capture even with a valid tree digest", () => {
+  const root = mkdtempSync(path.join(tmpdir(), "bw-native-partial-"))
+  try {
+    const dir = path.join(root, "base")
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(path.join(dir, "a.test.cjs"), 'require("node:test")("x",()=>{})\\n')
+    const native = captureWorkspaceBaseline(dir)
+    const treeDigest = captureWorkspaceTreeDigest(dir).digest
+    assert.ok(treeDigest)
+    assert.throws(
+      () =>
+        verificationSnapshotFromWorkspaceBaseline(
+          { ...native, partial: true, partialReason: "file_limit_1" },
+          treeDigest,
+        ),
+      /partial capture/,
+    )
+    assert.deepEqual(
+      parseVerificationSnapshot(verificationSnapshotFromWorkspaceBaseline(native, treeDigest))
+        .problems,
+      [],
+    )
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
 test("R3-002: native WorkspaceBaseline snapshot supports genuine red-to-green", async () => {
   const root = mkdtempSync(path.join(tmpdir(), "bw-native-base-"))
   try {
@@ -169,20 +208,19 @@ test("R3-002: native WorkspaceBaseline snapshot supports genuine red-to-green", 
     const native = captureWorkspaceBaseline(baseDir)
     const treeDigest = captureWorkspaceTreeDigest(baseDir).digest
     assert.ok(treeDigest, "native conversion requires a complete base tree digest")
+    assert.equal(native.partial, undefined)
     const converted = verificationSnapshotFromWorkspaceBaseline(native, treeDigest)
-    // The native capture hashes test files and package.json only; value.cjs is the implementation
-    // under verification, so freeze it explicitly as implementation rather than inferring helper.
-    const implementationDigest = createHash("sha256")
-      .update(readFileSync(path.join(baseDir, "value.cjs")))
-      .digest("hex")
-    const baselineDocument = {
-      ...converted,
-      files: {
-        ...converted.files,
-        "value.cjs": { digest: implementationDigest, role: "implementation" as const },
-      },
-      protected: converted.protected.filter((rel) => rel !== "value.cjs"),
-    }
+    assert.deepEqual(parseVerificationSnapshot(converted).problems, [])
+    // The native capture hashes test files and package.json only; value.cjs is not part of that
+    // capture. Freeze the complete acceptance set through the supported producer with explicit
+    // roles instead of surgically editing a converted document.
+    const baselineDocument = freezeVerificationSnapshot(
+      baseDir,
+      ["a.test.cjs", "value.cjs"],
+      ["a.test.cjs"],
+      { "value.cjs": "implementation", "a.test.cjs": "test" },
+    )
+    assert.deepEqual(parseVerificationSnapshot(baselineDocument).problems, [])
     const baselineFile = path.join(root, "baseline.json")
     writeFileSync(baselineFile, JSON.stringify(baselineDocument) + "\n")
     const evidenceDir = path.join(root, "evidence")

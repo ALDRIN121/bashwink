@@ -46,7 +46,11 @@ import { renderActionCard } from "./action-card.ts"
 import { buildImpactMap } from "./impact-map.ts"
 import { buildReviewPack, renderReviewPack } from "./review-pack.ts"
 import { captureWorkspaceTreeDigest } from "./workspace-digest.ts"
-import { freezeVerificationSnapshot, runIndependentVerification } from "./verifier.ts"
+import {
+  freezeVerificationSnapshot,
+  parseVerificationSnapshot,
+  runIndependentVerification,
+} from "./verifier.ts"
 import { compareVerificationTrees } from "./verification-plan.ts"
 import {
   attachManualReviews,
@@ -2917,8 +2921,54 @@ async function handleProofCli(
       .split(",")
       .map((f) => f.trim())
       .filter(Boolean)
+    const roleFlags: string[] = []
+    for (let i = 0; i < subArgs.length; i += 1) {
+      const arg = subArgs[i]!
+      if (arg.startsWith("--role=")) roleFlags.push(arg.slice("--role=".length))
+      else if (arg === "--role" && subArgs[i + 1] !== undefined) roleFlags.push(subArgs[i + 1]!)
+    }
+    const roles: Record<string, string> = {}
+    for (const raw of roleFlags) {
+      const eq = raw.indexOf("=")
+      if (eq <= 0) {
+        io.writeError("proof freeze --role expects <path>=<role>.\n")
+        return 2
+      }
+      roles[raw.slice(0, eq)] = raw.slice(eq + 1)
+    }
+    // Also accept the space-separated form `--role path=role` already handled above when the
+    // equals form is absent; validate every declared role before freezing.
+    const validRoles = new Set([
+      "test",
+      "assertion-helper",
+      "fixture",
+      "runner-config",
+      "implementation",
+    ])
+    for (const [rel, role] of Object.entries(roles)) {
+      if (!validRoles.has(role)) {
+        io.writeError(`proof freeze role for '${rel}' is not a valid verification role: ${role}\\n`)
+        return 2
+      }
+      if (!files.includes(rel)) {
+        io.writeError(`proof freeze role declared for '${rel}', which is not in --files.\\n`)
+        return 2
+      }
+    }
     try {
-      const snapshot = freezeVerificationSnapshot(dir, files, protectedPaths)
+      const snapshot = freezeVerificationSnapshot(
+        dir,
+        files,
+        protectedPaths,
+        roles as Record<string, never>,
+      )
+      const problems = parseVerificationSnapshot(snapshot).problems
+      if (problems.length > 0) {
+        io.writeError(
+          `proof freeze refused to write an invalid snapshot: ${problems.join("; ")}\\n`,
+        )
+        return 2
+      }
       const out = path.resolve(cwd, target)
       mkdirSync(path.dirname(out), { recursive: true, mode: 0o700 })
       writeFileSync(out, `${JSON.stringify(snapshot, null, 2)}\n`, {

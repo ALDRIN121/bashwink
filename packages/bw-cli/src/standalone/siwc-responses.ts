@@ -2,8 +2,9 @@
 import type { CompleteRequest } from "./provider.ts"
 import { ProviderRequestError } from "./provider.ts"
 import type { ChatMessage, ProviderCompletion, ToolCall } from "./types.ts"
-import { BUILTIN_TOOL_DEFINITIONS } from "./tools.ts"
 import { nonempty, object, requestProofText, type ProofHTTPOptions } from "./siwc-http.ts"
+
+const proofEdit = { path: "proof.txt", oldText: "before\n", newText: "after\n" } as const
 
 interface AdapterOptions extends ProofHTTPOptions {
   readonly acceptNoHardOutputCap?: boolean
@@ -17,7 +18,8 @@ function rejectDecodedCredential(value: unknown, token: string): void {
   const pending: unknown[] = [value]
   while (pending.length) {
     const item = pending.pop()
-    if (typeof item === "string" && item.includes(token)) throw new ProofStreamError("Credential echo")
+    if (typeof item === "string" && item.includes(token))
+      throw new ProofStreamError("Credential echo")
     if (Array.isArray(item)) pending.push(...item)
     else if (item && typeof item === "object") {
       for (const [key, entry] of Object.entries(item)) {
@@ -70,6 +72,28 @@ function replay(messages: readonly ChatMessage[]): unknown[] {
   return input
 }
 
+const knownFailureReasons = new Set([
+  "subscription_sharing_user_not_eligible",
+  "subscription_sharing_usage_limit_exceeded",
+  "subscription_sharing_usage_unavailable",
+  "subscription_sharing_unsupported_capability",
+  "subscription_sharing_route_not_supported",
+  "subscription_sharing_invalid_user",
+  "subscription_sharing_user_unavailable",
+  "chatpass_v2_scope_not_authorized",
+  "chatpass_v2_invalid_authorization_context",
+  "invalid_function_parameters",
+  "invalid_json_schema",
+  "invalid_request_error",
+  "server_error",
+  "max_output_tokens",
+  "content_filter",
+])
+
+function optionalField(value: unknown, key: string): unknown {
+  return value && typeof value === "object" ? (value as Record<string, unknown>)[key] : undefined
+}
+
 function parseCompletedSSE(text: string): ProviderCompletion {
   // Parse frames only after consuming the entire bounded stream. Never dispatch a delta or
   // output_item.done, including when an error/truncated frame follows response.completed.
@@ -91,8 +115,21 @@ function parseCompletedSSE(text: string): ProviderCompletion {
     const event = object(JSON.parse(data.join("\n")))
     const type = nonempty(event["type"])
     if (eventName && eventName !== type) throw new ProofStreamError("SSE event mismatch")
-    if (["error", "response.failed", "response.incomplete", "response.cancelled"].includes(type))
-      throw new ProofStreamError("Inference did not complete")
+    if (
+      type === "error" ||
+      type === "response.failed" ||
+      type === "response.incomplete" ||
+      type === "response.cancelled"
+    ) {
+      const response = event["response"]
+      const reason =
+        event["code"] ??
+        optionalField(event["error"] ?? optionalField(response, "error"), "code") ??
+        optionalField(optionalField(response, "incomplete_details"), "reason")
+      const detail =
+        typeof reason === "string" && knownFailureReasons.has(reason) ? `: ${reason}` : ""
+      throw new ProofStreamError(`Inference did not complete (${type}${detail})`)
+    }
     if (completed) throw new ProofStreamError("Unexpected data after completion")
     if (type === "response.completed") completed = object(event["response"])
     else if (!type.startsWith("response.")) throw new ProofStreamError("Unexpected SSE event")
@@ -122,9 +159,7 @@ function parseCompletedSSE(text: string): ProviderCompletion {
       // This is a disposable one-edit proof, not a general-purpose editing provider.
       if (
         Object.keys(input).sort().join(",") !== "newText,oldText,path" ||
-        input["path"] !== "proof.txt" ||
-        input["oldText"] !== "before\n" ||
-        input["newText"] !== "after\n"
+        Object.entries(proofEdit).some(([key, value]) => input[key] !== value)
       )
         throw new ProofStreamError("Tool exceeds proof scope")
       toolCalls.push({
@@ -190,7 +225,6 @@ export function createResponsesAdapter(getAccessToken: () => string, options: Ad
       throw new Error("Explicit proof-only acceptance of no hard output cap required")
     if (req.signal?.aborted) throw new ProviderRequestError("cancelled", "Proof request cancelled")
     const token = getAccessToken()
-    const editTool = BUILTIN_TOOL_DEFINITIONS.find((t) => t.name === "edit_file")!
     const result = await requestProofText(
       "https://api.openai.com/v1/responses",
       {
@@ -213,9 +247,20 @@ export function createResponsesAdapter(getAccessToken: () => string, options: Ad
               tools: [
                 {
                   type: "function",
-                  name: editTool.name,
-                  description: editTool.description,
-                  parameters: editTool.parameters,
+                  name: "edit_file",
+                  description: "Replace the one disposable proof fixture after human approval.",
+
+                  parameters: {
+                    type: "object",
+                    properties: Object.fromEntries(
+                      Object.entries(proofEdit).map(([key, value]) => [
+                        key,
+                        { type: "string", description: `Exactly ${JSON.stringify(value)}.` },
+                      ]),
+                    ),
+                    required: Object.keys(proofEdit),
+                    additionalProperties: false,
+                  },
                 },
               ],
             },
@@ -231,8 +276,16 @@ export function createResponsesAdapter(getAccessToken: () => string, options: Ad
     )
     try {
       if (result.text.includes(token)) throw new ProofStreamError("Credential echo")
-      if (!/^text\/event-stream(?:;|$)/i.test(result.contentType))
-        throw new ProofStreamError("Expected an event-stream content type")
+      // The live endpoint can omit this header. In that case the same strict parser must
+      // still prove a complete stream. An explicit, incompatible type is never sniffed.
+      if (result.contentType !== "" && !/^text\/event-stream(?:;|$)/i.test(result.contentType)) {
+        const mediaType = result.contentType.split(";", 1)[0]?.trim().toLowerCase()
+        let category = "another content type"
+        if (mediaType === "application/json") category = "JSON"
+        if (mediaType === "text/html") category = "HTML"
+        if (mediaType === "text/plain") category = "plain text"
+        throw new ProofStreamError(`Expected an event-stream content type (received ${category})`)
+      }
       const completion = parseCompletedSSE(result.text)
       rejectDecodedCredential(completion, token)
       if (completion.toolCalls.length) {
@@ -241,7 +294,8 @@ export function createResponsesAdapter(getAccessToken: () => string, options: Ad
       }
       return completion
     } catch (error) {
-      const reason = error instanceof ProofStreamError ? error.message : "Invalid JSON or response fields"
+      const reason =
+        error instanceof ProofStreamError ? error.message : "Invalid JSON or response fields"
       throw new ProviderRequestError(
         "malformed_response",
         `Proof rejected Responses stream: ${reason}; no tools dispatched`,

@@ -32,7 +32,14 @@ import {
   renderContractSummary,
   reviseActiveContract,
 } from "./contract-store.ts"
-import { exportProofBundle, renderProofSummary, verifyProofPack } from "./proof.ts"
+import {
+  attachManualReviews,
+  exportProofBundle,
+  proofBindingDigest,
+  renderProofSummary,
+  sealProofPack,
+  verifyProofPack,
+} from "./proof.ts"
 import {
   probeModels,
   testProviderConnection,
@@ -44,6 +51,7 @@ import {
   canonicalWorkspace,
   clearWorkspacePermissionRules,
   createBoundaryContext,
+  createStandaloneRecorder,
   grantWorkspaceTrust,
   isValidPermissionMode,
   isWorkspaceTrusted,
@@ -53,6 +61,7 @@ import {
   purgeExpiredArtifacts,
   sanitizeSecretText,
   saveAlwaysPermissionRule,
+  saveRunRecord,
   setWorkspacePermissionMode,
   verifyEvidenceFile,
 } from "./security.ts"
@@ -83,6 +92,17 @@ import {
   runTask,
   type ApprovalRequest,
 } from "./task-loop.ts"
+import { captureWorkspaceBaseline } from "./baseline.ts"
+import { complete as providerComplete } from "./provider.ts"
+import {
+  approvePlanForContract,
+  draftPlan,
+  loadPlan,
+  planScopePaths,
+  renderPlanSummary,
+  savePlanDraft,
+  type PlanDraft,
+} from "./planner.ts"
 import { PROVIDER_CATALOG, findProviderPreset, type ProviderPreset } from "./provider-catalog.ts"
 import {
   CURSOR_SHOW,
@@ -144,6 +164,7 @@ import type {
   ApprovalDecision,
   ConnectionTestSummary,
   CredentialConfig,
+  ManualReviewRecord,
   PermissionMode,
   ProofPackManifest,
   SavedPermissionRule,
@@ -2246,7 +2267,13 @@ function handleContractCli(
     const criteria =
       rawCriteria.length > 0
         ? rawCriteria.map((raw, idx) => parseCriterionSpec(raw, idx))
-        : [{ id: "checks.pass", statement: "Verify changes with test/check run" }]
+        : [
+            {
+              id: "checks.pass",
+              statement: "Verify changes with test/check run",
+              command: "node --test",
+            },
+          ]
     const maxFilesRaw = readFlagOne("--max-files")
     let maxFiles: number | undefined
     if (maxFilesRaw !== undefined) {
@@ -2362,6 +2389,140 @@ function handleProofCli(
     return 0
   }
 
+  if (action === "review") {
+    // bashwink proof review <runId> --criterion <id> --verdict pass|fail --by <reviewer> [--note <text>]
+    // Trusted attributed manual observation (BW-092). Records a `manual_review` evidence entry,
+    // attaches the review to the sealed proof and re-seals. A fail verdict never upgrades.
+    const runId = target
+    const readOne = (flag: string): string | undefined => {
+      const idx = subArgs.indexOf(flag)
+      if (idx >= 0 && subArgs[idx + 1] !== undefined) return subArgs[idx + 1]
+      const eq = subArgs.find((a) => a.startsWith(`${flag}=`))
+      return eq === undefined ? undefined : eq.slice(flag.length + 1)
+    }
+    const criterionId = readOne("--criterion")
+    const verdictRaw = readOne("--verdict")
+    const reviewer = readOne("--by")
+    const note = readOne("--note")
+    if (!runId || !criterionId || !reviewer || reviewer.trim() === "") {
+      io.writeError(
+        "Usage: bashwink proof review <runId> --criterion <id> --verdict pass|fail --by <reviewer> [--note <text>]\\n",
+      )
+      return 2
+    }
+    if (verdictRaw !== "pass" && verdictRaw !== "fail") {
+      io.writeError("proof review --verdict must be 'pass' or 'fail'.\\n")
+      return 2
+    }
+    const run = loadRunRecord(dataDir, runId)
+    if (!run?.proofPack || run.proofPack.version !== 2 || !run.proofPack.binding?.contract) {
+      io.writeError(
+        `Run '${runId}' has no sealed (version 2) proof to attach a manual review to.\\n`,
+      )
+      return 1
+    }
+    const contract = run.proofPack.binding.contract
+    const criterion = contract.criteria.find((c) => c.id === criterionId)
+    if (!criterion || criterion.status === "dropped") {
+      io.writeError(
+        `Criterion '${criterionId}' is not an active criterion of the bound contract.\\n`,
+      )
+      return 1
+    }
+    if (contract.approval !== "approved") {
+      io.writeError("Bound contract is not approved; manual review cannot verify it.\\n")
+      return 1
+    }
+    const evidenceDir = path.dirname(run.proofPack.evidenceFile)
+    const recorder = createStandaloneRecorder(evidenceDir, run.runId)
+    const reviewedAt = new Date().toISOString()
+    const draft: ManualReviewRecord = {
+      criterionId,
+      contractId: contract.id,
+      contractRevision: contract.revision,
+      reviewer: reviewer.trim(),
+      reviewedAt,
+      verdict: verdictRaw,
+      ...(note !== undefined && note.trim() !== "" ? { note: note.trim() } : {}),
+      runId: run.runId,
+      ...(run.proofPack.binding.finalTreeDigest
+        ? { finalTreeDigest: run.proofPack.binding.finalTreeDigest }
+        : {}),
+    }
+    const entry = recorder.recordTool(
+      "after",
+      { id: `manual-review-${criterionId}`, tool: "manual_review", sessionID: run.runId },
+      {
+        status: "completed",
+        input: {
+          criterionId,
+          reviewer: draft.reviewer,
+          verdict: verdictRaw,
+          contractId: contract.id,
+          contractRevision: contract.revision,
+        },
+      },
+    )
+    const review: ManualReviewRecord = {
+      ...draft,
+      evidenceSeq: entry.seq,
+      evidenceHash: entry.hash,
+    }
+    const attached = attachManualReviews(run.proofPack, [review])
+    const reasons = attached.unverifiedReasons.filter(
+      (r) => !r.startsWith(`Required contract criterion '${criterionId}' is`),
+    )
+    const stillUnmet = attached.criteria.some(
+      (c) => c.required && (c.status === "failed" || c.status === "not_run"),
+    )
+    const upgraded =
+      verdictRaw === "pass" &&
+      !stillUnmet &&
+      !attached.checks.some((c) => c.status === "failed" && !c.superseded && !c.exploratory) &&
+      attached.testIntegrity.length === 0 &&
+      attached.evidenceChainOk &&
+      !attached.baseline?.partial &&
+      !attached.unobservableMutations
+    const candidate: ProofPackManifest = {
+      ...attached,
+      verified: upgraded,
+      claimStatus: upgraded
+        ? "verified"
+        : attached.claimStatus === "verified"
+          ? "done_unverified"
+          : attached.claimStatus,
+      unverifiedReasons: upgraded ? [] : reasons,
+    }
+    const digest = proofBindingDigest(candidate, contract, run.proofPack.binding.finalTreeDigest)
+    const anchor = recorder.recordTool(
+      "after",
+      { id: "proof-binding", tool: "proof_binding", sessionID: run.runId },
+      { status: "completed", input: { digest } },
+    )
+    const liveEntries = verifyEvidenceFile(run.proofPack.evidenceFile)
+    const sealedRaw = sealProofPack(
+      candidate,
+      contract,
+      run.proofPack.binding.finalTreeDigest,
+      anchor,
+    )
+    const sealed = {
+      ...sealedRaw,
+      evidenceEntries: liveEntries.ok ? liveEntries.entries : anchor.seq,
+    }
+    const check = verifyProofPack(sealed)
+    if (!check.ok) {
+      for (const issue of check.issues)
+        io.writeError(`Proof re-seal failed verification: ${issue}\\n`)
+      return 1
+    }
+    saveRunRecord(dataDir, { ...run, proofPack: sealed, claimStatus: sealed.claimStatus })
+    io.write(
+      `Recorded manual review: criterion '${criterionId}' ${verdictRaw} by ${review.reviewer} (run ${run.runId}, claim=${sealed.claimStatus}).\\n`,
+    )
+    return 0
+  }
+
   if (action === "verify") {
     let manifest: ProofPackManifest | undefined
     if (target && existsSync(path.resolve(cwd, target))) {
@@ -2398,7 +2559,7 @@ function handleProofCli(
     return 0
   }
 
-  io.writeError(`Unknown proof subcommand '${action}'. Use: show, verify.\n`)
+  io.writeError(`Unknown proof subcommand '${action}'. Use: show, verify, review.\n`)
   return 2
 }
 
@@ -2771,6 +2932,7 @@ export async function runStandalone(
     const gitBranch = detectGitBranch(canonical)
     const initialPerms = loadWorkspacePermissions(resolved.config, canonical)
     let permissionMode: PermissionMode = initialPerms.mode
+    let pendingPlanRef: { readonly id: string; readonly revision: number } | undefined
     let savedRules: readonly SavedPermissionRule[] = initialPerms.rules
 
     const confirmCrossWorkspaceSession = async (
@@ -3323,6 +3485,116 @@ export async function runStandalone(
           )
           return "continue"
         }
+        if (cmdName === "plan") {
+          try {
+            const active = (() => {
+              try {
+                return loadActiveContract(resolved.data, canonical)
+              } catch {
+                return undefined
+              }
+            })()
+            const parts = (cmdArgs ?? "").trim().split(/\s+/).filter(Boolean)
+            const sub = (parts[0] ?? "show").toLowerCase()
+            const rest = parts.slice(1).join(" ").trim()
+            if (!activeConfig && sub !== "show") {
+              io.write("No model configured; cannot draft a plan. Run /connect first.\n")
+              return "continue"
+            }
+            if (sub === "draft" || sub === "revise") {
+              const objective = rest !== "" ? rest : (active?.objective ?? "Plan the next task")
+              const baseline = captureWorkspaceBaseline(canonical)
+              const files = [
+                ...new Set([
+                  ...(active ? active.allowedPaths : []),
+                  ...baseline.dirtyFiles.slice(0, 50),
+                ]),
+              ]
+              const required = active
+                ? active.criteria
+                    .filter((c) => c.required && c.status !== "dropped")
+                    .map((c) => c.id)
+                : []
+              const completeImpl = options.completeImpl
+              const draft = await draftPlan(objective, baseline, canonical, active, files, {
+                config: activeConfig!,
+                complete: async (req) =>
+                  completeImpl ? await completeImpl(req) : await providerComplete(req),
+                env,
+              })
+              const file = savePlanDraft(resolved.data, canonical, draft, required)
+              io.write(`\n${renderPlanSummary(draft)}\nSaved draft: ${file}\n`)
+              io.write(
+                "Review it, then `/plan approve <planId> <revision>` to bind it to the contract.\n",
+              )
+            } else if (sub === "show") {
+              const planId = parts[1] ?? ""
+              const revision = Number(parts[2] ?? "1")
+              if (!planId) {
+                io.write("Usage: /plan show <planId> [revision]\n")
+              } else {
+                const plan = loadPlan(
+                  resolved.data,
+                  canonical,
+                  planId,
+                  Number.isSafeInteger(revision) && revision >= 1 ? revision : 1,
+                )
+                io.write(`\n${renderPlanSummary(plan)}\n`)
+              }
+            } else if (sub === "approve") {
+              const planId = parts[1] ?? ""
+              const revision = Number(parts[2] ?? "1")
+              if (!active) {
+                io.writeError("No active approved contract to bind a plan to.\n")
+              } else if (!planId) {
+                io.writeError("Usage: /plan approve <planId> [revision]\n")
+              } else {
+                const reviewer = env["USER"] ?? env["USERNAME"] ?? "terminal-user"
+                const approval = approvePlanForContract(
+                  resolved.data,
+                  canonical,
+                  planId,
+                  Number.isSafeInteger(revision) && revision >= 1 ? revision : 1,
+                  reviewer,
+                  active,
+                )
+                pendingPlanRef = { id: approval.id, revision: approval.revision }
+                io.write(
+                  `Approved plan ${approval.id} r${approval.revision} for contract ${active.id} r${active.revision} (digest ${approval.digest.slice(0, 12)}…).\n` +
+                    "The next task runs under this plan; scope or snapshot changes require a new revision.\n",
+                )
+              }
+            } else if (sub === "reject") {
+              io.write(
+                "Plan draft left unapproved. Revise with `/plan revise <text>` or discard by ignoring it.\n",
+              )
+            } else if (sub === "resume") {
+              const planId = parts[1] ?? ""
+              const revision = Number(parts[2] ?? "1")
+              if (!active || !planId) {
+                io.writeError(
+                  "Usage: /plan resume <planId> [revision] (requires an active contract)\n",
+                )
+              } else {
+                const plan = loadPlan(
+                  resolved.data,
+                  canonical,
+                  planId,
+                  Number.isSafeInteger(revision) && revision >= 1 ? revision : 1,
+                )
+                pendingPlanRef = { id: plan.id, revision: plan.revision }
+                io.write(
+                  `Plan ${plan.id} r${plan.revision}: ${planScopePaths(plan).allPaths.join(", ") || "(no files)"}. Resume re-verifies the approval against the live contract and snapshot at dispatch.\n`,
+                )
+              }
+            } else {
+              io.write("Usage: /plan draft|show|approve|reject|resume ...\n")
+            }
+          } catch (err) {
+            io.writeError(`${err instanceof Error ? err.message : String(err)}\n`)
+          }
+          return "continue"
+        }
         if (cmdName === "contract") {
           try {
             const active = loadActiveContract(resolved.data, canonical)
@@ -3592,6 +3864,41 @@ export async function runStandalone(
               currentAbort = undefined
               return
             }
+            let activePlan: PlanDraft | undefined
+            let activePlanApproval: import("./planner.ts").ContractPlanApproval | undefined
+            if (activeContract && pendingPlanRef) {
+              try {
+                activePlan = loadPlan(
+                  resolved.data,
+                  canonical,
+                  pendingPlanRef.id,
+                  pendingPlanRef.revision,
+                )
+                const { createHash } = await import("node:crypto")
+                const { realpathSync } = await import("node:fs")
+                const planDir = path.join(
+                  resolved.data,
+                  "plan-drafts",
+                  createHash("sha256").update(realpathSync(canonical)).digest("hex"),
+                )
+                const storedApproval = JSON.parse(
+                  readFileSync(
+                    path.join(
+                      planDir,
+                      pendingPlanRef.id +
+                        ".r" +
+                        pendingPlanRef.revision +
+                        ".json.contract-approval",
+                    ),
+                    "utf8",
+                  ),
+                ) as import("./planner.ts").ContractPlanApproval
+                activePlanApproval = storedApproval
+              } catch {
+                activePlan = undefined
+                activePlanApproval = undefined
+              }
+            }
             let result: TaskResult
             let lastRequest: Pick<SessionStatus, "requestLimit" | "context"> = {}
             try {
@@ -3606,6 +3913,8 @@ export async function runStandalone(
                   history: activeSession.messages,
                   budgets: parsedRunOpts.cliBudgets,
                   ...(activeContract ? { contract: activeContract } : {}),
+                  ...(activePlan ? { plan: activePlan } : {}),
+                  ...(activePlanApproval ? { planApproval: activePlanApproval } : {}),
                   requireContract: parsedRunOpts.requireContract,
                   signal: currentAbort.signal,
                 },
@@ -3700,6 +4009,11 @@ export async function runStandalone(
                       for (const line of wrapPlainText(badge, terminalCols(io) - 3)) {
                         io.write(`  ${io.style.violet(line)}\n`)
                       }
+                    } else if (event.type === "assistant_preview" && io instanceof RawTerminalIO) {
+                      spinnerText = event.text.trim()
+                        ? `Responding  ${event.text}`
+                        : "Receiving response…"
+                      startSpinnerAndCancel()
                     } else if (event.type === "assistant_progress" && io instanceof RawTerminalIO) {
                       clearSpinnerLine()
                       flushReadBurst()

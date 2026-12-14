@@ -16,6 +16,9 @@ configuration and estimated dollar totals from new standalone runs. Older
 profiles load without their pricing entry, and existing session and run records
 remain readable. Reject obsolete standalone dollar-limit settings before a
 provider request so a previously capped invocation fails predictably.
+## 13 December 2026 — Partial proof and backend implementation
+
+Command-bound criteria now require a matching observation and matching bounded workspace digest before passing. Unbound criteria remain `not_run`. Version 2 proof receipts bind their contents to an evidence-chain entry. The chain is unkeyed and does not protect against an owner who rewrites the entire log. The local command backend exposes its lack of filesystem, network and process isolation. These changes were under review at the time and did not close BW-092 or BW-030. **Superseded 2026-12-13:** BW-092 is Done with local evidence (trusted attributed manual review via `bashwink proof review`, bound to run/contract revision/final tree digest; a fail verdict never upgrades). BW-093 and BW-094 are likewise Done locally. BW-030 was completed separately on `main` (see ADR-020 implementation note below); the Phase 3 gate remains open. See the 2026-12-13 completion entry in [TEST_EVIDENCE](TEST_EVIDENCE.md).
 
 ## 2026-11-29 — Model context targets
 
@@ -378,3 +381,38 @@ The 0.2 cosine cutoff was adjusted against these same fixtures and requires
 independent calibration. BW-052 remains
 in progress pending its broader benchmark and opt-in criteria. Freshness detection
 is pending BW-025 and BW-070.
+### 2026-12-06: standalone memory foundation (BW-021, provisional)
+
+Use Node's built-in SQLite for an isolated local candidate store, preserving the standalone runtime's zero-dependency packaging and the planned FTS direction. Git common-directory device/inode identity groups linked worktrees and separates clones while tolerating a local rename. This identity is provisional: filesystem copying and inode reuse make it unsuitable as a durable trust boundary. Resolve that limitation before connecting the store to retrieval or treating BW-021 as complete. Candidates are neither approved nor supplied to prompts by this increment.
+
+
+### 2026-12-07: memory review foundation and incomplete scans
+
+Keep review operations internal until identity, privacy and authenticated user review are implemented. Conflicting approved values require explicit supersession; current per-row review metadata is not an immutable audit. Treat protected-file scan errors as incomplete and do not verify a run when post-edit inventory cannot be fully observed. This does not establish isolation from a malicious checker.
+
+
+### 2026-12-07: review events and expiry
+
+Schema v4 records new review events transactionally and prevents ordinary event update/deletion; this is not tamper-proof against the database owner and does not backfill prior reviews. Expiry is an explicit scoped operation until retrieval enforces it. Clear inherited Git directory environment overrides when resolving scope. Keep retrieval disconnected while durable identity is unresolved; device/inode reuse can otherwise cross repository boundaries.
+
+### 2026-12-13: memory database path checks
+
+Refuse a symlinked final memory directory and a symlinked, non-regular or multiply linked database before migration. Check ownership where POSIX user IDs are available and restrict the opened file before SQLite uses it. This protects against the tested preexisting link cases on macOS, not concurrent replacement by another process of the same user: SQLite reopens the path after the check. Recursive creation can follow a symlink in an ancestor; POSIX modes do not establish Windows ACL privacy. Keep the store internal until its directory trust model, durable repository identity and privacy audit are complete.
+
+## ADR-020 — Standalone planning, Guardian and isolated delegation
+
+**Proposed, 13 December 2026.** [Behavior and policy](HARNESS_ROADMAP.md) · [Implementation and tests](../superpowers/plans/2026-12-13-bashwink-harness.md). This records a roadmap proposal. ADR-015, ADR-018 and ADR-019 still describe the active runtime.
+
+- Keep the model replaceable. The host owns the plan revision, capability checks, budget, execution, observations and final claim. One path covers direct calls, generated code, skill reuse and child requests.
+- Require criterion-specific evidence before richer planning. The [CSV control](TEST_EVIDENCE.md#criterion-binding-probe) demonstrates why an unrelated fresh test is insufficient. Store named checks and bind them to the final snapshot.
+- Show risk separately from decision and progress. Runtime denials are final. A tool-free Guardian can escalate uncertainty. High risk always requires an exact, single-use user decision. Keep all existing mode IDs and test narrower saved grants on upgrade.
+- Start with one executor. After native qualification allow temporary JavaScript via the existing Node runtime and a broker that checks nested actions. Fail closed where isolation is unavailable. Keep four tools on those hosts.
+- Bound the first team to two writers with separate worktrees, contexts and evidence. One coordinator reserves budgets and owns the board. A message conveys information only. Integration requires review and fresh checks.
+- Keep optional functionality independently reversible. Benchmark matched workloads and models before changing defaults. Pinned upstream and licensing obligations stay in force.
+
+The new prerequisites strengthen existing work without reassigning IDs or claiming completion. The detailed plan specifies tests for changed interfaces and gates.
+
+
+### 2026-12-13: criterion evidence, planning and Guardian policy implemented locally
+
+ADR-020 moves from proposed to implemented locally (darwin-arm64) for BW-092, BW-093 and BW-094; BW-030 remains in progress pending clean-machine qualification evidence. Manual reviews are trusted attributed observations bound to run, contract revision and final tree digest — never executed tests, never created by a model or the Guardian. The planner's approval is dispatch authority only while contract, contents and snapshot match, and never substitutes for the contract gate. Guardian policy is runtime-authoritative: the tool-free reviewer fires only on a policy `review` decision, can never grant beyond policy, and high risk always needs a fresh fingerprint-bound one-time decision. TestGuard findings and hard-blocked-from-auto command patterns force an explicit prompt (established semantics) rather than a silent refusal; only untrusted workspaces, ScopeFence/plan-scope violations, cumulative-budget exhaustion and exhausted hard budgets block without a prompt.

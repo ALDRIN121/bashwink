@@ -72,7 +72,9 @@ export function collectProtectedFileHashesBounded(
         a.name.localeCompare(b.name),
       )
     } catch {
-      continue
+      partial = true
+      partialReason = `unreadable_directory:${path.relative(workspace, dir) || "."}`
+      break
     }
     for (const entry of entries) {
       if (options.signal?.aborted) {
@@ -96,7 +98,9 @@ export function collectProtectedFileHashesBounded(
       try {
         st = lstatSync(fullPath)
       } catch {
-        continue
+        partial = true
+        partialReason = `unreadable_entry:${path.relative(workspace, fullPath)}`
+        break
       }
       if (st.isSymbolicLink()) continue
       visitedEntries += 1
@@ -117,7 +121,9 @@ export function collectProtectedFileHashesBounded(
         const bytes = readFileSync(fullPath)
         hashes[rel] = sha256Buffer(bytes)
       } catch {
-        // Ignore unreadable file during snapshot.
+        partial = true
+        partialReason = `unreadable_file:${rel}`
+        break
       }
     }
     if (partial) break

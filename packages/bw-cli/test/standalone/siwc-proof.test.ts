@@ -77,7 +77,7 @@ async function fixture() {
   let contentType = "text/event-stream"
   let stream = sse([completed([edit])])
   let chunkSize = 7
-  let stall = false
+
   let responseStatus = 200
   const server = createServer(async (req, res) => {
     let body = ""
@@ -131,7 +131,6 @@ async function fixture() {
         }),
       )
     } else if (req.url === "/v1/responses") {
-      if (stall) return
       res.writeHead(responseStatus, { "Content-Type": contentType })
       for (let i = 0; i < stream.length; i += chunkSize) res.write(stream.slice(i, i + chunkSize))
       res.end()
@@ -202,9 +201,7 @@ async function fixture() {
     setChunkSize: (v: number) => {
       chunkSize = v
     },
-    stall: () => {
-      stall = true
-    },
+
     close: async () => {
       server.closeAllConnections()
       await new Promise<void>((resolve) => server.close(() => resolve()))
@@ -416,6 +413,18 @@ test("Responses adapter accepts split SSE only from completed snapshot, namespac
       body.tools[0].tools.map((t: { name: string }) => t.name),
       ["edit_file"],
     )
+    const schema = body.tools[0].tools[0]
+    assert.equal(schema.strict, undefined)
+    assert.deepEqual(schema.parameters, {
+      type: "object",
+      properties: {
+        path: { type: "string", description: 'Exactly "proof.txt".' },
+        oldText: { type: "string", description: 'Exactly "before\\n".' },
+        newText: { type: "string", description: 'Exactly "after\\n".' },
+      },
+      required: ["path", "oldText", "newText"],
+      additionalProperties: false,
+    })
     assert.ok(!("max_output_tokens" in body))
     assert.ok(!("previous_response_id" in body))
     f.setStream(
@@ -533,7 +542,21 @@ test("proof distinguishes a provider failure event from a scoped tool rejection 
       acceptNoHardOutputCap: true,
     })
     for (const [stream, reason] of [
-      [sse([{ type: "error", message: "REMOTE_ERROR_CANARY" }]), "Inference did not complete"],
+      [sse([{ type: "error", code: "REMOTE_ERROR_CANARY" }]), "Inference did not complete (error)"],
+      [
+        sse([
+          {
+            type: "response.failed",
+            response: {
+              error: {
+                code: "subscription_sharing_unsupported_capability",
+                message: "REMOTE_ERROR_CANARY",
+              },
+            },
+          },
+        ]),
+        "Inference did not complete (response.failed: subscription_sharing_unsupported_capability)",
+      ],
       [sse([completed([{ ...edit, name: "REMOTE_TOOL_CANARY" }])]), "Unexpected proof tool"],
     ] as const) {
       f.setStream(stream)
@@ -546,22 +569,39 @@ test("proof distinguishes a provider failure event from a scoped tool rejection 
   }
 })
 
-test("abort and deadline stop pending inference without retries or fallback", async () => {
-  const f = await fixture()
-  try {
-    f.stall()
-    const adapter = createResponsesAdapter(() => f.token, {
-      fetchImpl: f.fetchImpl,
-      acceptNoHardOutputCap: true,
-    })
-    const ac = new AbortController()
-    ac.abort()
-    await assert.rejects(adapter({ ...request, signal: ac.signal }), /cancelled/)
-    await assert.rejects(adapter({ ...request, timeoutMs: 30 }), /timeout/)
-    assert.equal(f.calls.length, 1)
-  } finally {
-    await f.close()
-  }
+test("abort and deadline stop pending inference without retries or fallback", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const calls: string[] = []
+  let aborts = 0
+  const adapter = createResponsesAdapter(() => "synthetic-deadline-token", {
+    fetchImpl: (input, init) => {
+      calls.push(String(input))
+      const signal = init?.signal
+      assert.ok(signal && !signal.aborted)
+      return new Promise<Response>((_resolve, reject) => {
+        signal.addEventListener(
+          "abort",
+          () => {
+            aborts++
+            reject(signal.reason)
+          },
+          { once: true },
+        )
+      })
+    },
+    acceptNoHardOutputCap: true,
+  })
+  const ac = new AbortController()
+  ac.abort()
+  await assert.rejects(adapter({ ...request, signal: ac.signal }), /cancelled/)
+  assert.deepEqual(calls, [])
+
+  const deadline = assert.rejects(adapter({ ...request, timeoutMs: 30 }), /timeout/)
+  assert.deepEqual(calls, ["https://api.openai.com/v1/responses"])
+  t.mock.timers.tick(30)
+  await deadline
+  assert.equal(aborts, 1)
+  assert.deepEqual(calls, ["https://api.openai.com/v1/responses"])
 })
 
 for (const approved of [true, false]) {
@@ -763,6 +803,47 @@ for (const failure of ["signature", "algorithm", "expiry", "auth-expiry", "token
     }
   })
 }
+test("an unlabelled response must still be a complete, scoped event stream", async () => {
+  const f = await fixture()
+  try {
+    f.setContentType("")
+    const adapter = createResponsesAdapter(() => f.token, {
+      fetchImpl: f.fetchImpl,
+      acceptNoHardOutputCap: true,
+    })
+    for (const invalid of ["", '{"status":"completed"}', sse([completed([edit])]).trimEnd()]) {
+      f.setStream(invalid)
+      await assert.rejects(adapter(request))
+    }
+    f.setStream(sse([completed([edit])]))
+    const result = await adapter(request)
+    assert.deepEqual(
+      result.toolCalls.map((call) => call.name),
+      ["edit_file"],
+    )
+  } finally {
+    await f.close()
+  }
+})
+
+test("unexpected response format reports only an allowlisted media category", async () => {
+  const f = await fixture()
+  try {
+    f.setContentType("application/json; private=do-not-log-header")
+    f.setStream('{"private":"do-not-log-body"}')
+    const adapter = createResponsesAdapter(() => f.token, {
+      fetchImpl: f.fetchImpl,
+      acceptNoHardOutputCap: true,
+    })
+    await assert.rejects(adapter(request), {
+      message:
+        "Proof rejected Responses stream: Expected an event-stream content type (received JSON); no tools dispatched",
+    })
+  } finally {
+    await f.close()
+  }
+})
+
 for (const failure of [
   "redirect",
   "quota",

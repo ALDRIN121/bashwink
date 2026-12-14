@@ -1,8 +1,9 @@
 # Phase 5 — Benchmarks, measurement & product validation
 
 **Target:** v0.4 gate  
-**Tasks:** 8  
-**Status:** All proposed / not started
+**Tasks:** 9
+
+**Status:** Planned. Gate open.
 
 ## Objective
 
@@ -27,6 +28,8 @@ Develop evaluation corpus, quality drift and API compatibility studies, cost-per
 
 ## Release / exit gate
 
+- [ ] BW-103 compares matched strategies by workload and model, reports failures, cost and missing observations, and blocks promotion on false verification or unauthorized effects.
+
 - [ ] Publish results with denominators, model/commit, run settings and failures.
 
 - [ ] False-verified results and test-integrity events are reported separately from task success.
@@ -40,6 +43,14 @@ Develop evaluation corpus, quality drift and API compatibility studies, cost-per
 
 **Key risk / mitigation:** Benchmark overfitting and misleading comparisons; maintain frozen held-out tasks and publicly describe failures.
 
+
+## Standalone harness work
+
+Use the existing golden tasks and independent scorecards to decide where additional planning, program execution and workers justify their cost. [Implementation steps and test cases](../superpowers/plans/2026-12-13-bashwink-harness.md#phase-5--measure-benefits-across-models) · [Behavior and policy](HARNESS_ROADMAP.md)
+
+| Task | Deliverable | Prerequisites |
+| --- | --- | --- |
+| [BW-103](../superpowers/plans/2026-12-13-bashwink-harness.md#bw-103-matched-harness-evaluation) | Matched evaluations across models and execution strategies | BW-038, BW-083, BW-085, BW-086, BW-098, BW-101, BW-102 |
 
 ## Ordered issue checklist
 

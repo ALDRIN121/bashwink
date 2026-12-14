@@ -130,6 +130,66 @@ On `darwin-arm64` (macOS `27.0.1`, Node `v26.7.0`, bun `1.4.4`), every command b
 
 Cross-platform qualification and a live coding/review workflow remain unverified. The Windows-only
 CI failures at the baseline are recorded as deferred; they cannot be reproduced on this host.
+## 2026-12-13 — Phase 3 implementation handoff
+
+Environment was macOS arm64 and Node v22.23.2 on the existing dirty working tree. No commit was created. BW-092 and BW-093 are in progress, as is BW-030. BW-094 is not started.
+
+- The T092-01 probe command under [criterion binding probe](#criterion-binding-probe) exited 0 and printed `done_unverified`, with the comma criterion `passed` and the unbound newline criterion `not_run`.
+- `node --disable-warning=ExperimentalWarning --experimental-strip-types --test packages/bw-cli/test/standalone/criterion-integration.test.ts packages/bw-cli/test/standalone/criterion-proof.test.ts packages/bw-cli/test/standalone/workspace-digest.test.ts packages/bw-cli/test/standalone/contract-summary.test.ts packages/bw-cli/test/standalone/execution-backend.test.ts packages/bw-cli/test/standalone/planner.test.ts` exited 0 with 19 passed, 0 failed and 0 skipped on the saved working tree.
+- `npm run test:standalone` with loopback access exited 0 with 130 passed, 0 failed and 0 skipped. Source files were being edited concurrently while that run started, so rerun it after review on the final tree.
+- `npm run typecheck`, `npm run lint`, `python3 scripts/generate_status_summary.py --check` and `git -c core.fsmonitor=false diff --check` each exited 0 at handoff.
+- `python3 scripts/verify_bashwink_docs.py --check-manifest` initially exited 1 because the task register changed after the last manifest refresh. Refresh the manifest after these documented changes and rerun the check.
+
+Remaining work includes trusted attributed manual review, full adversarial proof and export tests, and review of the new receipt binding. The workspace digest deliberately refuses symlinks, oversized scans and other incomplete observations, which can leave normal projects unverified. It excludes `.git` and is not a claim of protection from concurrent same-user modification. The evidence chain is not signed. Existing version 1 verified receipts now fail independent verification; assess compatibility and migration explicitly. Backend cleanup failure must never count as a passing command. The local backend runs with host-user privileges and is not an OS sandbox.
+
+The internal planner is not connected to a provider, `/plan`, permissions or dispatch. Its snapshot covers named paths and Git HEAD, rather than every file read, and the storage directory trust model and contract scope checks require work. Do not treat its draft approval as execution authority until those gaps are resolved.
+
+## Criterion binding probe
+
+13 December 2026 · BW-092 · Open regression · macOS 27.0.1 arm64, Node v22.23.2, working tree on `675df016911801b119fc5d7b9239a5b1ed8a545d` with existing uncommitted changes. This is a roadmap check, separate from release qualification.
+
+Run the [T092-01 example](../superpowers/plans/2026-12-13-bashwink-harness.md#bw-092-criterion-evidence) from the repository root. It creates and removes a private temporary fixture, uses a scripted completion provider and runs real Node tests.
+
+```sh
+sed -n '/^<!-- BEGIN T092-01 -->$/,/^<!-- END T092-01 -->$/p' docs/superpowers/plans/2026-12-13-bashwink-harness.md | sed '1,2d;$d;/^```$/d' | node --disable-warning=ExperimentalWarning --experimental-strip-types --input-type=module
+```
+
+**Observed exit 1.** Independently, the comma test exited 0 and the newline test exited 1 with `ERR_ASSERTION`. The standalone task executed only the comma command, which exited 0. It returned `verified` with both criteria marked `passed`. The regression assertion expected `not_run` for the unbound newline criterion and failed. The expected aggregate is `done_unverified`. In a separate control with an explicit newline command binding and only the comma command run by Bashwink, the unrun criterion stayed `not_run` and the aggregate was `done_unverified`. No production fix or Phase 3 pass is claimed.
+
+### Existing suite and roadmap checks
+
+```sh
+node --disable-warning=ExperimentalWarning --experimental-strip-types --test packages/bw-cli/test/standalone/task-loop.test.ts packages/bw-cli/test/standalone/phase2-guards.test.ts packages/bw-cli/test/standalone/audit-regressions.test.ts packages/bw-cli/test/standalone/command-cancellation.test.ts
+```
+
+The sandboxed run exited 1 with 40 passes and three mock-server bind errors (`listen EPERM` on loopback). The identical command with loopback access exited 0 with **43 passed, 0 failed, 0 skipped**. This suite does not include the new Markdown probe.
+
+- `python3 scripts/verify_bashwink_docs.py --check-manifest` initially exited 1 on the pre-existing register and gate checklist hashes. The original audit also rejected the expanded register at 103 rows. After extending the checks and running `python3 scripts/refresh_docs_manifest.py --write` (exit 0), the ordinary and strict documentation audits exited 0.
+- `python3 scripts/generate_status_summary.py --write` and `python3 scripts/generate_status_summary.py --check` exited 0. All 91 existing statuses were preserved. Eight existing rows gained prerequisites. Twelve new tasks are `Not started`.
+- In a disposable copy, the strict audit exited 1 for each of nine independent mutations. These removed a Guardian test, duplicated a task card, introduced a cycle, introduced a later-phase dependency, referenced a missing task, changed a phase total, removed sandbox prerequisites from a phase table, changed the manifest count or changed the roadmap without refreshing its hash. It exited 0 on the intact copy.
+- `git -c core.fsmonitor=false diff --check` exited 0 after removing whitespace introduced on edited dependency lines. The [79 named cases](../superpowers/plans/2026-12-13-bashwink-harness.md) describe test coverage to implement, including 47 for BW-092–103. They are not a passing suite.
+
+## 2026-12-03 — Apple Silicon qualification and live response streaming
+
+Candidate `5e77ec8aee444d8b53f38a9df5e0a3b94d1dd886` is a local snapshot of the existing streaming source and test changes on GitHub `main` at `675257e8419f00193ad7bb36d8e43662e3c3bbe3`. The installed package built as `0.2.0-alpha.3`. The host was macOS 27.0.1 (26A434), arm64.
+
+| Command | Node 22.13.0 | Node 22.23.2 |
+| --- | --- | --- |
+| `npm run test:standalone` | Exit 0, 142 passed, 0 failed, 0 skipped | Exit 0, 142 passed, 0 failed, 0 skipped |
+| `npm run test:standalone:install` | Exit 0 | Exit 0 |
+| `npm run test:standalone:e2e` | Exit 0, 12/12 real PTY scenarios | Exit 0, 12/12 real PTY scenarios |
+| `npm run test:standalone:independence` | Exit 0 | Exit 0 |
+
+`python3 scripts/verify_bashwink_docs.py` exited 0. For the live checks, `node scripts/standalone/build.mjs --install` exited 0 with an isolated npm prefix. The installed CLI ran in a real PTY on Node 22.23.2 against `api.commandcode.ai`, model `deepseek/deepseek-v4.1-flash`, in a disposable read-only workspace. Each run had a one-request limit, a 1,100-output-token cap, and a 30-second deadline. The two harness setup attempts made no provider requests. A longer cancellation prompt reached the token cap before returning visible text, so it did not exercise streaming cancellation.
+
+- **Stream to completion.** The preview appeared at 3.95 seconds and the run completed at 6.88 seconds from PTY launch. Non-ASCII text and the final marker rendered. The run recorded 1 request, 1,184 input tokens and 418 output tokens, with no file changes. Its claim was `done_unverified` because it was a text-only run. Run `bw-2026-12-03T18-11-51-744Z-c13254`.
+- **Cancel an active stream.** Ctrl+C was sent at the first visible preview and `cancelled` rendered about 11 ms later. The run recorded 1 request, no provider token usage before cancellation, and no file changes. Run `bw-2026-12-03T18-12-27-135Z-4719cb`.
+
+The CLI exited 0 after `/exit` in both cases. `bashwink evidence verify`, `bashwink proof verify`, and `bashwink evidence export` exited 0 for each run. The credential value was absent from the captured terminal output, run and session files, evidence, and exported JSON. These runs cover streaming, visible text, and cancellation on one live provider. WSL2 and native Windows qualification on this snapshot remain open.
+
+## 2026-11-29 — Live response activity
+
+The task loop requests streamed response text when an event listener is present and sends a bounded, redacted preview to the terminal activity row. The row shows a waiting message before response text arrives and stays available for cancellation. A trailing buffer delays preview text to avoid exposing a credential split across stream chunks. `npm run test:standalone` exited 0 (90/90, with loopback access), including streamed provider delta parsing and task-loop preview/redaction tests. `bun run --cwd packages/bw-cli typecheck` exited 0. Live-provider behavior and terminal rendering with a live provider remain unverified. Providers that do not stream text show the waiting activity until the response arrives; hidden model reasoning is not included.
 
 ## 2026-11-29 — Task verification and evidence assessment
 
@@ -2113,3 +2173,130 @@ misses, and the informational ConPTY failure. The checkout script resolved a tag
 a remote branch, and a commit SHA against a local Git fixture. The 12 routing scenarios
 still passed. `bun run lint:gate` passed all six controls and `bun run format` confirmed
 that all 140 files were formatted. GitHub rendering remains unverified.
+
+## 2026-12-06 — Phase 3 memory foundation
+
+Working tree based on `675df01`; macOS arm64, Node v22.23.2, Bun 1.4.4. BW-021 is **in progress**. The isolated store persists candidate type, value, source and status in a private SQLite database; it does not connect to the CLI or prompt. Linked Git worktrees share the common-directory identity, while clones differ. Device/inode identity can be reused after deletion and change when copied, so it is not yet a durable trust boundary. Approval, expiry, supersession, conflict decisions, versioned migration fixtures, privacy audit and end-to-end integration remain open.
+
+| Command | Exit | Result |
+| --- | ---: | --- |
+| `node --disable-warning=ExperimentalWarning --experimental-strip-types --test packages/bw-cli/test/standalone/memory-foundation.test.ts` before implementation | 1 | Expected missing module |
+| Same focused command after implementation | 0 | 3/3 passed: clone/worktree/rename scope, candidate conflicts and isolation, private permissions, reopening, newer schema refusal |
+| `npm run test:standalone` in restricted sandbox | 1 | 80 passed, 13 failed; local listeners denied with `EPERM` |
+| `npm run test:standalone` with loopback access | 0 | 93/93 passed |
+| `npm test` with loopback access | 130 | Interrupted while traversing vendored tests; observed failures in `a failed git status in a non-git workspace is reported as exploratory` under Bun and two vendor preload environment checks. The run was incomplete. |
+| `npm run typecheck` | 0 | Both packages passed |
+| `npm run lint` | 0 | Passed |
+| `npm run build:standalone` with default cache | 1 | npm cache write denied (`EPERM`) |
+| `npm_config_cache=/private/tmp/bashwink-phase3-npm-cache npm run build:standalone` | 0 | 26 sources built; local archive SHA-256 `7ba2a95b5440654ca9dd7579a649d7161507875aa698552f46096d12a122716b` |
+
+The Phase 3 gate remains open. Phase 2 macOS arm64 was conditionally passed previously; other platforms and the live-provider checks remain open.
+
+
+## 2026-12-07 — Memory review and baseline scan hardening
+
+Working tree based on `675df01`, macOS arm64, Node v22.23.2. BW-021 remains **in progress**. The isolated SQLite store now migrates v1 to v3 and supports reviewer-attributed approval, rejection and transactional supersession; conflicts require explicit resolution. These are internal APIs, the reviewer string is not authentication, review metadata is not an immutable audit log, and no prompt retrieval is connected. Inode-based scope is not a durable trust boundary. Expiry, deletion/privacy, durable identity and integration remain open.
+
+Protected-file baseline scans now mark read and traversal failures partial. An incomplete post-edit rescan retains the previous inventory and prevents a verified proof. A pre-aborted command returns cancelled before attempting a spawn. These changes do not provide an isolated verifier.
+
+| Command | Exit | Observed result |
+| --- | ---: | --- |
+| `node --disable-warning=ExperimentalWarning --experimental-strip-types --test packages/bw-cli/test/standalone/memory-foundation.test.ts packages/bw-cli/test/standalone/command-cancellation.test.ts packages/bw-cli/test/standalone/baseline-io-errors.test.ts` | 0 | 12 tests passed before the final post-edit scan regression was added |
+| `npm run test:standalone` with loopback access, during implementation | 1 | 102 passed; the new post-edit scan regression failed during its red step |
+| `npm run test:standalone` with loopback access, after implementation | 0 | 103/103 passed |
+| `npm run typecheck` and `npm run lint` | 0 each | Passed after edits settled |
+| `npm_config_cache=/private/tmp/bashwink-phase3-npm-cache npm run build:standalone` | 0 | Local package SHA-256 `2254f90190321627907c67a8318d24d9df648fd11933c96eedd6649296bb1c40` |
+
+The Phase 3 gate remains open: no independent checker, protected checker baseline, baseline/candidate comparison, approved memory retrieval or ImpactMap is established by these tests.
+
+
+## 2026-12-07 — bounded live-provider review (partial)
+
+On macOS arm64 a hosted-provider review in a disposable Git fixture produced four requests (5,942 input and 952 output tokens, estimated $0.002925) within configured 5-request, 16,000-total-token, 3,000-output-token, 90-second and estimated $0.05 limits. The dollar cap is an estimate, not a provider-side billing cap. The model listed and read files and requested a command; the harness declined it. No command ran, the fixture remained unchanged, and the run recorded `done_unverified`. The live run and proof verification commands each exited 0 (15 chain entries; proof checks=0). A credential scan of the saved run, session and evidence found no credential bytes.
+
+The PTY harness exited 1 on a cleanup `PermissionError` after waiting for the child; it failed before saving a sanitized transcript. The child was no longer present. Consequently this run does not qualify terminal rendering, approval-purpose text or an end-to-end coding/test flow. Artifacts: `/private/tmp/bw-live-qual-9z_htc0y` (temporary, not retained as release evidence).
+
+
+## 2026-12-07 — bounded live-provider coding flow
+
+`python3 /private/tmp/bashwink-live-code-qual.py` exited 0 in a disposable Git workspace on macOS arm64. Run `bw-2026-12-06T21-00-43-286Z-2bc9c5` used five provider requests, 7,977 input and 629 output tokens over 20.6 seconds; estimated cost was $0.003148. Limits were eight requests, 24,000 total tokens, 5,000 output tokens, 90 seconds and an estimated $0.05 cap. The cap estimates cost using configured peak rates; it is not a provider-side billing cap.
+
+The model changed only the fixture's `sum.js` from subtraction to addition. Its approved `node --test sum.test.js` command exited 0, as did an independent repeat (1/1). Proof reported `verified` with one passing check; `evidence verify` and `proof verify` each exited 0, with 18 evidence entries. The sanitized PTY transcript showed command approval purpose and test-result rendering. No credential bytes appeared in the captured PTY or persisted files. The trusted fixture's default mode automatically allowed edits, so edit approval-purpose text was not observed. A further command prompt was declined and was not recorded as executed. Temporary artifacts and transcript are under `/private/tmp/bw-live-qual-9c7q4zjb`; they are not permanent release artifacts.
+
+This is one bounded live case, not full live-provider or cross-platform qualification and not a Phase 3 gate pass.
+
+
+### Later BW-021 increment on 2026-12-07
+
+The SQLite schema migrates to v4 and adds explicit scoped expiry and review-event records. Expiry must be invoked; no retrieval is integrated. Triggers reject ordinary event updates/deletes, but the database owner can change schema or forge inserts, so these events are not tamper-proof. Historical pre-v4 events are not invented. Inherited Git environment overrides are cleared during scope resolution; device/inode remains insufficient as a durable trust boundary. Focused memory tests passed 12/12 (exit 0).
+
+Final `npm run test:standalone` with loopback access exited 0 (108/108); `npm run typecheck`, `npm run lint`, and `git diff --check` each exited 0. `npm_config_cache=/private/tmp/bashwink-phase3-npm-cache npm run build:standalone` exited 0; archive SHA-256 `2617e7183f387abd9d4e567893f0446d8621cefc02c02568a1d03ff28d4f1ddf`. BW-021 and the Phase 3 gate remain open.
+
+The live coding flow above executed working-tree source based on `675df016911801b119fc5d7b9239a5b1ed8a545d`, not an installed package; it did not establish every incremental-findings or blocker scenario.
+
+## 2026-12-11 — bounded live manual approvals and Windows harness follow-up
+
+On macOS 27.0.1 (26A434), arm64, Node 22.23.2, two disposable Git fixtures used the CommandCode `deepseek/deepseek-v4.1-flash` provider through working-tree source based on `675df016911801b119fc5d7b9239a5b1ed8a545d`. These were not installed-package runs and do not qualify candidate `5e77ec8`, whose Git object was unavailable locally. The tracked standalone-source diff SHA-256 was `54ef0a7f7a6a36f29ad54279495802c6132dc244238271ddd61e33fa0a2f09a3`; the untracked `memory-store.ts` SHA-256 was `1abe1494573b48e64f022c9b10ce67f801dd70d425c2584ad447f13acfab9e06`.
+
+| Command | Exit | Observed result |
+| --- | ---: | --- |
+| `python3 /private/tmp/bashwink-live-manual-qual.py` in the network-restricted sandbox | 0 | Harness completed, but the provider request failed with `fetch failed` after three attempts; no edit or command ran. Harness exit alone is not a live pass. |
+| Same command with network access | 0 | Manual edit and command approval purposes rendered; an edit was declined, an approved test failed on the unchanged fixture, and proof remained inconclusive. Evidence and proof verification exited 0. Estimated cost $0.003422. Artifacts: `/private/tmp/bw-live-qual-tq2xwyoz`. |
+| `python3 /private/tmp/bashwink-live-manual-approved.py` with network access | 0 | Manual edit approval and purpose rendered; an approved fixture edit changed subtraction to addition, and the approved `node --test sum.test.js` and an independent repeat passed (1/1). Proof was verified; evidence verification, proof verification and evidence export exited 0, with 18 evidence entries. Five requests, 7,835 input and 608 output tokens; estimated cost $0.003080. Artifacts: `/private/tmp/bw-live-qual-4x2tlnlv`. |
+
+The approved run used limits of eight requests, 24,000 total tokens, 5,000 output tokens, 90 seconds and estimated $0.05; the estimate is not a provider-side billing cap. The exact configured credential bytes were absent from six captured profile/data files, the sanitized PTY transcript and exported JSON; this is not a general secret scan. Model switching, live cancellation, resume, hard-limit exhaustion, provider fault cases and cross-platform behavior were not run in these two sessions. Temporary artifacts are not retained release evidence. Results from different builds must not be combined into an integrated candidate pass.
+
+The single-file Windows ConPTY harness changes from PR #131 were applied locally to `scripts/standalone/test-windows-terminal.ps1`, preserving this checkout's package version. `git apply --check`, `git apply`, focused static checks and `git diff --check` exited 0. Balaji's prior native Windows pass was on PR head `d138349`, not this working tree. This local change has not been run under native Windows; Windows Terminal, cmd parent, and current-tree ConPTY qualification remain open. A possible split UTF-8 pipe-read issue was demonstrated using a Node analogue, but the separate proposed decoder change has not been tested under .NET or applied.
+
+After the local harness and documentation updates, `python3 scripts/verify_bashwink_docs.py`, `python3 scripts/generate_status_summary.py --check`, and `git diff --check` exited 0. `node --disable-warning=ExperimentalWarning --experimental-strip-types --test packages/bw-cli/test/standalone/phase2-guards.test.ts` exited 0 (7/7); this macOS test does not execute the Windows harness.
+
+Two further checks used the same standalone-source fingerprint. `python3 /private/tmp/bashwink-resume-qual.py` exited 0 with a copied profile and the same disposable workspace: the CLI reopened the prior session and task, retained 12 messages and one turn, and `/exit`, evidence verification and proof verification exited 0 (18 evidence entries). No provider request was made; the configured credential bytes were absent from the sanitized transcript. Temporary artifacts: `/private/tmp/bw-resume-qual-t57t0f82`.
+
+`python3 /private/tmp/bashwink-live-incremental-qual.py` with network access exited 0 (child exit 0, 44.25 seconds). The live model read the implementation, emitted an interim finding visible in the PTY, read the test file, and gave a final report. It made no fixture changes and ran no commands; the result was `done_unverified`, with zero proof checks. Evidence verification exited 0 (13 entries), proof verification exited 0, and configured credential bytes were absent from six captured profile/data and transcript files. The run used four requests, 5,862 input and 1,545 output tokens, estimated $0.003613, with five-request, 16,000-total-token, 3,000-output-token, 90-second and estimated $0.05 limits. Artifacts: `/private/tmp/bw-live-qual-n9awbn_l` (temporary, not release evidence).
+
+`python3 /private/tmp/bashwink-live-cancel-qual.py` with network access exited 0 (PTY child exit 0). During a visible live response preview, Ctrl+C yielded `cancelled` in the UI and persisted outcome and claim; `/exit`, evidence verification (one entry), and proof verification (zero checks) exited 0. One request was sent, no edit or command ran, and the fixture stayed unchanged. The provider supplied no usage before cancellation, so recorded zero usage does not establish zero billing. Limits were one request, 5,000 total tokens, 1,200 output tokens, 60 seconds and estimated $0.05. The configured credential was absent from six captured data/transcript files. This verifies visible and persisted cancellation, not server-side socket closure. Artifacts: `/private/tmp/bw-live-qual-p2t17ii2`.
+
+`python3 /private/tmp/bashwink-model-picker-qual.py` exited 0 using a copied profile. It selected another suggested model while preserving the provider, endpoint and credential reference, and marked the selection unverified; it made no inference request and the user profile was untouched. A live second-model call remains NOT_RUN: account access and model-specific pricing were not established. Artifacts: `/private/tmp/bw-model-qual-j5mchpg4`.
+## 2026-12-13 — BW-021 storage link hardening
+
+Working tree based on `675df01`, macOS arm64, Node v22.23.2; BW-021 remains **In progress**. Before the fix, the two new symlink tests failed (exit 1), and the hard-link test failed separately (exit 1). The constructor followed the database link and changed its target's mode before SQLite reported an invalid database. The updated constructor rejects the tested final-directory symlink, database symlink and hard link before migration. Fixtures check that the unrelated target's content and mode are preserved.
+
+| Command | Actual result |
+| --- | --- |
+| `node --disable-warning=ExperimentalWarning --experimental-strip-types --test packages/bw-cli/test/standalone/memory-foundation.test.ts` | exit 0; 15/15 passed |
+| `npm run test:standalone` | sandboxed: exit 1, 98/111 passed; loopback bind denied with `EPERM` |
+| `npm run test:standalone` with local loopback access | exit 0; 111/111 passed; output `/private/tmp/bashwink-phase3-standalone.log` |
+| `npm run typecheck` | exit 0 |
+| `npm run lint` | exit 0 |
+| `python3 scripts/verify_bashwink_docs.py` | exit 0; audit PASS |
+| `npm test` | interrupted, exit 130; included vendor tests and reported loopback server failures under the sandbox; no complete suite result |
+
+The checks trust the private directory against concurrent replacement by the same user and do not establish safety of symlinked ancestors or Windows ACLs. Repository identity can still be reused or change on copies; no memory retrieval or user review is integrated. The Phase 3 gate remains open, including stale-source handling, independent verification, baseline comparison and ImpactMap.
+
+## 2026-12-13 — BW-092 / BW-093 / BW-094 completion (local, darwin-arm64)
+
+Working tree on `675df01` with uncommitted Phase 3 changes; macOS arm64, Node v22.23.2, bun 1.4.4. No commit created. BW-092, BW-093 and BW-094 are marked **Done** in the register on the evidence below; BW-030 remains **In progress** (its evidence expectation demands clean-machine CI logs, checksums and a commit SHA, which a local working tree cannot supply). The Phase 3 gate is evaluated at the end of this entry and remains **open** — criteria beyond BW-092/093/094 (memory freshness, independent verifier isolation, baseline comparison, ImpactMap) are untouched.
+
+What landed:
+
+- **BW-092 (manual review + adversarial proof).** `ManualReviewRecord` in `types.ts`; `buildProofPack` accepts a review only when bound to runId, contract id/revision and the final tree digest (later review supersedes; command passes are never downgraded; a fail verdict produces `failed`). `verifyProofPack` re-derives manual outcomes and checks the `manual_review` evidence anchor. New CLI `bashwink proof review <runId> --criterion <id> --verdict pass|fail --by <reviewer> [--note …]` records the entry, attaches, refreshes the evidence count from the live chain, re-seals v2 and re-verifies; it upgrades the claim only when nothing else is unmet and the verdict is pass. Legacy v1 `verified` receipts still fail independent verification deliberately — migration is re-sealing by re-running, never a silent upgrade. `/contract new`'s default criterion now binds `node --test` instead of an unbound statement that could never verify.
+- **BW-093 (planner completion).** Provider-backed tool-free `draftPlan()` (validated against required criteria; cyclic/invalid drafts throw and persist nothing), `/plan draft|show|approve|reject|resume`, a dispatch-time plan gate (stale snapshot/contract refuses the run before any tool), and a PlanScopeFence denying out-of-plan edits. A plan approval never substitutes for the contract gate. Snapshot covers named paths only.
+- **BW-094 (Guardian policy).** New `action-policy.ts`: runtime-authoritative `assessAction` (hard checks first — untrusted workspace, ScopeFence, plan scope, cumulative file budget, exhausted hard budget → block; TestGuard findings and hard-blocked-from-auto command patterns → forced ask with integrity warning, preserving the established prompt-don't-refuse semantics), risk × five-mode decision matrix, fingerprint-bound one-time approval tokens (revalidated after the prompt; invalidated wherever workspace state mutates). Wired into `authorizeAction`: Guardian fires only on a policy `review` decision and can never grant beyond policy or approve high risk; saved rules never auto-approve high risk. `policy_decision` events carry risk/level/fingerprint to observers.
+
+| Command | Actual result |
+| --- | --- |
+| T092-01 probe (documented command) | exit 0 — `done_unverified`, comma `passed`, newline `not_run` |
+| `node … --test packages/bw-cli/test/standalone/*.test.ts` | exit 0; **145/145 passed** |
+| `bun test ./packages/bw-cli ./packages/bw-evidence` | exit 0; **742/742 passed** (after fixing two `process.execPath` fixtures to invoke `node` explicitly — under bun, execPath is bun and `--test` exits 1) |
+| `bun run typecheck` | exit 0 |
+| `bun run lint` | exit 0 |
+| `bun run format` | exit 0 (6 pre-existing unformatted Phase 3 files formatted) |
+| `python3 scripts/verify_bashwink_docs.py` | exit 0; Audit: PASS |
+| `python3 scripts/generate_status_summary.py --check` | exit 0 |
+| `git diff --check` | exit 0 |
+
+New test files: `manual-review.test.ts` (bound/wrong-run/wrong-revision/wrong-tree/fail reviews, tampered reviewer/hash/outcome, stale-after-edit, filtered invocation, substituted foreign run, dropped-criterion revisions), `planner-dispatch.test.ts` (read-only drafting, cyclic draft rejection, stale-plan gate, out-of-plan fence, plan≠contract-gate), `action-policy.test.ts` (T094-01 policy matrix, T094-02 hard blocks, T094-03 Guardian-cannot-escalate with dispatch counts, T094-04 one-time fingerprint tokens + change-during-approval, T094-05 five modes × actions at the task loop).
+
+End-to-end CLI check (scratch harness, real `runTask` + `runStandalone` dispatch): a run with an unbound manual criterion starts `done_unverified`; `proof review --verdict pass` records, re-seals v2 and upgrades to `verified` with attribution; `--verdict fail` on a second run leaves the claim `done_unverified` with the criterion `failed`. The evidence chain remains unkeyed (detects edited exports, not an owner rewriting the whole log) and the workspace digest still refuses symlinks/oversize/incomplete scans, which can leave ordinary projects `done_unverified` — fail-safe by design.
+
+**Phase 3 gate evaluation (2026-12-13):** BW-092 criterion — met locally (missing/unrelated/filtered/stale/substituted proof cannot verify; BW-095's generated-test binding remains open). BW-093 criterion — met locally (zero effects while planning; scope/check changes invalidate approvals; stale approvals cannot launch work). BW-094 criterion — met locally at the policy + dispatch layer (five-mode matrix enforced before dispatch with backend call counts; hard denials have no override; Guardian cannot exceed policy); BW-096's accessible severity/purpose presentation remains open. Memory freshness, verifier isolation, baseline-versus-candidate comparison and ImpactMap criteria are **not met** — the gate stays open. Cross-platform and live-provider qualification remain open for the whole phase.

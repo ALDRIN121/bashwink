@@ -1,18 +1,20 @@
 # Bashwink — Phase-by-Phase Engineering Execution Plan
 
-**Version:** 1.0 · **Prepared:** 22 November 2026 · **Status:** proposed / not started · **Sources:** Bashwink v1 implementation backlog and v2 feature backlog
+**Roadmap revision** — 13 December 2026 · 103 tasks across eight phases.
 
-> This is a sequencing and execution document, not proof that tasks were implemented. Existing ticket IDs BW-001–BW-090 are unchanged. Command names marked “proposed” must be validated against the chosen OpenCode revision during Phase 0.
+[Harness roadmap](HARNESS_ROADMAP.md) · [Step-by-step plan and test cases](../superpowers/plans/2026-12-13-bashwink-harness.md) · [Canonical task status](BASHWINK_TASKS_90.csv) · [Gate evidence](PHASE_GATE_CHECKLIST.md)
 
 ## Executive direction
 
-Bashwink is a local-first, proof-first coding agent, built with a maintainable OpenCode foundation and selectively Hermes-inspired memory / execution ideas. It must not claim a fix is verified without observable evidence. Prefer minimal fork deltas; do not merge both agent runtimes wholesale.
+Bashwink is a local-first coding CLI. Keep the model replaceable and require the runtime to control permissions, budgets, execution and evidence. The active target is the [standalone Node CLI](ADR-015-STANDALONE-CODING-ALPHA.md). Retain the upstream research and earlier fork gates as historical records. Validate every new claim against the actual standalone build.
+
+BW-092–103 extend the original task cards. Read the standalone harness section of each phase alongside its issue checklist. Use the CSV dependency graph for scheduling. The checkboxes in historical task cards are implementation prompts. The register and evidence determine completion.
 
 ## Operating rules
 
 1. **WIP:** one architecture/infrastructure change and up to two independent small changes; avoid concurrent writes to shared core modules.
 2. **Definition of Done:** code + automated success/failure test + recorded actual results + documentation and a peer/self-review + no new security regression.
-3. **Issue status:** `Backlog → Ready → In Progress → Review → Verified → Released`; `Blocked` must name the blocker.
+3. **Issue status:** Use the register values `Not started`, `In progress`, `Blocked`, `Done` or `Deferred`. Record the cause of each blocker.
 4. **Evidence:** attach the base SHA, diff/PR, command and real exit code, log digest or fixture ID; no synthetic “tests passed.”
 5. **Security:** approvals must be enforced in the tool/executor layer, not by prompts alone; default-deny when policy is ambiguous.
 6. **Privacy:** local data and secrets are not uploaded by default; review logs/exports for credential leakage.
@@ -26,10 +28,10 @@ Bashwink is a local-first, proof-first coding agent, built with a maintainable O
 |---|---|---:|---|
 | 0 | Foundation gate | 9 | Foundation / fork feasibility |
 | 1 | Internal CLI prototype | 10 | CLI & durable execution substrate |
-| 2 | v0.1 alpha gate | 15 | Evidence-first safeguards |
-| 3 | v0.2 gate | 19 | Project brain & independent QA |
-| 4 | v0.3 gate | 13 | Isolated execution & multi-agent coordination |
-| 5 | v0.4 gate | 8 | Benchmarks, measurement & product validation |
+| 2 | Evidence-first safeguards | 16 | Provider selection, contracts, protected tests and inspectable proof |
+| 3 | Project memory, planning and independent QA | 24 | Criterion evidence, adaptive plans, Guardian controls, memory and independent verification |
+| 4 | Isolation and coordination | 19 | Qualified program execution, scoped workers, shared board and live TUI |
+| 5 | Benchmarks and product validation | 9 | Matched workload and model comparisons with independent labels |
 | 6 | v1.0 release gate | 9 | Security hardening & stable open-source release |
 | 7 | Optional; independently gated | 7 | Post-v1 experiments & integrations |
 
@@ -41,8 +43,8 @@ A phase may contain optional parallel work, but **the gate remains blocked** unt
 
 - **After Phase 1:** CLI prototype, not a claim of production safety.
 - **After Phase 2:** first *limited* public/alpha build if security gates and documented caveats are satisfied.
-- **After Phase 3:** verifier plus reviewable project memory, subject to sandbox limitations.
-- **After Phase 4:** controlled two-writer delegation; review required before integration.
+- **After Phase 3:** verifiable single-agent plans, risk notices, independent checks and reviewable memory.
+- **After Phase 4:** qualified isolated programs and at most two writers, with reviewed integration.
 - **After Phase 5:** measured evidence for which differentiators are worth maintaining.
 - **After Phase 6:** stable release only if security and correctness gates are satisfied.
 
@@ -50,8 +52,9 @@ A phase may contain optional parallel work, but **the gate remains blocked** unt
 # Phase 0 — Foundation / fork feasibility
 
 **Target:** Foundation gate  
-**Tasks:** 9  
-**Status:** All proposed / not started
+**Tasks:** 9
+
+**Status:** Historical foundation gate passed.
 
 ## Objective
 
@@ -362,8 +365,9 @@ One owned ADR per decision and automated upstream merge smoke gate; unproven ass
 # Phase 1 — CLI & durable execution substrate
 
 **Target:** Internal CLI prototype  
-**Tasks:** 10  
-**Status:** All proposed / not started
+**Tasks:** 10
+
+**Status:** Historical CLI gate passed.
 
 ## Objective
 
@@ -702,8 +706,11 @@ Kill/restart fixture neither double-edits nor falsely verifies the abandoned che
 # Phase 2 — Evidence-first safeguards
 
 **Target:** v0.1 alpha gate  
-**Tasks:** 15  
-**Status:** All proposed / not started
+**Tasks:** 16
+
+**Status:** Conditional local pass on macOS arm64. The BW-092 regression is closed locally (2026-12-13); external qualification items remain open.
+
+**Regression follow-up (closed 2026-12-13)** — [BW-092](../superpowers/plans/2026-12-13-bashwink-harness.md#bw-092-criterion-evidence) reproduced a false pass when a required criterion had no command. The negative control now passes locally; see [TEST_EVIDENCE](TEST_EVIDENCE.md#2026-12-13--bw-092--bw-093--bw-094-completion-local-darwin-arm64).
 
 ## Objective
 
@@ -778,6 +785,7 @@ Implement TaskContract/IntentLock, immutable baseline, TestGuard, ScopeFence, Tr
 
 - [ ] **BW-020 — v0.1 documentation and packaged alpha** (P0, M)
 
+- [x] **BW-091 — Provider configuration, model selection and evidence attribution** ([standalone card](PHASE-02-PROOF-SECURITY.md#07b-bw-091--provider-configuration-model-selection-and-evidence-attribution))
 
 ## Implementation task cards
 
@@ -1186,8 +1194,9 @@ New contributor follows README to complete a small coding task; changelog lists 
 # Phase 3 — Project brain & independent QA
 
 **Target:** v0.2 gate  
-**Tasks:** 19  
-**Status:** All proposed / not started
+**Tasks:** 24
+
+**Status:** In progress on standalone macOS. Gate open.
 
 ## Objective
 
@@ -1195,7 +1204,7 @@ Make cross-session knowledge reviewable and stale-aware, and run verification th
 
 ## Implementation focus
 
-Define repo-scoped memory and skills lifecycle, conflict and deletion controls, branch/hash provenance, lightweight ImpactMap, independent verifier and risk-tier test plans. Introduce execution backend interface ahead of Docker.
+Define repo-scoped memory and skills lifecycle, conflict and deletion controls, branch/hash provenance, lightweight ImpactMap, independent verifier and risk-tier test plans. Introduce the standalone execution backend before enabling isolated programs.
 
 ## Concrete deliverables
 
@@ -1214,6 +1223,10 @@ Define repo-scoped memory and skills lifecycle, conflict and deletion controls, 
 
 ## Release / exit gate
 
+- [x] BW-092 binds every required criterion to fresh evidence (met locally 2026-12-13). BW-095 remains open.
+- [x] BW-093 planning has zero effects in read-only mode. Changes to scope or checks invalidate earlier approvals (met locally 2026-12-13).
+- [x] BW-094 enforces the mode matrix before dispatch; hard denials cannot be overridden (met locally 2026-12-13). BW-096 remains open.
+
 - [ ] A stale memory is rejected/flagged after a branch/source change.
 
 - [ ] Verifier cannot silently modify author evidence or protected baseline.
@@ -1229,6 +1242,18 @@ Define repo-scoped memory and skills lifecycle, conflict and deletion controls, 
 
 **Key risk / mitigation:** Memory pollution, correlation between author and checker, retrieval staleness; use pinned provenance and separate verifier artifacts.
 
+
+## Standalone harness work
+
+Run the CSV proof regression first. Keep memory and backend work active. Complete the planner, policy, tests and terminal notices before evaluating independent QA. [Implementation steps and test cases](../superpowers/plans/2026-12-13-bashwink-harness.md#phase-3--plan-and-verify-one-task) · [Behavior and policy](HARNESS_ROADMAP.md)
+
+| Task | Deliverable | Prerequisites |
+| --- | --- | --- |
+| [BW-092](../superpowers/plans/2026-12-13-bashwink-harness.md#bw-092-criterion-evidence) | Criterion evidence and false verification regression | BW-055, BW-060, BW-061 |
+| [BW-093](../superpowers/plans/2026-12-13-bashwink-harness.md#bw-093-adaptive-planning) | Adaptive read-only planning and revisions | BW-013, BW-019, BW-056, BW-092 |
+| [BW-094](../superpowers/plans/2026-12-13-bashwink-harness.md#bw-094-guardian-policy) | Guardian policy and cumulative risk assessment | BW-018, BW-030, BW-058, BW-059, BW-075, BW-093 |
+| [BW-095](../superpowers/plans/2026-12-13-bashwink-harness.md#bw-095-test-planning-and-reproduction) | Test generation and reproducible verification plans | BW-057, BW-058, BW-076, BW-092, BW-093, BW-094 |
+| [BW-096](../superpowers/plans/2026-12-13-bashwink-harness.md#bw-096-risk-notices-and-approvals) | Pre-execution risk notices and accessible approvals | BW-014, BW-017, BW-067, BW-094 |
 
 ## Ordered issue checklist
 
@@ -1537,7 +1562,7 @@ Mock backend can run and be terminated; policy check occurs before backend execu
 ### 11. BW-062 — Independent checker isolated from author
 
 **Priority / effort:** P1 / L  
-**Dependencies:** BW-030, BW-060  
+**Dependencies:** BW-030, BW-060, BW-095<br>
 **Area/owner:** TBD (assign at planning)  
 **Source:** v2
 
@@ -1589,7 +1614,7 @@ Fixture with preexisting failing test reported without blaming patch; newly fail
 ### 13. BW-064 — Risk-based verification governor
 
 **Priority / effort:** P1 / M  
-**Dependencies:** BW-055, BW-062  
+**Dependencies:** BW-055, BW-062, BW-094<br>
 **Area/owner:** TBD (assign at planning)  
 **Source:** v2
 
@@ -1615,7 +1640,7 @@ Auth-change fixture forces independent security review and user confirmation for
 ### 14. BW-065 — ReviewPack navigable change explanation
 
 **Priority / effort:** P1 / M  
-**Dependencies:** BW-060, BW-063  
+**Dependencies:** BW-060, BW-063, BW-096<br>
 **Area/owner:** TBD (assign at planning)  
 **Source:** v2
 
@@ -1782,8 +1807,9 @@ Regression skill remains quarantined; previous skill and evaluation report retai
 # Phase 4 — Isolated execution & multi-agent coordination
 
 **Target:** v0.3 gate  
-**Tasks:** 13  
-**Status:** All proposed / not started
+**Tasks:** 19
+
+**Status:** Gate open. BW-031 and BW-032 have earlier work in progress. New harness work is planned.
 
 ## Objective
 
@@ -1791,11 +1817,11 @@ Coordinate two scoped writer agents safely, with individual worktrees, bounded c
 
 ## Implementation focus
 
-Add container adapter and sandbox threat tests, delegation envelope, worktree allocation, scheduler, child proof contract and integration coordinator; fingerprint skills/MCP and constrain child permissions.
+Qualify native isolation and sandbox threat tests, delegation envelope, worktree allocation, scheduler, child proof contract and integration coordinator; fingerprint skills/MCP and constrain child permissions.
 
 ## Concrete deliverables
 
-- [ ] Non-root container executor with explicit mounts and network policy
+- [ ] Native execution with enforced file, network and cleanup boundaries. Containers remain optional.
 
 - [ ] Worktree-per-writer scheduler capped at two workers initially
 
@@ -1809,6 +1835,11 @@ Add container adapter and sandbox threat tests, delegation envelope, worktree al
 
 
 ## Release / exit gate
+
+- [ ] BW-097 and BW-099 demonstrate separate worker contexts, linked evidence, atomic budgets and safe cancellation and resume under concurrent load.
+- [ ] BW-098 passes installed isolation, nested approval, resource and cleanup controls. Unsupported hosts refuse the fifth tool without host fallback.
+- [ ] BW-100 and BW-101 show real worker handoffs, targeted wakeups, attributable interventions and consistent replay without leaking secrets.
+- [ ] BW-102 proves explicit skill review, current grants, regression quarantine and deletion.
 
 - [ ] Two independent tasks complete in isolated worktrees with distinct evidence.
 
@@ -1825,6 +1856,19 @@ Add container adapter and sandbox threat tests, delegation envelope, worktree al
 
 **Key risk / mitigation:** The installed helper and its kernel policy vary by platform. Prove the runtime boundary and report unsupported features before advertising native execution.
 
+
+## Standalone harness work
+
+Qualify the standalone backend and child grants first. Use the existing BW-033–038 scheduler and integration tasks with the additions below. Require disjoint worktrees, two writers maximum and an explicit integration decision. [Implementation steps and test cases](../superpowers/plans/2026-12-13-bashwink-harness.md#phase-4--isolated-programs-and-cooperating-agents) · [Behavior and policy](HARNESS_ROADMAP.md)
+
+| Task | Deliverable | Prerequisites |
+| --- | --- | --- |
+| [BW-097](../superpowers/plans/2026-12-13-bashwink-harness.md#bw-097-concurrent-evidence-and-budgets) | Concurrent evidence and shared budget reservations | BW-014, BW-015, BW-075, BW-078, BW-094 |
+| [BW-098](../superpowers/plans/2026-12-13-bashwink-harness.md#bw-098-isolated-execute_code) | Isolated execute_code and tool composition | BW-030, BW-032, BW-074, BW-096, BW-097 |
+| [BW-099](../superpowers/plans/2026-12-13-bashwink-harness.md#bw-099-agent-briefs-and-delegation) | Delegation decisions and separate worker prompts | BW-033, BW-073, BW-093, BW-097 |
+| [BW-100](../superpowers/plans/2026-12-13-bashwink-harness.md#bw-100-shared-message-board) | Shared agent message board and wakeups | BW-035, BW-066, BW-078, BW-097 |
+| [BW-101](../superpowers/plans/2026-12-13-bashwink-harness.md#bw-101-live-team-console) | Live team console and operator controls | BW-036, BW-096, BW-100 |
+| [BW-102](../superpowers/plans/2026-12-13-bashwink-harness.md#bw-102-reviewed-reusable-programs) | Review and reuse generated programs as skills | BW-026, BW-027, BW-072, BW-077, BW-098 |
 
 ## Ordered issue checklist
 
@@ -1913,7 +1957,7 @@ All advertised backend and platform combinations pass their applicable [qualific
 ### 03. BW-033 — Child-task envelope and budget policy
 
 **Priority / effort:** P1 / M  
-**Dependencies:** BW-013, BW-018  
+**Dependencies:** BW-013, BW-018, BW-093, BW-094<br>
 **Area/owner:** Orchestration  
 **Source:** v1
 
@@ -1965,7 +2009,7 @@ Two child writers cannot share same writable checkout; fixture cleans branches o
 ### 05. BW-035 — Coordinator scheduler (maximum two writers)
 
 **Priority / effort:** P1 / L  
-**Dependencies:** BW-016, BW-034  
+**Dependencies:** BW-016, BW-034, BW-032, BW-074, BW-097, BW-099<br>
 **Area/owner:** Orchestration  
 **Source:** v1
 
@@ -2043,7 +2087,7 @@ Conflicting worktrees do not overwrite each other; final result includes fresh i
 ### 08. BW-038 — Multi-agent task fixture suite
 
 **Priority / effort:** P1 / M  
-**Dependencies:** BW-037  
+**Dependencies:** BW-037, BW-101<br>
 **Area/owner:** QA  
 **Source:** v1
 
@@ -2210,8 +2254,9 @@ Loop fixture shifts to diagnostic or stops, not repeated blind code changes.
 # Phase 5 — Benchmarks, measurement & product validation
 
 **Target:** v0.4 gate  
-**Tasks:** 8  
-**Status:** All proposed / not started
+**Tasks:** 9
+
+**Status:** Planned. Gate open.
 
 ## Objective
 
@@ -2236,6 +2281,8 @@ Develop evaluation corpus, quality drift and API compatibility studies, cost-per
 
 ## Release / exit gate
 
+- [ ] BW-103 compares matched strategies by workload and model, reports failures, cost and missing observations, and blocks promotion on false verification or unauthorized effects.
+
 - [ ] Publish results with denominators, model/commit, run settings and failures.
 
 - [ ] False-verified results and test-integrity events are reported separately from task success.
@@ -2249,6 +2296,14 @@ Develop evaluation corpus, quality drift and API compatibility studies, cost-per
 
 **Key risk / mitigation:** Benchmark overfitting and misleading comparisons; maintain frozen held-out tasks and publicly describe failures.
 
+
+## Standalone harness work
+
+Use the existing golden tasks and independent scorecards to decide where additional planning, program execution and workers justify their cost. [Implementation steps and test cases](../superpowers/plans/2026-12-13-bashwink-harness.md#phase-5--measure-benefits-across-models) · [Behavior and policy](HARNESS_ROADMAP.md)
+
+| Task | Deliverable | Prerequisites |
+| --- | --- | --- |
+| [BW-103](../superpowers/plans/2026-12-13-bashwink-harness.md#bw-103-matched-harness-evaluation) | Matched evaluations across models and execution strategies | BW-038, BW-083, BW-085, BW-086, BW-098, BW-101, BW-102 |
 
 ## Ordered issue checklist
 
@@ -2494,8 +2549,9 @@ Publish win/loss/cost and qualitative failure narratives; remove features with n
 # Phase 6 — Security hardening & stable open-source release
 
 **Target:** v1.0 release gate  
-**Tasks:** 9  
-**Status:** All proposed / not started
+**Tasks:** 9
+
+**Status:** Planned. Gate open.
 
 ## Objective
 
@@ -2522,6 +2578,8 @@ Finalize privacy/no-telemetry defaults, migration tests, plugin contract, artifa
 
 ## Release / exit gate
 
+- [ ] BW-089 reruns the harness cases on the exact candidate. Upgrade and rollback preserve user data and permissions. Unsupported capabilities remain unavailable.
+
 - [ ] No unresolved critical/high security bugs in defined fixture scope.
 
 - [ ] Reproducible installation, upgrades, migration and rollback path on supported systems.
@@ -2535,6 +2593,10 @@ Finalize privacy/no-telemetry defaults, migration tests, plugin contract, artifa
 
 **Key risk / mitigation:** Premature v1 promises and supply-chain issues; release only with traceable source, limitations and incident reporting process.
 
+
+## Standalone harness work
+
+Extend BW-040, BW-042, BW-044–048 and BW-089 with privacy, migration, capability and recovery checks on the exact artifact. No additional release ticket is required. [Implementation steps and test cases](../superpowers/plans/2026-12-13-bashwink-harness.md#phase-6--qualify-the-exact-installed-release) · [Behavior and policy](HARNESS_ROADMAP.md)
 
 ## Ordered issue checklist
 
@@ -2745,7 +2807,7 @@ Replaying tampered receipt or wrong commit hash fails verification; unsigned mod
 ### 08. BW-089 — Release gate suite: security, quality, real repos
 
 **Priority / effort:** P1 / L  
-**Dependencies:** BW-047, BW-084, BW-085  
+**Dependencies:** BW-047, BW-084, BW-085, BW-103<br>
 **Area/owner:** TBD (assign at planning)  
 **Source:** v2
 
@@ -2771,7 +2833,7 @@ Release blocked on critical wrong-success, test tamper, credential leak, unautho
 ### 09. BW-048 — First stable public release and release notes
 
 **Priority / effort:** P0 / M  
-**Dependencies:** BW-039, BW-040, BW-041, BW-042, BW-043, BW-044, BW-045, BW-046, BW-047  
+**Dependencies:** BW-039, BW-040, BW-041, BW-042, BW-043, BW-044, BW-045, BW-046, BW-047, BW-089<br>
 **Area/owner:** Maintainer  
 **Source:** v1
 
@@ -2808,8 +2870,9 @@ Advertised features each have test/eval evidence; installation works and notice 
 # Phase 7 — Post-v1 experiments & integrations
 
 **Target:** Optional; independently gated  
-**Tasks:** 7  
-**Status:** All proposed / not started
+**Tasks:** 7
+
+**Status:** Optional, independently gated.
 
 ## Objective
 
@@ -2832,6 +2895,8 @@ Research remote execution, IDE/desktop UI, consented recurring jobs, optional se
 
 ## Release / exit gate
 
+- [ ] BW-053 and BW-081, if selected, verify bounded provider routing or side-effect-free replay respectively. Each has a tested off switch.
+
 - [ ] Prove a distinct user benefit and defined security boundary before public enablement.
 
 - [ ] Avoid duplicating upstream UX or adding always-on services without demand.
@@ -2843,6 +2908,10 @@ Research remote execution, IDE/desktop UI, consented recurring jobs, optional se
 
 **Key risk / mitigation:** Scope creep; keep experimental integrations separate from default install.
 
+
+## Standalone harness work
+
+Keep role-specific model routing (BW-053) and sanitized replay (BW-081) optional and independently reversible. [Implementation steps and test cases](../superpowers/plans/2026-12-13-bashwink-harness.md#phase-7--independently-gated-experiments) · [Behavior and policy](HARNESS_ROADMAP.md)
 
 ## Ordered issue checklist
 
@@ -3060,11 +3129,10 @@ Recorded fixture replay uses zero model calls; docs explicitly disclaim live-mod
 
 ## Global traceability and release claims
 
-- 90 original IDs are included exactly once; none silently dropped or renumbered.
-- Original implementation wording and original acceptance criteria are copied from the prior backlogs; new phase gates and proof hints are planning additions.
-- Dependency graph and per-phase sequencing are machine-checked; no ticket depends on an item planned in a later phase.
-- All tasks are **not started**. Target versions are planning labels, not shipped releases.
-- Any release claim must be backed by actual CI fixtures, the pinned upstream baseline and a real artifact SHA.
+- BW-001–090 retain their original IDs. BW-091 tracks provider integration. BW-092–103 cover the standalone harness extension. The CSV filename remains stable.
+- New prerequisite edges on BW-062, BW-064, BW-065, BW-033, BW-035, BW-038, BW-089 and BW-048 tighten the implementation sequence. Existing acceptance criteria remain in force.
+- Run `python3 scripts/verify_bashwink_docs.py --check-manifest` and `python3 scripts/generate_status_summary.py --check`. A clean documentation audit does not qualify a feature.
+- Release claims require observed results linked to an exact commit, platform and artifact hash.
 
 ## Suggested GitHub project fields
 

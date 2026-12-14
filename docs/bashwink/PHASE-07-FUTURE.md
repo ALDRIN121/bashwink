@@ -1,8 +1,9 @@
 # Phase 7 — Post-v1 experiments & integrations
 
 **Target:** Optional; independently gated  
-**Tasks:** 7  
-**Status:** All proposed / not started
+**Tasks:** 7
+
+**Status:** Optional, independently gated.
 
 ## Objective
 
@@ -25,6 +26,8 @@ Research remote execution, IDE/desktop UI, consented recurring jobs, optional se
 
 ## Release / exit gate
 
+- [ ] BW-053 and BW-081, if selected, verify bounded provider routing or side-effect-free replay respectively. Each has a tested off switch.
+
 - [ ] Prove a distinct user benefit and defined security boundary before public enablement.
 
 - [ ] Avoid duplicating upstream UX or adding always-on services without demand.
@@ -36,6 +39,10 @@ Research remote execution, IDE/desktop UI, consented recurring jobs, optional se
 
 **Key risk / mitigation:** Scope creep; keep experimental integrations separate from default install.
 
+
+## Standalone harness work
+
+Keep role-specific model routing (BW-053) and sanitized replay (BW-081) optional and independently reversible. [Implementation steps and test cases](../superpowers/plans/2026-12-13-bashwink-harness.md#phase-7--independently-gated-experiments) · [Behavior and policy](HARNESS_ROADMAP.md)
 
 ## Ordered issue checklist
 

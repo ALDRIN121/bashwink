@@ -7,10 +7,19 @@ live-provider requalification for [#129](https://github.com/ALDRIN121/bashwink/i
 is pending.
 
 Task answers request suitable checks and blocker disclosure. The terminal displays observed command results and an evidence assessment; the loop requests verification once after an edit with no command attempt. Live-provider behavior remains unverified. See [test evidence](TEST_EVIDENCE.md).
+**13 December implementation handoff (superseded by the completion entry below)** — BW-092, BW-093 and BW-094 are Done locally: criterion-bound proof with trusted attributed manual review (`bashwink proof review`), `/plan` with a dispatch gate and scope fence, and runtime Guardian policy with fingerprint-bound one-time approvals. BW-030 completed on `main` separately. The Phase 3 gate remains open. See [the completion evidence](TEST_EVIDENCE.md#2026-12-13--bw-092--bw-093--bw-094-completion-local-darwin-arm64).
 
-Approval prompts show a model-supplied purpose for each edit or command, with an explicit fallback when omitted. Live-provider behavior remains unverified. See [test evidence](TEST_EVIDENCE.md).
+**Roadmap update, 13 December 2026** — [BW-092–103](HARNESS_ROADMAP.md) add twelve planned tasks. All remain `Not started`. The [two-criterion regression](TEST_EVIDENCE.md#criterion-binding-probe) is open. The four-tool standalone runtime, existing Guardian reviews and proof checks are the baseline. The new plan, severity controls, fifth tool and team console are unimplemented. See the [test-first implementation plan](../superpowers/plans/2026-12-13-bashwink-harness.md).
 
-The standalone task prompt requests incremental findings and a complete final answer. The event sequence is covered by a scripted provider test; live-model behavior remains unverified. See [test evidence](TEST_EVIDENCE.md).
+Phase 3 development has started with a standalone memory storage foundation (BW-021, in progress). Candidate records have local repository scope and provenance; internal review operations cover approval, rejection and supersession, but there is no user-facing review or prompt retrieval. Storage now refuses linked database paths in the tested macOS fixtures. Durable repository identity, a complete privacy audit and integration remain unfinished. See [test evidence](TEST_EVIDENCE.md#2026-12-13--bw-021-storage-link-hardening).
+
+The interactive composer shows a muted preview of streamed response text in its activity row, with a waiting state when no stream text is available. The local qualification candidate passed live preview rendering and Ctrl+C during streaming on Apple Silicon. See [test evidence](TEST_EVIDENCE.md#2026-12-03--apple-silicon-qualification-and-live-response-streaming).
+
+Task answers request suitable checks and blocker disclosure. The terminal displays observed command results and an evidence assessment; the loop requests verification once after an edit with no command attempt. Bounded live-provider working-tree sessions exercised a passing test after an approved edit and an inconclusive proof after a declined edit and failing test; broader scenarios remain open. See [test evidence](TEST_EVIDENCE.md#2026-12-11--bounded-live-manual-approvals-and-windows-harness-follow-up).
+
+Approval prompts show a model-supplied purpose for each edit or command, with an explicit fallback when omitted. A bounded macOS live-provider working-tree session displayed both purposes and exercised declined and approved edits. This does not complete release-candidate or integrated provider qualification. See [test evidence](TEST_EVIDENCE.md#2026-12-11--bounded-live-manual-approvals-and-windows-harness-follow-up).
+
+The standalone task prompt requests incremental findings and a complete final answer. A bounded macOS working-tree live-provider review displayed an interim finding between file reads and a final report; the exact release candidate still needs its own qualification. See [test evidence](TEST_EVIDENCE.md#2026-12-11--bounded-live-manual-approvals-and-windows-harness-follow-up).
 
 Model context targets use 60% of a known window and a 256K fallback when no window is available. The window can be supplied by model discovery or `BASHWINK_CONTEXT_WINDOW_TOKENS`. See [test evidence](TEST_EVIDENCE.md).
 
@@ -24,8 +33,7 @@ and `macos-15` at `ad9d44e` ([run 45129207277](https://github.com/ALDRIN121/bash
 and **revalidated** after the silent-plugin-load investigation (ADR-010).
 Phase 2 **16/16 tasks Done on `darwin-arm64` (standalone Node `>=22.13.0` runtime, `ADR-018` / `ADR-019`)** — all 13 open Phase 2 safeguards (`BW-017`, `BW-018`, `BW-020`, `BW-056`–`BW-058`, `BW-060`, `BW-061`, `BW-066`, `BW-067`, `BW-075`, `BW-076`, `BW-084`) are implemented and verified locally across 39 unit/PTY tests, 133 Bun regression tests, install lifecycle checks, zero-dependency independence checks, and 12/12 real PTY adversarial scenarios. Phase 2 gate evaluated as **CONDITIONAL PASS (`darwin-arm64`)**: cross-platform (`linux-x64`, `linux-arm64`, `darwin-x64`, `win32-x64`) and live paid-provider Phase 2 checks remain UNVERIFIED / BLOCKED locally.
 **BW-091 was added to the register during alpha stabilization**, so the provider/model work now has a task
-of its own instead of living in prose. The register is 91 tasks; earlier increments referenced
-90, which is a register growth, not a reassignment.
+of its own instead of living in prose. At that point the register grew from 90 to 91 tasks. The generated block below includes later additions.
 **Internal alpha CONDITIONAL. External alpha FAIL.** See [readiness](INTERNAL_ALPHA_READINESS.md) and [CI reconciliation](CI_BASELINE_RECONCILIATION.md).
 
 **Canonical per-task register:** `BASHWINK_TASKS_90.csv`.
@@ -39,12 +47,12 @@ it. `--check` fails if it drifts from the register.
 | P0 | 9 | 9 | 0 | 0 | 0 |
 | P1 | 10 | 10 | 0 | 0 | 0 |
 | P2 | 16 | 16 | 0 | 0 | 0 |
-| P3 | 19 | 6 | 0 | 0 | 13 |
-| P4 | 13 | 0 | 2 | 0 | 11 |
-| P5 | 8 | 0 | 0 | 0 | 8 |
+| P3 | 24 | 9 | 0 | 0 | 15 |
+| P4 | 19 | 0 | 2 | 0 | 17 |
+| P5 | 9 | 0 | 0 | 0 | 9 |
 | P6 | 9 | 0 | 0 | 0 | 9 |
 | P7 | 7 | 0 | 1 | 0 | 6 |
-| **Total** | **91** | **41** | **3** | **0** | **47** |
+| **Total** | **103** | **44** | **3** | **0** | **56** |
 
 <!-- END GENERATED:status -->
 

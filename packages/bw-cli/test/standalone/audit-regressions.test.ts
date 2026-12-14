@@ -187,6 +187,7 @@ test("Audit #10-#14: URL query preservation, local loopback HTTPS, home key expa
   await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", () => resolve()))
   const addr = srv.address() as { port: number }
   try {
+    const deltas: string[] = []
     const res = await complete({
       config: {
         version: 1,
@@ -199,8 +200,10 @@ test("Audit #10-#14: URL query preservation, local loopback HTTPS, home key expa
       messages: [{ role: "user", content: "say hi" }],
       tools: [],
       stream: true,
+      onDelta: (delta) => deltas.push(delta),
     })
     assert.equal(res.text, "Hi there")
+    assert.deepEqual(deltas, ["Hi ", "there"])
     assert.equal(res.finishReason, "stop")
     assert.equal(res.usage?.totalTokens, 15)
   } finally {

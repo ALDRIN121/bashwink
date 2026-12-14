@@ -8,13 +8,16 @@ import { existsSync, readFileSync } from "node:fs"
 import path from "node:path"
 import {
   verify as verifyEvidenceFile,
+  canonical,
+  redact,
   type EvidenceEntry,
 } from "../../../bw-evidence/src/recorder.ts"
-import type { TaskContract } from "../contract.ts"
+import { validateContract, type TaskContract } from "../contract.ts"
 import type {
   ClaimStatus,
   CommandOutcomeRecord,
   CriterionOutcomeRecord,
+  ManualReviewRecord,
   ProofCheckRecord,
   ProofPackManifest,
   RunSummaryRecord,
@@ -223,6 +226,40 @@ export interface BuildProofPackInput {
   readonly evidenceFile: string
   readonly lastMutationOrder?: number
   readonly unobservableMutations?: boolean
+  readonly finalTreeDigest?: string
+  /** Trusted human observations. Only records bound to this run, contract and final tree count. */
+  readonly manualReviews?: readonly ManualReviewRecord[]
+}
+
+const TREE_DIGEST_PATTERN = /^[a-f0-9]{64}$/
+
+/**
+ * The last review that counts for a criterion in this run. A review counts only when it names
+ * this run, this contract revision and (when the run produced one) the final tree digest.
+ * A later review supersedes an earlier one for the same criterion.
+ */
+function effectiveManualReview(
+  reviews: readonly ManualReviewRecord[] | undefined,
+  criterionId: string,
+  contract: TaskContract,
+  runId: string,
+  finalTreeDigest: string | undefined,
+): ManualReviewRecord | undefined {
+  if (!reviews) return undefined
+  let effective: ManualReviewRecord | undefined
+  for (const review of reviews) {
+    if (review.criterionId !== criterionId) continue
+    if (review.runId !== runId) continue
+    if (review.contractId !== contract.id || review.contractRevision !== contract.revision) continue
+    if (
+      finalTreeDigest !== undefined &&
+      TREE_DIGEST_PATTERN.test(finalTreeDigest) &&
+      review.finalTreeDigest !== finalTreeDigest
+    )
+      continue
+    effective = review
+  }
+  return effective
 }
 
 export function buildProofPack(input: BuildProofPackInput): ProofPackManifest {
@@ -253,7 +290,11 @@ export function buildProofPack(input: BuildProofPackInput): ProofPackManifest {
       continue
     }
     const passed =
-      !cmd.timedOut && cmd.signal === null && cmd.exitCode === 0 && !cmd.zeroTestsDetected
+      !cmd.timedOut &&
+      cmd.signal === null &&
+      cmd.exitCode === 0 &&
+      !cmd.zeroTestsDetected &&
+      !cmd.executionUncertain
     const isStale =
       passed &&
       lastMutationOrder !== undefined &&
@@ -283,6 +324,7 @@ export function buildProofPack(input: BuildProofPackInput): ProofPackManifest {
       ...(cmd.evidenceSeq !== undefined ? { evidenceSeq: cmd.evidenceSeq } : {}),
       ...(cmd.evidenceHash ? { evidenceHash: cmd.evidenceHash } : {}),
       ...(isStale ? { stale: true } : {}),
+      ...(cmd.treeDigest ? { treeDigest: cmd.treeDigest } : {}),
     })
   }
 
@@ -316,29 +358,37 @@ export function buildProofPack(input: BuildProofPackInput): ProofPackManifest {
         })
         continue
       }
+      const review = effectiveManualReview(
+        input.manualReviews,
+        c.id,
+        input.contract,
+        input.runId,
+        input.finalTreeDigest,
+      )
+      const manualOutcome = (base: CriterionOutcomeRecord): CriterionOutcomeRecord => {
+        if (!review) return base
+        const { reason: _droppedReason, ...rest } = base
+        return {
+          ...rest,
+          status: review.verdict === "pass" ? "passed" : "failed",
+          via: "manual" as const,
+          reviewedBy: review.reviewer,
+          reviewedAt: review.reviewedAt,
+          ...(review.note ? { reason: review.note } : {}),
+        }
+      }
       const declaredCmd = c.command?.trim()
       if (!declaredCmd) {
-        const hasFreshTestPass = freshPassingTests.length > 0
-        const hasUnresolvedFailure = unresolvedFailedChecks.length > 0
-        const status: CriterionOutcomeRecord["status"] = hasUnresolvedFailure
-          ? "failed"
-          : hasFreshTestPass
-            ? "passed"
-            : "not_run"
-        criteria.push({
-          id: c.id,
-          statement: c.statement,
-          required: c.required,
-          status,
-          ...(c.check ? { checkId: c.check } : {}),
-          ...(status === "not_run"
-            ? {
-                reason: stalePassingChecks.some((ch) => ch.kind === "test")
-                  ? "Verification command ran before later workspace edits; re-run on the final state."
-                  : "No passing verification command observed for this criterion.",
-              }
-            : {}),
-        })
+        criteria.push(
+          manualOutcome({
+            id: c.id,
+            statement: c.statement,
+            required: c.required,
+            status: "not_run",
+            ...(c.check ? { checkId: c.check } : {}),
+            ...(review ? {} : { reason: "No verification command is bound to this criterion." }),
+          }),
+        )
         continue
       }
       const matchingApproved = input.commands
@@ -350,49 +400,71 @@ export function buildProofPack(input: BuildProofPackInput): ProofPackManifest {
         )
       const lastEntry = matchingApproved.at(-1)
       if (!lastEntry) {
-        criteria.push({
-          id: c.id,
-          statement: c.statement,
-          required: c.required,
-          status: "not_run",
-          checkId: declaredCmd,
-          reason: `Required command '${declaredCmd}' was not run.`,
-        })
-      } else if (lastEntry.chk.status === "passed" && !lastEntry.chk.stale) {
+        criteria.push(
+          manualOutcome({
+            id: c.id,
+            statement: c.statement,
+            required: c.required,
+            status: "not_run",
+            checkId: declaredCmd,
+            ...(review ? {} : { reason: `Required command '${declaredCmd}' was not run.` }),
+          }),
+        )
+      } else if (
+        lastEntry.chk.status === "passed" &&
+        !lastEntry.chk.stale &&
+        typeof input.finalTreeDigest === "string" &&
+        TREE_DIGEST_PATTERN.test(input.finalTreeDigest) &&
+        lastEntry.chk.treeDigest === input.finalTreeDigest
+      ) {
         criteria.push({
           id: c.id,
           statement: c.statement,
           required: c.required,
           status: "passed",
           checkId: declaredCmd,
+          via: "command",
         })
-      } else if (lastEntry.chk.status === "passed" && lastEntry.chk.stale) {
-        criteria.push({
-          id: c.id,
-          statement: c.statement,
-          required: c.required,
-          status: "not_run",
-          checkId: declaredCmd,
-          reason: `Command '${declaredCmd}' passed before later workspace edits and is now stale.`,
-        })
+      } else if (lastEntry.chk.status === "passed") {
+        criteria.push(
+          manualOutcome({
+            id: c.id,
+            statement: c.statement,
+            required: c.required,
+            status: "not_run",
+            checkId: declaredCmd,
+            ...(review
+              ? {}
+              : {
+                  reason: `Command '${declaredCmd}' lacks matching evidence for the final workspace state.`,
+                }),
+          }),
+        )
       } else {
-        criteria.push({
-          id: c.id,
-          statement: c.statement,
-          required: c.required,
-          status: "failed",
-          checkId: declaredCmd,
-          reason: `Command '${declaredCmd}' exited ${lastEntry.cmd.exitCode ?? "unknown"}.`,
-        })
+        criteria.push(
+          manualOutcome({
+            id: c.id,
+            statement: c.statement,
+            required: c.required,
+            status: "failed",
+            checkId: declaredCmd,
+            ...(review
+              ? {}
+              : {
+                  reason: `Command '${declaredCmd}' exited ${lastEntry.cmd.exitCode ?? "unknown"}.`,
+                }),
+          }),
+        )
       }
     }
   }
 
   const unverifiedReasons: string[] = []
-  if (freshPassingChecks.length === 0 && !unresolvedFailedChecks.length) {
+  const hasManualPass = criteria.some((cr) => cr.via === "manual" && cr.status === "passed")
+  if (freshPassingChecks.length === 0 && !unresolvedFailedChecks.length && !hasManualPass) {
     unverifiedReasons.push("No successful verification command was observed on the final state.")
   }
-  if (input.changedFiles.length > 0 && freshPassingTests.length === 0) {
+  if (input.changedFiles.length > 0 && freshPassingTests.length === 0 && !hasManualPass) {
     unverifiedReasons.push(
       "No recognized test or verification suite passed on the final state; review other checks manually.",
     )
@@ -407,7 +479,7 @@ export function buildProofPack(input: BuildProofPackInput): ProofPackManifest {
   }
   if (input.unobservableMutations) {
     unverifiedReasons.push(
-      "Workspace filesystem changes after command execution exceeded scan bounds and could not be fully observed.",
+      "Workspace filesystem changes could not be fully observed because a scan was incomplete.",
     )
   }
   if (unresolvedFailedChecks.length > 0) {
@@ -429,16 +501,19 @@ export function buildProofPack(input: BuildProofPackInput): ProofPackManifest {
       "Workspace was modified after the last passing verification command; re-run checks on the final state.",
     )
   }
-  if (input.changedTests.length > 0 && freshPassingTests.length === 0) {
+  if (input.changedTests.length > 0 && freshPassingTests.length === 0 && !hasManualPass) {
     unverifiedReasons.push(
       "Test files were modified with no fresh passing verification command on the final state.",
     )
-  } else if (input.changedFiles.length > 0 && freshPassingChecks.length === 0) {
+  } else if (input.changedFiles.length > 0 && freshPassingChecks.length === 0 && !hasManualPass) {
     unverifiedReasons.push(
       "Workspace files were modified without any fresh passing verification command.",
     )
   }
   if (input.contract) {
+    if (input.contract.approval !== "approved") {
+      unverifiedReasons.push("Task contract is not approved.")
+    }
     for (const cr of criteria) {
       if (cr.required && (cr.status === "failed" || cr.status === "not_run")) {
         unverifiedReasons.push(`Required contract criterion '${cr.id}' is ${cr.status}.`)
@@ -488,9 +563,112 @@ export function buildProofPack(input: BuildProofPackInput): ProofPackManifest {
     claimStatus,
     unverifiedReasons,
     ...(input.unobservableMutations ? { unobservableMutations: true } : {}),
+    ...(input.manualReviews && input.manualReviews.length > 0
+      ? { manualReviews: [...input.manualReviews] }
+      : {}),
     evidenceFile: input.evidenceFile,
     evidenceEntries,
     evidenceChainOk,
+  }
+}
+
+/**
+ * Seal a manual review into the evidence chain and rebuild the proof. The caller supplies the
+ * recorder entry already written with tool `manual_review`; the review is then bound by the
+ * same unkeyed chain anchor as the proof itself. Reviews recorded after sealing require a
+ * fresh seal, which is exactly the `proof review` CLI flow.
+ */
+export function attachManualReviews(
+  manifest: ProofPackManifest,
+  reviews: readonly ManualReviewRecord[],
+): ProofPackManifest {
+  const contract = manifest.binding?.contract
+  if (!contract) {
+    throw new Error("Manual reviews can only attach to a sealed (version 2) proof")
+  }
+  const allReviews = [...(manifest.manualReviews ?? []), ...reviews]
+  return {
+    ...manifest,
+    criteria: manifest.criteria.map((criterion) => {
+      if (!contract) return criterion
+      const review = effectiveManualReview(
+        allReviews,
+        criterion.id,
+        contract,
+        manifest.runId,
+        manifest.binding?.finalTreeDigest,
+      )
+      if (!review || criterion.status === "dropped") return criterion
+      if (criterion.via === "command" && criterion.status === "passed") return criterion
+      const { reason: _oldReason, ...rest } = criterion
+      return {
+        ...rest,
+        status: review.verdict === "pass" ? "passed" : "failed",
+        via: "manual" as const,
+        reviewedBy: review.reviewer,
+        reviewedAt: review.reviewedAt,
+        ...(review.note ? { reason: review.note } : {}),
+      }
+    }),
+    manualReviews: allReviews,
+  }
+}
+
+/** A chain anchor detects edited exports. It is not a signature against an owner who rewrites the whole chain. */
+export function sanitizeProofMaterial(
+  manifest: ProofPackManifest,
+  contract: TaskContract | undefined,
+  secret?: string,
+): { manifest: ProofPackManifest; contract?: TaskContract } {
+  const secrets = secret ? [secret] : []
+  return {
+    manifest: redact(manifest, 0, secrets) as ProofPackManifest,
+    ...(contract ? { contract: redact(contract, 0, secrets) as TaskContract } : {}),
+  }
+}
+
+export function proofBindingDigest(
+  manifest: ProofPackManifest,
+  contract: TaskContract | undefined,
+  finalTreeDigest: string | undefined,
+): string {
+  const { binding: _binding, version: _version, evidenceEntries: _entries, ...payload } = manifest
+  return createHash("sha256")
+    .update(
+      canonical({ payload, contract: contract ?? null, finalTreeDigest: finalTreeDigest ?? null }),
+    )
+    .digest("hex")
+}
+
+export function sealProofPack(
+  manifest: ProofPackManifest,
+  contract: TaskContract | undefined,
+  finalTreeDigest: string | undefined,
+  anchor: EvidenceEntry,
+): ProofPackManifest {
+  const expected = proofBindingDigest(manifest, contract, finalTreeDigest)
+  const input = anchor.payload.input
+  if (
+    anchor.call.tool !== "proof_binding" ||
+    anchor.call.sessionID !== manifest.runId ||
+    anchor.phase !== "after" ||
+    anchor.payload.status !== "completed" ||
+    typeof input !== "object" ||
+    input === null ||
+    (input as Record<string, unknown>)["digest"] !== expected
+  ) {
+    throw new Error("Invalid proof binding anchor")
+  }
+  return {
+    ...manifest,
+    version: 2,
+    evidenceEntries: anchor.seq,
+    binding: {
+      ...(contract ? { contract } : {}),
+      ...(finalTreeDigest ? { finalTreeDigest } : {}),
+      anchorSeq: anchor.seq,
+      anchorHash: anchor.hash,
+    },
   }
 }
 
@@ -499,7 +677,7 @@ export function verifyProofPack(manifest: ProofPackManifest): {
   readonly issues: readonly string[]
 } {
   const issues: string[] = []
-  if (manifest.version !== 1)
+  if (manifest.version !== 1 && manifest.version !== 2)
     issues.push(`Unsupported ProofPack version: ${String(manifest.version)}`)
   const entriesBySeq = new Map<number, EvidenceEntry>()
   const beforeByCallId = new Map<string, EvidenceEntry>()
@@ -533,6 +711,139 @@ export function verifyProofPack(manifest: ProofPackManifest): {
       } catch {
         issues.push(`Could not parse evidence entries from ${manifest.evidenceFile}`)
       }
+    }
+  }
+  if (manifest.version === 1 && (manifest.verified || manifest.claimStatus === "verified")) {
+    issues.push("Legacy verified proof lacks an evidence-bound contract and final state.")
+  }
+  if (manifest.version === 2) {
+    const binding = manifest.binding
+    const anchor = binding ? entriesBySeq.get(binding.anchorSeq) : undefined
+    const input = anchor?.payload.input
+    if (
+      !binding ||
+      !anchor ||
+      anchor.hash !== binding.anchorHash ||
+      anchor.seq !== manifest.evidenceEntries ||
+      anchor.phase !== "after" ||
+      anchor.call.tool !== "proof_binding" ||
+      anchor.call.sessionID !== manifest.runId ||
+      anchor.payload.status !== "completed" ||
+      typeof input !== "object" ||
+      input === null ||
+      (input as Record<string, unknown>)["digest"] !==
+        proofBindingDigest(manifest, binding.contract, binding.finalTreeDigest)
+    ) {
+      issues.push("Proof binding is missing, changed, or does not match the evidence chain.")
+    }
+    if (binding?.contract && !validateContract(binding.contract).ok) {
+      issues.push("Proof contract is malformed.")
+    } else if (binding?.contract) {
+      const contract = binding.contract
+      if (contract.approval !== "approved") issues.push("Proof contract is not approved.")
+      if (
+        contract.criteria.length !== manifest.criteria.length ||
+        new Set(contract.criteria.map((c) => c.id)).size !== contract.criteria.length
+      ) {
+        issues.push("Proof criteria differ from the approved contract.")
+      }
+      for (const [i, criterion] of contract.criteria.entries()) {
+        const result = manifest.criteria[i]
+        if (
+          !result ||
+          result.id !== criterion.id ||
+          result.statement !== criterion.statement ||
+          result.required !== criterion.required
+        ) {
+          issues.push(`Criterion '${criterion.id}' does not match the approved contract.`)
+          continue
+        }
+        if (result.status === "passed" && result.via === "manual") {
+          const review = effectiveManualReview(
+            manifest.manualReviews,
+            criterion.id,
+            contract,
+            manifest.runId,
+            binding.finalTreeDigest,
+          )
+          if (
+            !review ||
+            review.verdict !== "pass" ||
+            result.reviewedBy !== review.reviewer ||
+            result.reviewedAt !== review.reviewedAt
+          ) {
+            issues.push(
+              `Criterion '${criterion.id}' claims a manual pass without a matching bound review.`,
+            )
+          }
+          if (review && typeof review.evidenceSeq === "number" && review.evidenceHash) {
+            const entry = entriesBySeq.get(review.evidenceSeq)
+            if (
+              !entry ||
+              entry.hash !== review.evidenceHash ||
+              entry.phase !== "after" ||
+              entry.call.tool !== "manual_review" ||
+              entry.call.sessionID !== manifest.runId ||
+              entry.payload.status !== "completed"
+            ) {
+              issues.push(
+                `Criterion '${criterion.id}' manual review is not anchored in the evidence chain.`,
+              )
+            }
+          }
+        } else if (result.status === "passed") {
+          const command = criterion.command?.trim()
+          const matching = manifest.checks.some((check) => {
+            if (
+              check.status !== "passed" ||
+              check.stale ||
+              !check.command ||
+              !check.cwd ||
+              !binding.finalTreeDigest ||
+              !/^[a-f0-9]{64}$/.test(binding.finalTreeDigest) ||
+              check.treeDigest !== binding.finalTreeDigest
+            )
+              return false
+            const parsed = tokenizeCommandLine(check.command)
+            const [exe, ...args] = parsed.tokens
+            return Boolean(
+              command &&
+              exe &&
+              !parsed.hasShellMeta &&
+              matchesCriterionCommand(
+                command,
+                {
+                  command: exe,
+                  args,
+                  cwd: check.cwd,
+                  decision: "approved",
+                  exitCode: check.exitCode ?? null,
+                  signal: null,
+                  timedOut: false,
+                },
+                manifest.workspace,
+              ),
+            )
+          })
+          if (!matching) issues.push(`Criterion '${criterion.id}' lacks its matching fresh check.`)
+        }
+        if (result.via === "manual" && result.status !== "passed") {
+          const review = effectiveManualReview(
+            manifest.manualReviews,
+            criterion.id,
+            contract,
+            manifest.runId,
+            binding.finalTreeDigest,
+          )
+          if (!review || review.verdict !== "fail") {
+            issues.push(
+              `Criterion '${criterion.id}' claims a manual outcome without a matching bound review.`,
+            )
+          }
+        }
+      }
+    } else if (manifest.criteria.length > 0) {
+      issues.push("Proof criteria lack an approved contract.")
     }
   }
   if (manifest.verified || manifest.claimStatus === "verified") {
@@ -589,78 +900,72 @@ export function verifyProofPack(manifest: ProofPackManifest): {
     if (manifest.testIntegrity.length > 0) {
       issues.push("ProofPack claims verified=true despite TestGuard findings.")
     }
-    for (const chk of manifest.checks) {
-      if (chk.status !== "passed") continue
-      if (chk.evidenceSeq === undefined || !chk.evidenceHash) {
-        issues.push(`Passed check '${chk.id}' lacks linked evidenceSeq/evidenceHash.`)
-        continue
-      }
-      const evEntry = entriesBySeq.get(chk.evidenceSeq)
-      if (!evEntry) {
-        issues.push(`Passed check '${chk.id}' references missing evidence seq ${chk.evidenceSeq}.`)
-        continue
-      }
-      if (evEntry.hash !== chk.evidenceHash) {
-        issues.push(`Passed check '${chk.id}' evidenceHash mismatch at seq ${chk.evidenceSeq}.`)
-      }
-      if (
-        evEntry.phase !== "after" ||
-        evEntry.payload.status !== "completed" ||
-        evEntry.payload.exit !== 0
-      ) {
-        issues.push(
-          `Passed check '${chk.id}' linked evidence seq ${chk.evidenceSeq} does not record a passing exit=0 completion.`,
-        )
-      }
-      if (evEntry.call.sessionID !== manifest.runId) {
-        issues.push(
-          `Passed check '${chk.id}' linked evidence seq ${chk.evidenceSeq} belongs to run '${evEntry.call.sessionID}', not '${manifest.runId}'.`,
-        )
-      }
-      if (evEntry.call.tool !== "run_command") {
-        issues.push(
-          `Passed check '${chk.id}' linked evidence seq ${chk.evidenceSeq} has tool '${evEntry.call.tool}', expected 'run_command'.`,
-        )
-      }
-      const evBefore = beforeByCallId.get(evEntry.call.id)
-      if (!evBefore) {
-        issues.push(
-          `Passed check '${chk.id}' lacks matching 'before' run_command receipt for call '${evEntry.call.id}'.`,
-        )
-      } else if (chk.command) {
-        const inp = evBefore.payload.input
-        if (typeof inp !== "object" || inp === null || Array.isArray(inp)) {
-          issues.push(`Passed check '${chk.id}' before-receipt input is missing or invalid.`)
-        } else {
-          const recInput = inp as Record<string, unknown>
-          const { tokens } = tokenizeCommandLine(chk.command)
-          const declExe = tokens[0] ? normalizeExeName(tokens[0]) : ""
-          const declArgs = tokens.slice(1)
-          const evCmd =
-            typeof recInput["command"] === "string" ? normalizeExeName(recInput["command"]) : ""
-          const evArgs = Array.isArray(recInput["args"])
-            ? recInput["args"].map((a) => String(a))
-            : []
-          if (
-            !declExe ||
-            evCmd !== declExe ||
-            JSON.stringify(evArgs) !== JSON.stringify(declArgs)
-          ) {
+  }
+  for (const chk of manifest.checks) {
+    if (chk.status !== "passed") continue
+    if (chk.evidenceSeq === undefined || !chk.evidenceHash) {
+      issues.push(`Passed check '${chk.id}' lacks linked evidenceSeq/evidenceHash.`)
+      continue
+    }
+    const evEntry = entriesBySeq.get(chk.evidenceSeq)
+    if (!evEntry) {
+      issues.push(`Passed check '${chk.id}' references missing evidence seq ${chk.evidenceSeq}.`)
+      continue
+    }
+    if (evEntry.hash !== chk.evidenceHash) {
+      issues.push(`Passed check '${chk.id}' evidenceHash mismatch at seq ${chk.evidenceSeq}.`)
+    }
+    if (
+      evEntry.phase !== "after" ||
+      evEntry.payload.status !== "completed" ||
+      evEntry.payload.exit !== 0
+    ) {
+      issues.push(
+        `Passed check '${chk.id}' linked evidence seq ${chk.evidenceSeq} does not record a passing exit=0 completion.`,
+      )
+    }
+    if (evEntry.call.sessionID !== manifest.runId) {
+      issues.push(
+        `Passed check '${chk.id}' linked evidence seq ${chk.evidenceSeq} belongs to run '${evEntry.call.sessionID}', not '${manifest.runId}'.`,
+      )
+    }
+    if (evEntry.call.tool !== "run_command") {
+      issues.push(
+        `Passed check '${chk.id}' linked evidence seq ${chk.evidenceSeq} has tool '${evEntry.call.tool}', expected 'run_command'.`,
+      )
+    }
+    const evBefore = beforeByCallId.get(evEntry.call.id)
+    if (!evBefore) {
+      issues.push(
+        `Passed check '${chk.id}' lacks matching 'before' run_command receipt for call '${evEntry.call.id}'.`,
+      )
+    } else if (chk.command) {
+      const inp = evBefore.payload.input
+      if (typeof inp !== "object" || inp === null || Array.isArray(inp)) {
+        issues.push(`Passed check '${chk.id}' before-receipt input is missing or invalid.`)
+      } else {
+        const recInput = inp as Record<string, unknown>
+        const { tokens } = tokenizeCommandLine(chk.command)
+        const declExe = tokens[0] ? normalizeExeName(tokens[0]) : ""
+        const declArgs = tokens.slice(1)
+        const evCmd =
+          typeof recInput["command"] === "string" ? normalizeExeName(recInput["command"]) : ""
+        const evArgs = Array.isArray(recInput["args"]) ? recInput["args"].map((a) => String(a)) : []
+        if (!declExe || evCmd !== declExe || JSON.stringify(evArgs) !== JSON.stringify(declArgs)) {
+          issues.push(
+            `Passed check '${chk.id}' claims '${chk.command}' but before-receipt recorded '${String(recInput["command"] ?? "")} ${evArgs.join(" ")}'.`,
+          )
+        }
+        const evCwdRaw = recInput["resolvedCwd"] ?? recInput["cwd"]
+        if (typeof evCwdRaw === "string" && chk.cwd) {
+          const resolvedEvCwd =
+            manifest.workspace && !path.isAbsolute(evCwdRaw)
+              ? path.resolve(manifest.workspace, evCwdRaw)
+              : path.resolve(evCwdRaw)
+          if (resolvedEvCwd !== path.resolve(chk.cwd)) {
             issues.push(
-              `Passed check '${chk.id}' claims '${chk.command}' but before-receipt recorded '${String(recInput["command"] ?? "")} ${evArgs.join(" ")}'.`,
+              `Passed check '${chk.id}' claims cwd '${chk.cwd}' but before-receipt recorded '${resolvedEvCwd}'.`,
             )
-          }
-          const evCwdRaw = recInput["resolvedCwd"] ?? recInput["cwd"]
-          if (typeof evCwdRaw === "string" && chk.cwd) {
-            const resolvedEvCwd =
-              manifest.workspace && !path.isAbsolute(evCwdRaw)
-                ? path.resolve(manifest.workspace, evCwdRaw)
-                : path.resolve(evCwdRaw)
-            if (resolvedEvCwd !== path.resolve(chk.cwd)) {
-              issues.push(
-                `Passed check '${chk.id}' claims cwd '${chk.cwd}' but before-receipt recorded '${resolvedEvCwd}'.`,
-              )
-            }
           }
         }
       }
@@ -690,7 +995,11 @@ export function renderProofSummary(result: TaskResult): string {
   }
   if (pack && pack.criteria.length > 0) {
     for (const c of pack.criteria) {
-      lines.push(`  Criterion [${c.status}] ${c.id}: ${c.statement}`)
+      const via =
+        c.via === "manual"
+          ? ` (manual review by ${c.reviewedBy ?? "unknown"}${c.reviewedAt ? ` at ${c.reviewedAt}` : ""})`
+          : ""
+      lines.push(`  Criterion [${c.status}] ${c.id}: ${c.statement}${via}`)
     }
   }
   if (pack && pack.testIntegrity.length > 0) {
@@ -755,8 +1064,20 @@ export function exportProofBundle(
   if (pack && pack.criteria.length > 0) {
     lines.push("", "## Criteria")
     for (const cr of pack.criteria) {
+      const via =
+        cr.via === "manual"
+          ? ` (manual review by ${cr.reviewedBy ?? "unknown"}${cr.reviewedAt ? ` at ${cr.reviewedAt}` : ""})`
+          : ""
       lines.push(
-        `- [${cr.status}] \`${cr.id}\`: ${cr.statement}${cr.reason ? ` — ${cr.reason}` : ""}`,
+        `- [${cr.status}] \`${cr.id}\`: ${cr.statement}${via}${cr.reason ? ` — ${cr.reason}` : ""}`,
+      )
+    }
+  }
+  if (pack && pack.manualReviews && pack.manualReviews.length > 0) {
+    lines.push("", "## Manual Reviews")
+    for (const review of pack.manualReviews) {
+      lines.push(
+        `- \`${review.criterionId}\` ${review.verdict} by ${review.reviewer} at ${review.reviewedAt}${review.note ? ` — ${review.note}` : ""}`,
       )
     }
   }

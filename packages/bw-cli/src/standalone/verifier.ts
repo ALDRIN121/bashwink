@@ -612,6 +612,7 @@ export function deriveTestDependencyClosure(
   const MAX_DEPTH = 8
   const exts = [
     "",
+    ".json",
     ".cjs",
     ".js",
     ".mjs",
@@ -621,6 +622,7 @@ export function deriveTestDependencyClosure(
     "/index.js",
     "/index.mjs",
     "/index.ts",
+    "/index.json",
   ]
   while (queue.length > 0) {
     // R3-002 (round-2): a truncated traversal is uncertainty, not a complete
@@ -717,17 +719,16 @@ export function deriveTestDependencyClosure(
       }
       uncertain.push(`${rel}: variable-backed file read`)
     }
-    // Static import/export-from specifiers (not call expressions).
-    for (const m of text.matchAll(/(?:import|export)\s+(?:[^"']*?\s+from\s+)?["']([^"']+)["']/g)) {
-      addSpec("import", m[1]!)
-    }
-    // Compact forms with no whitespace: import{x}from"./m.cjs", export{x}from"./m.cjs"
-    for (const m of text.matchAll(/(?:import|export)\{[^}]*\}from["']([^"']+)["']/g)) {
-      addSpec("import", m[1]!)
-    }
+    // Static import/export specifiers (not call expressions), independent of spacing:
+    //   import {x} from "./m" | import{x}from"./m" | import {x}from"./m" | import "./m" | import"./m"
+    //   export {x} from "./m" | export{x}from"./m" | import * as ns from "./m"
     for (const m of text.matchAll(
-      /import\s*\*\s*as\s*[A-Za-z_$][\w$]*\s*from\s*["']([^"']+)["']/g,
+      /(?:^|[;\n}\s])(?:import|export)\s*(?:\{[^}]*\}|\*\s*as\s*[A-Za-z_$][\w$]*|[A-Za-z_$][\w$]*)\s*from\s*["']([^"']+)["']/g,
     )) {
+      addSpec("import", m[1]!)
+    }
+    // Side-effect imports, any spacing: import "./m" / import"./m"
+    for (const m of text.matchAll(/(?:^|[;\n}\s])import\s*["']([^"']+)["']/g)) {
       addSpec("import", m[1]!)
     }
     for (const key of specs.keys()) {

@@ -12,7 +12,10 @@ import {
 } from "../../src/standalone/contract-store.ts"
 import { createStandaloneRecorder, evidenceRangeOf } from "../../src/standalone/security.ts"
 import { captureWorkspaceTreeDigest } from "../../src/standalone/workspace-digest.ts"
-import { runIndependentVerification } from "../../src/standalone/verifier.ts"
+import {
+  deriveTestDependencyClosure,
+  runIndependentVerification,
+} from "../../src/standalone/verifier.ts"
 
 const env = { ...process.env, PATH: process.env.PATH ?? process.env.Path }
 
@@ -589,34 +592,41 @@ test("R3-002: multi-component literal joins resolve with separators, not the nei
   }
 })
 
-test("R3-002: compact static imports are discovered", async () => {
+test("R3-002: compact static import of a genuinely unfrozen helper refuses with the specific finding", async () => {
   const body =
-    'import{x}from"./helper.cjs";\n' +
-    'const {test}=require("node:test");\n' +
-    'test("compact",()=>require("node:assert/strict").equal(x,1))\n'
+    'import{expected}from"./helper.mjs";\n' +
+    'import {test} from "node:test";\n' +
+    'import assert from "node:assert/strict";\n' +
+    'test("compact",()=>assert.equal(expected,1))\n'
   const f = fixture({
     mutate: ({ baseDir, candidateDir }) => {
       writeFileSync(path.join(baseDir, "a.test.cjs"), body)
       writeFileSync(path.join(candidateDir, "a.test.cjs"), body)
-      writeFileSync(path.join(baseDir, "helper.cjs"), "exports.x=1\n")
-      writeFileSync(path.join(candidateDir, "helper.cjs"), "exports.x=1\n")
+      writeFileSync(path.join(baseDir, "helper.mjs"), "export const expected = 1\n")
+      writeFileSync(path.join(candidateDir, "helper.mjs"), "export const expected = 1\n")
     },
   })
   try {
+    // Otherwise-consistent recomputed baseline: frozen digests match the trees and treeDigest is
+    // recomputed, but helper.mjs is absent from BOTH files and protected — genuinely unfrozen.
     const files = { ...(f.baseline["files"] as Record<string, Record<string, string>>) }
     files["a.test.cjs"] = { digest: sha(body), role: "test" }
-    writeFileSync(
-      f.baselineFile,
-      JSON.stringify({
-        ...f.baseline,
-        files,
-        treeDigest: captureWorkspaceTreeDigest(f.baseDir).digest,
-      }) + "\n",
-    )
+    delete files["helper.mjs"]
+    delete files["helper.cjs"]
+    const consistent = {
+      ...f.baseline,
+      files,
+      protected: (f.baseline["protected"] as string[]).filter((rel) => rel !== "helper.mjs"),
+      treeDigest: captureWorkspaceTreeDigest(f.baseDir).digest,
+    }
+    writeFileSync(f.baselineFile, JSON.stringify(consistent) + "\n")
     const { report } = await run(f)
-    // helper.cjs is imported but unfrozen: coverage must refuse, proving discovery.
     assert.equal(report.verdict, "unverified", JSON.stringify(report.findings))
-    assert.match(report.findings.join(" "), /helper\.cjs/)
+    assert.match(report.findings.join(" "), /test dependency has no frozen role: helper\.mjs/)
+    assert.doesNotMatch(
+      report.findings.join(" "),
+      /digest does not match|treeDigest does not match/,
+    )
     assert.deepEqual(report.comparisons ?? [], [])
   } finally {
     f.cleanup()
@@ -654,6 +664,63 @@ test("R3-002: ambiguous extensionless resolution refuses before dispatch", async
     assert.deepEqual(report.comparisons ?? [], [])
   } finally {
     f.cleanup()
+  }
+})
+
+test("R3-002: scanner resolves mixed-spacing and compact static forms exactly", () => {
+  const cases: Array<[string, string[]]> = [
+    ['import {expected} from"./helper.mjs"', ["helper.mjs"]],
+    ['export {expected}from"./helper.mjs"', ["helper.mjs"]],
+    ['import"./helper.mjs"', ["helper.mjs"]],
+    ['import "./helper.mjs"', ["helper.mjs"]],
+    ['import{x}from"./helper.mjs"', ["helper.mjs"]],
+    ['import { x } from "./helper.mjs"', ["helper.mjs"]],
+  ]
+  for (const [body, expected] of cases) {
+    const dir = mkdtempSync(path.join(tmpdir(), "bw-scan-table-"))
+    try {
+      writeFileSync(path.join(dir, "a.test.mjs"), body + "\n")
+      writeFileSync(path.join(dir, "helper.mjs"), "export const expected = 1\nexport const x = 1\n")
+      const closure = deriveTestDependencyClosure(dir, ["a.test.mjs"])
+      assert.deepEqual(closure.files, expected, body)
+      assert.deepEqual(closure.uncertain, [], body)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }
+})
+
+test("R3-002: scanner requires exact identities for nested cwd and __dirname joins", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "bw-scan-nested-"))
+  try {
+    mkdirSync(path.join(dir, "tests"), { recursive: true })
+    writeFileSync(
+      path.join(dir, "tests", "a.test.cjs"),
+      'const fs=require("node:fs"),path=require("node:path");\n' +
+        'fs.readFileSync("expected.json","utf8");\n' +
+        'fs.readFileSync(path.join(__dirname,"expected.json"),"utf8");\n',
+    )
+    writeFileSync(path.join(dir, "expected.json"), "root")
+    writeFileSync(path.join(dir, "tests", "expected.json"), "nested")
+    const closure = deriveTestDependencyClosure(dir, ["tests/a.test.cjs"])
+    assert.deepEqual(closure.files, ["expected.json", "tests/expected.json"])
+    assert.deepEqual(closure.uncertain, [])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("R3-002: scanner marks helper.json+helper.cjs extensionless ambiguity uncertain", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "bw-scan-ambig-"))
+  try {
+    writeFileSync(path.join(dir, "a.test.cjs"), 'require("./helper")\n')
+    writeFileSync(path.join(dir, "helper.json"), "{}")
+    writeFileSync(path.join(dir, "helper.cjs"), "module.exports=1")
+    const closure = deriveTestDependencyClosure(dir, ["a.test.cjs"])
+    assert.deepEqual(closure.files, [])
+    assert.match(closure.uncertain.join(" "), /ambiguous extensionless resolution/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
   }
 })
 

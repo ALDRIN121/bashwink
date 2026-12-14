@@ -90,6 +90,7 @@ import {
 } from "./security.ts"
 import { runMemoryCommand } from "./memory-cli.ts"
 import { createMemoryEngine } from "./memory-engine.ts"
+import { PHASE4_COMMANDS, runPhase4Command } from "./phase4-cli.ts"
 import {
   appendPromptHistory,
   appendTurnToSession,
@@ -3378,6 +3379,22 @@ export async function runStandalone(
     }
     if (firstRaw === "memory") {
       return runMemoryCommand(argv.slice(1), { dataDir: resolved.data, cwd, io })
+    }
+    if (firstRaw !== undefined && PHASE4_COMMANDS.includes(firstRaw)) {
+      // Phase 4 surfaces (BW-033..038/072/074/078/079/097..102): coordinator, handoff,
+      // skills audit/review, debug ledger, sandbox suite. Config is loaded when saved;
+      // commands that need it refuse explicitly rather than guessing.
+      ensurePaths(resolved)
+      const loaded = loadStandaloneConfig(resolved.config)
+      return await runPhase4Command(
+        argv,
+        {
+          cwd,
+          dataDir: resolved.data,
+          ...(loaded.status === "ok" ? { config: loaded.config } : {}),
+        },
+        io,
+      )
     }
     if (firstRaw === "trust") {
       const args = argv.slice(1)

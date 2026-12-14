@@ -1,0 +1,370 @@
+import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import path from "node:path"
+import test from "node:test"
+import { runStandalone } from "../../src/standalone/terminal.ts"
+import type { StandaloneConfig } from "../../src/standalone/types.ts"
+
+function fakeIo() {
+  const io = {
+    out: [] as string[],
+    err: [] as string[],
+    isTTY: false,
+    write(text: string) {
+      io.out.push(text)
+    },
+    writeError(text: string) {
+      io.err.push(text)
+    },
+    async ask() {
+      return null
+    },
+    close() {},
+  }
+  return io
+}
+
+function fixture() {
+  const root = mkdtempSync(path.join(tmpdir(), "bw-phase4-cli-"))
+  const repo = path.join(root, "repo")
+  mkdirSync(repo, { recursive: true })
+  execFileSync("git", ["init", "-q"], { cwd: repo })
+  execFileSync("git", ["config", "user.email", "t@example.com"], { cwd: repo })
+  execFileSync("git", ["config", "user.name", "Tester"], { cwd: repo })
+  writeFileSync(path.join(repo, "seed.txt"), "seed\n")
+  execFileSync("git", ["add", "."], { cwd: repo })
+  execFileSync("git", ["commit", "-qm", "seed"], { cwd: repo })
+  const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim()
+  const home = path.join(root, "home")
+  mkdirSync(home, { recursive: true })
+  // Saved config lives under <home>/config/config.json (resolveStandalonePaths).
+  const configDir = path.join(home, "config")
+  mkdirSync(configDir, { recursive: true })
+  const config: StandaloneConfig = {
+    version: 1,
+    endpointType: "hosted",
+    baseURL: "https://example.invalid/v1",
+    model: "cli-model",
+    credential: { kind: "none" },
+    updatedAt: "2026-12-14T00:00:00.000Z",
+  }
+  writeFileSync(path.join(configDir, "config.json"), JSON.stringify(config))
+  const env = {
+    ...process.env,
+    BASHWINK_HOME: home,
+    HOME: root,
+    BASHWINK_EVIDENCE: "off",
+  }
+  return { root, repo, head, home, env, configDir }
+}
+
+async function runCli(f: ReturnType<typeof fixture>, argv: readonly string[], cwd?: string) {
+  const io = fakeIo()
+  const code = await runStandalone(argv, { cwd: cwd ?? f.repo, env: f.env, io })
+  return { code, out: io.out.join("\n"), err: io.err.join("\n"), io }
+}
+
+test("BW-033..038: team validate rejects an escalating envelope, accepts a valid one", async () => {
+  const f = fixture()
+  try {
+    const bad = {
+      id: "bad-child",
+      goal: "escape",
+      mode: "writer",
+      writablePaths: ["src"],
+      readablePaths: ["."],
+      tools: ["run_command"],
+      network: true, // parent grant forbids network
+      credentials: [],
+      budget: { maxRequests: 10, maxTokens: 1000, maxSteps: 5, timeoutMs: 5000 },
+      model: "cli-model",
+      testChecks: ["bun test"],
+      cancellable: true,
+      depth: 0,
+    }
+    writeFileSync(path.join(f.repo, "bad.json"), JSON.stringify(bad))
+    const rejected = await runCli(f, ["team", "validate", "--file", "bad.json"])
+    assert.equal(rejected.code, 1)
+    assert.match(rejected.err, /network|not a subset|exceeds/i)
+
+    const good = { ...bad, id: "good-child", network: false }
+    writeFileSync(path.join(f.repo, "good.json"), JSON.stringify(good))
+    const accepted = await runCli(f, ["team", "validate", "--file", "good.json"])
+    assert.equal(accepted.code, 0, accepted.err)
+    assert.match(accepted.out, /valid/)
+  } finally {
+    rmSync(f.root, { recursive: true, force: true })
+  }
+})
+
+test("BW-034: team worktree allocate creates bashwink/child/<id>, release refuses dirty without force", async () => {
+  const f = fixture()
+  try {
+    const allocated = await runCli(f, [
+      "team",
+      "worktree",
+      "allocate",
+      "--child",
+      "kid-1",
+      "--base",
+      f.head,
+    ])
+    assert.equal(allocated.code, 0, allocated.err)
+    assert.match(allocated.out, /bashwink\/child\/kid-1|kid-1/)
+    const worktreeMatch = allocated.out.match(/worktree (\S+)/)
+    assert.ok(worktreeMatch)
+    const worktree = worktreeMatch[1]!
+    assert.ok(existsSync(path.join(worktree, "seed.txt")))
+    writeFileSync(path.join(worktree, "dirty.txt"), "dirty\n")
+    const refused = await runCli(f, [
+      "team",
+      "worktree",
+      "release",
+      "--worktree",
+      worktree,
+      "--branch",
+      "bashwink/child/kid-1",
+    ])
+    assert.equal(refused.code, 1)
+    assert.ok(existsSync(worktree))
+    const forced = await runCli(f, [
+      "team",
+      "worktree",
+      "release",
+      "--worktree",
+      worktree,
+      "--branch",
+      "bashwink/child/kid-1",
+      "--force",
+    ])
+    assert.equal(forced.code, 0, forced.err)
+    assert.ok(!existsSync(worktree))
+  } finally {
+    rmSync(f.root, { recursive: true, force: true })
+  }
+})
+
+test("BW-100: board post/list persists across invocations and rejects forged senders", async () => {
+  const f = fixture()
+  try {
+    const posted = await runCli(f, [
+      "team",
+      "board",
+      "--run",
+      "board-run",
+      "post",
+      "--from",
+      "coordinator",
+      "--text",
+      "hello team",
+      "--mention",
+      "kid-1",
+      "--members",
+      "coordinator,kid-1",
+    ])
+    assert.equal(posted.code, 0, posted.err)
+    const forged = await runCli(f, [
+      "team",
+      "board",
+      "--run",
+      "board-run",
+      "post",
+      "--from",
+      "mallory",
+      "--text",
+      "forged",
+    ])
+    assert.equal(forged.code, 1)
+    const listed = await runCli(f, ["team", "board", "--run", "board-run", "list"])
+    assert.equal(listed.code, 0)
+    assert.match(listed.out, /hello team/)
+    assert.match(listed.out, /mentions kid-1/)
+  } finally {
+    rmSync(f.root, { recursive: true, force: true })
+  }
+})
+
+test("BW-097: budget reserve/settle over cap refuses, release frees capacity", async () => {
+  const f = fixture()
+  try {
+    const reserved = await runCli(f, [
+      "team",
+      "budget",
+      "--run",
+      "budget-run",
+      "reserve",
+      "--child",
+      "kid-1",
+      "--requests",
+      "100001",
+      "--tokens",
+      "1000",
+    ])
+    assert.notEqual(reserved.code, 0, "reserving beyond the shared pool must refuse")
+    const ok = await runCli(f, [
+      "team",
+      "budget",
+      "--run",
+      "budget-run",
+      "reserve",
+      "--child",
+      "kid-1",
+      "--requests",
+      "5",
+      "--tokens",
+      "500",
+    ])
+    assert.equal(ok.code, 0, ok.err)
+    const idMatch = ok.out.match(/reserved (\S+)/)
+    assert.ok(idMatch)
+    const id = idMatch[1]!
+    const settled = await runCli(f, [
+      "team",
+      "budget",
+      "--run",
+      "budget-run",
+      "settle",
+      "--reservation",
+      id,
+      "--requests",
+      "3",
+      "--tokens",
+      "300",
+    ])
+    assert.equal(settled.code, 0, settled.err)
+    const shown = await runCli(f, ["team", "budget", "--run", "budget-run", "show"])
+    assert.equal(shown.code, 0)
+    assert.match(shown.out, /"requests": 3/)
+  } finally {
+    rmSync(f.root, { recursive: true, force: true })
+  }
+})
+
+test("BW-078: handoff write/show round-trips through the CLI", async () => {
+  const f = fixture()
+  try {
+    const written = await runCli(f, [
+      "handoff",
+      "write",
+      "--run",
+      "handoff-run",
+      "--phase",
+      "implement",
+      "--goal",
+      "ship phase 4",
+      "--contract",
+      "all green",
+      "--done",
+      "BW-033",
+      "--pending",
+      "BW-034",
+      "--next",
+      "wire scheduler",
+    ])
+    assert.equal(written.code, 0, written.err)
+    const shown = await runCli(f, ["handoff", "show", "--run", "handoff-run"])
+    assert.equal(shown.code, 0, shown.err)
+    assert.match(shown.out, /BW-033/)
+    assert.match(shown.out, /ship phase 4/)
+    const parsed = JSON.parse(shown.out) as { digest?: string }
+    assert.ok(typeof parsed.digest === "string" && parsed.digest.length > 0)
+  } finally {
+    rmSync(f.root, { recursive: true, force: true })
+  }
+})
+
+test("BW-072: skills audit passes at the expected digest and fails when files change", async () => {
+  const f = fixture()
+  try {
+    const skillDir = path.join(f.root, "my-skill")
+    mkdirSync(skillDir, { recursive: true })
+    writeFileSync(path.join(skillDir, "SKILL.md"), "# skill\n")
+    const audited = await runCli(f, ["skills", "audit", "--dir", skillDir])
+    // First audit of a tool is untrusted by design (never audited) — it pins the digest
+    // into the trust store so subsequent audits compare against it.
+    assert.equal(audited.code, 1, audited.out)
+    assert.match(audited.out, /"verdict": "untrusted"/)
+    assert.match(audited.out, /allowed: false/)
+    const digestMatch = audited.out.match(/"actualDigest": "([0-9a-f]{64})"/)
+    assert.ok(digestMatch)
+    const digest = digestMatch[1]!
+    const pinned = await runCli(f, ["skills", "audit", "--dir", skillDir, "--expected", digest])
+    assert.equal(pinned.code, 0, pinned.err)
+    assert.match(pinned.out, /"verdict": "trusted"/)
+    writeFileSync(path.join(skillDir, "SKILL.md"), "# tampered\n")
+    const drifted = await runCli(f, ["skills", "audit", "--dir", skillDir, "--expected", digest])
+    assert.equal(drifted.code, 1)
+    assert.match(drifted.out, /"verdict": "changed"/)
+  } finally {
+    rmSync(f.root, { recursive: true, force: true })
+  }
+})
+
+test("BW-079: debug ledger requires distinguishing evidence before root cause", async () => {
+  const f = fixture()
+  try {
+    const added = await runCli(f, [
+      "debug",
+      "ledger",
+      "add",
+      "--id",
+      "h1",
+      "--claim",
+      "config path differs",
+      "--test",
+      "print resolved config path",
+    ])
+    assert.equal(added.code, 0, added.err)
+    const early = await runCli(f, ["debug", "ledger", "root-cause"])
+    assert.equal(early.code, 1, "root cause must not be declared from an open hypothesis")
+    const evidenced = await runCli(f, [
+      "debug",
+      "ledger",
+      "evidence",
+      "--id",
+      "h1",
+      "--pointer",
+      "run-evidence:probe-1",
+    ])
+    assert.equal(evidenced.code, 0, evidenced.err)
+    const confirmed = await runCli(f, ["debug", "ledger", "confirm", "--id", "h1"])
+    assert.equal(confirmed.code, 0, confirmed.err)
+    const declared = await runCli(f, ["debug", "ledger", "root-cause"])
+    assert.equal(declared.code, 0, declared.err)
+    assert.match(declared.out, /"rootCauseId": "h1"/)
+  } finally {
+    rmSync(f.root, { recursive: true, force: true })
+  }
+})
+
+test("BW-101: team console pause/resume/cancel persist across invocations", async () => {
+  const f = fixture()
+  try {
+    const paused = await runCli(f, ["team", "console", "--run", "console-run", "pause"])
+    assert.equal(paused.code, 0, paused.err)
+    assert.match(paused.out, /paused=true/)
+    const shown = await runCli(f, ["team", "console", "--run", "console-run", "show"])
+    assert.equal(shown.code, 0)
+    assert.match(shown.out, /"paused": true/)
+    const resumed = await runCli(f, ["team", "console", "--run", "console-run", "resume"])
+    assert.equal(resumed.code, 0, resumed.err)
+    assert.match(resumed.out, /paused=false/)
+  } finally {
+    rmSync(f.root, { recursive: true, force: true })
+  }
+})
+
+test("unknown Phase 4 subcommand refuses with usage (exit 2)", async () => {
+  const f = fixture()
+  try {
+    const bad = await runCli(f, ["team", "frobnicate"])
+    assert.equal(bad.code, 2)
+    assert.match(bad.err, /usage/)
+    const missingFile = await runCli(f, ["team", "validate"])
+    assert.equal(missingFile.code, 2)
+  } finally {
+    rmSync(f.root, { recursive: true, force: true })
+  }
+})

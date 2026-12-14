@@ -121,6 +121,8 @@ function withinAny(scopes: readonly string[], rel: string): boolean {
   const target = path.posix.normalize(rel.replace(/\\/g, "/"))
   return scopes.some((scope) => {
     const s = path.posix.normalize(scope.replace(/\\/g, "/"))
+    // "." (and "") denote the whole workspace: any in-scope relative path is within it.
+    if (s === "." || s === "") return !target.startsWith("../") && target !== ".."
     return target === s || target.startsWith(s.endsWith("/") ? s : `${s}/`)
   })
 }

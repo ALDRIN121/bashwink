@@ -2734,3 +2734,17 @@ base/candidate exit `None`/`None`, no `enforcement` field, process exit 1. Reaso
   and always exit 0; a broken launcher is inconclusive instead of reassuring.
 - A profile naming `/tmp` rather than `/private/tmp` is silently inert: exit 0, file written, no
   error. Enforcement is never inferred from a profile file; the negative control catches this.
+
+## 2026-12-15 — Phase 4 completion: BW-026/027/038/062/063/071/072/077/095/097/098/099/100/101/102 (local, darwin-arm64, HEAD `b3ecc5a`)
+
+- **BW-097 durable run ledger** (`9d36089`): per-actor hash-chained evidence + coordinator-owned transactional index; reserve-before-dispatch, idempotent settle, uncertain holds, run-bound session identity against chain substitution. Scheduler + `team budget` wired. 6+3 tests incl. cross-process race; reservation guard mutation-proven.
+- **Skill chain** (`81eda6f`, `0b7d64d`): `SkillCandidateStore` (no-overwrite proposals, evidence-bearing acceptance, BW-077 evaluation gate, digest-bound fail-closed load, revoke/delete rollback) + `ToolTrustStore` (BW-072 enforced at load; injection indicators block). `skills propose --apply` retains only review-passing programs.
+- **BW-095/062/063/071**: verified complete in production (`verification-plan.ts` cause-aware comparator, independent checker CLI verdicts, sealed-failing-check → verified-failure candidate queueing); suites green (27/27 slice, part of the 470).
+- **BW-098** (`03e7e59`): `ProgramBroker` (grant + per-call Guardian + ledger; nested execution/session-spawn forbidden); T098-01 200-response corpus analyzer → exactly 3 inconsistencies, corpus untouched.
+- **BW-099** (`490e4b8`): delegation planner + isolated briefs + `team delegate` production caller.
+- **BW-100** (`eb134f0`): event-driven `onPost` wakeups; scheduler aborts waiting child on mention; persisted board.
+- **BW-101** (`c83d000`): console `onControl` listeners; pause holds launches, cancel aborts in-flight immediately; `/agents` + `/board` TUI.
+- **BW-038** (`b3ecc5a`): five-scenario fixture suite + integration merge proof; no remotes, nothing pushes.
+- **Full gate at `b3ecc5a`**: standalone **470/470** (0 skipped, Node 22.13.0, isolated profiles, real trust digest unchanged), bun package **1065 pass / 2 skip / 0 fail**, e2e **13/13**, typecheck + lint + format clean, docs audits PASS.
+- **Installed-binary proof at this HEAD** (`install:local`, disposable `BASHWINK_HOME`): `team delegate` briefs, `team budget` reserve/settle/show, `skills` propose→accept→evaluate→promote→load, `team run` (2 children succeeded in worktrees), `team console` pause/show — all exit 0 through the real binary.
+- Phase 3 gate remains OPEN (unchanged; not a Phase 4 claim). Batched read-only Codex review is the next step.

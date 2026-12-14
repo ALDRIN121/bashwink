@@ -2565,3 +2565,19 @@ fresh-final-tree seal is proven by the installed successor suite (bound run +
 `verifyProofPack` + ambiguity/`--run` controls).
 
 `npm run test:standalone:e2e` → **13/13** scenarios PASS.
+
+## 2026-12-14 — review round 4: CHANGES_REQUIRED, hard blocker T062-01
+
+Round 4 accepted the round-3/4 fixes as real improvements (freeze positional parsing,
+plan validation, sealed-run selection, installed CSV PTY coverage) but closed none of
+the nine findings and recorded a **hard blocker**: T062-01 protected-write prevention
+cannot pass on the current non-enforcing local backend, and the Phase 3 plan requires
+the gate to stay open while verifier separation is unenforced. Worker isolation is
+Phase 4; restricted verification is Phase 3. The repo's own BW-031/BW-032 record marks
+`/usr/bin/sandbox-exec` deprecated and shell-capable Seatbelt cleanup unqualified, with
+no release evidence — so a Seatbelt-based enforcing backend is unproven, not a quick win.
+
+State at this point: branch `phase3-audit-fixes-2026-12-14`, HEAD `41b58e4`, clean tree,
+gate OPEN, zero closed findings. Full gate green on this HEAD (standalone 322/322,
+bun 917/917, e2e 13/13, install, independence, typecheck/lint/format/docs).
+No merge to main was performed: the gate condition the merge depended on is unmet.

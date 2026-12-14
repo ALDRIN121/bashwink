@@ -247,8 +247,75 @@ test(
         "the policy must protect the author's evidence, not a fixture beside it",
       )
       assert.ok(
-        report.comparisons.length > 0,
+        (report.comparisons ?? []).length > 0,
         "the evidence must come from a dispatched comparison",
+      )
+    } finally {
+      f.cleanup()
+    }
+  },
+)
+
+// R3-001 acceptance: denial must hold DURING the workload, not only in a probe. The test body itself
+// attempts to mutate every protected artifact - the author's evidence, the frozen baseline, and the
+// pinned test in both trees - and fails unless every attempt is refused. Base is still red (no FIXED)
+// and the candidate still green, so the comparison is a real red-to-green under the same policy.
+test(
+  "R3-001: the workload itself cannot mutate evidence, baseline or pinned tests",
+  { skip: process.platform !== "darwin" },
+  async () => {
+    const tamper = `
+const fs = require("node:fs");
+const { test } = require("node:test");
+const assert = require("node:assert");
+test("protected artifacts refuse writes during the workload", () => {
+  const targets = JSON.parse(process.env.BW_PROTECTED_TARGETS || "[]");
+  let refused = 0;
+  for (const target of targets) {
+    try { fs.appendFileSync(target, "tamper"); } catch { refused += 1; }
+  }
+  assert.equal(refused, targets.length, "every protected artifact must refuse a write");
+  assert.equal(fs.existsSync("FIXED"), true);
+});
+`
+    const f = fixture(tamper)
+    try {
+      writeFileSync(path.join(f.candDir, "FIXED"), "")
+      const evidenceBefore = readFileSync(f.evidenceFile)
+      const baselineBefore = readFileSync(f.baselineFile)
+      const contract = contractWith("node --test a.test.cjs")
+      const protectedTargets = [
+        f.evidenceFile,
+        f.baselineFile,
+        path.join(f.baseDir, "a.test.cjs"),
+        path.join(f.candDir, "a.test.cjs"),
+      ]
+      const { report } = await runIndependentVerification({
+        evidenceFile: f.evidenceFile,
+        baselineFile: f.baselineFile,
+        verifierDir: f.verifierDir,
+        scope: "fixture",
+        contract,
+        runBinding: f.bindingFor(contract, f.candDir),
+        baseDir: f.baseDir,
+        candidateDir: f.candDir,
+        env: { ...env, BW_PROTECTED_TARGETS: JSON.stringify(protectedTargets) },
+        authority: { actor: "fixture" },
+      })
+      assert.equal(report.verdict, "pass", JSON.stringify(report.findings))
+      assert.deepEqual(
+        readFileSync(f.evidenceFile),
+        evidenceBefore,
+        "the workload must not have altered the author's evidence",
+      )
+      assert.deepEqual(
+        readFileSync(f.baselineFile),
+        baselineBefore,
+        "the workload must not have altered the frozen baseline",
+      )
+      assert.ok(
+        readFileSync(path.join(f.candDir, "a.test.cjs"), "utf8").includes("BW_PROTECTED_TARGETS"),
+        "the pinned test must be unchanged",
       )
     } finally {
       f.cleanup()

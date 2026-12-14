@@ -14,6 +14,7 @@ import { createHash } from "node:crypto"
 import {
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   realpathSync,
   renameSync,
@@ -881,8 +882,10 @@ export async function runIndependentVerification(
   let confinementPolicy: string | undefined
   if (isolationTargets.length > 0 && input.simulateUnenforceableHost !== true) {
     try {
-      const scratchRoot = path.join(input.verifierDir, "confinement")
-      mkdirSync(scratchRoot, { recursive: true })
+      // Private per-verification storage: a shared path could be swapped between the probe and the
+      // workload, changing the boundary without changing the digest we recorded.
+      mkdirSync(input.verifierDir, { recursive: true })
+      const scratchRoot = mkdtempSync(path.join(input.verifierDir, "confinement-"))
       // Seatbelt matches literal paths, so the canary must be named exactly as the policy names it.
       const scratch = realpathSync(scratchRoot)
       confinementPolicy = path.join(scratch, "verifier-native.sb")

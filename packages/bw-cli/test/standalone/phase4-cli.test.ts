@@ -39,9 +39,9 @@ function fixture() {
   const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim()
   const home = path.join(root, "home")
   mkdirSync(home, { recursive: true })
-  // Saved config lives under <home>/config/config.json (resolveStandalonePaths).
-  const configDir = path.join(home, "config")
-  mkdirSync(configDir, { recursive: true })
+  // With BASHWINK_HOME set, resolveStandalonePaths uses the root itself as the config
+  // dir, and the loader reads <configDir>/standalone.json — writing config/config.json
+  // (the XDG shape) silently loads nothing. The fixture must use the real layout.
   const config: StandaloneConfig = {
     version: 1,
     endpointType: "hosted",
@@ -50,14 +50,14 @@ function fixture() {
     credential: { kind: "none" },
     updatedAt: "2026-12-14T00:00:00.000Z",
   }
-  writeFileSync(path.join(configDir, "config.json"), JSON.stringify(config))
+  writeFileSync(path.join(home, "standalone.json"), JSON.stringify(config))
   const env = {
     ...process.env,
     BASHWINK_HOME: home,
     HOME: root,
     BASHWINK_EVIDENCE: "off",
   }
-  return { root, repo, head, home, env, configDir }
+  return { root, repo, head, home, env }
 }
 
 async function runCli(f: ReturnType<typeof fixture>, argv: readonly string[], cwd?: string) {
@@ -351,6 +351,23 @@ test("BW-101: team console pause/resume/cancel persist across invocations", asyn
     const resumed = await runCli(f, ["team", "console", "--run", "console-run", "resume"])
     assert.equal(resumed.code, 0, resumed.err)
     assert.match(resumed.out, /paused=false/)
+  } finally {
+    rmSync(f.root, { recursive: true, force: true })
+  }
+})
+
+test("BW-074: sandbox suite runs through the CLI with the fixture config actually loaded", async () => {
+  const f = fixture()
+  try {
+    const ran = await runCli(f, ["sandbox", "suite"])
+    // On a qualified darwin host the suite enforces and passes; elsewhere it must
+    // refuse honestly rather than report safe. Either way it must NOT fail with
+    // "requires a saved config" — that would mean the fixture config never loaded.
+    assert.doesNotMatch(ran.err, /requires a saved config/)
+    if (ran.code === 0) {
+      assert.match(ran.out, /"enforced": true/)
+      assert.match(ran.out, /"networkAndCredentialSafe": true/)
+    }
   } finally {
     rmSync(f.root, { recursive: true, force: true })
   }

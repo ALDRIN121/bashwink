@@ -113,6 +113,7 @@ function writerExecutor(behaviour: (envelope: ChildEnvelope, worktree: string) =
       requestsUsed: 1,
       tokensUsed: 10,
       stepsUsed: 1,
+      costUsd: 0,
     }
   }
 }
@@ -238,6 +239,7 @@ test("BW-038 S3 provider timeout: over-budget child fails, dependent blocked", a
             requestsUsed: 1,
             tokensUsed: 10,
             stepsUsed: 1,
+            costUsd: 0,
           }
         },
       },
@@ -284,6 +286,7 @@ test("BW-038 S4 budget exhaustion: second child refused by the ledger without di
             requestsUsed: 1,
             tokensUsed: 10,
             stepsUsed: 1,
+            costUsd: 0,
           }
         },
       },
@@ -349,6 +352,7 @@ test("BW-038 S5 one child failure: failing child fails, dependent blocked, sibli
             requestsUsed: 1,
             tokensUsed: 10,
             stepsUsed: 1,
+            costUsd: 0,
           }
         },
       },

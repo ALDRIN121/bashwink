@@ -64,6 +64,7 @@ test("BW-101: pause issued mid-run holds the next launch until resume", async ()
           requestsUsed: 1,
           tokensUsed: 10,
           stepsUsed: 1,
+          costUsd: 0,
         }
       },
     })
@@ -107,6 +108,7 @@ test("BW-101: cancel propagates to in-flight children (executor observes abort)"
           requestsUsed: 1,
           tokensUsed: 10,
           stepsUsed: 1,
+          costUsd: 0,
         }
       },
     })

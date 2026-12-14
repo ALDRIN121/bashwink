@@ -60,6 +60,7 @@ function artifact(overrides: Partial<ChildArtifact> = {}): ChildArtifact {
     requestsUsed: 3,
     tokensUsed: 1_000,
     stepsUsed: 4,
+    costUsd: 0,
     ...overrides,
   }
 }
@@ -479,7 +480,7 @@ test("BW-035: a fast child does not pin the scheduler for its whole timeout budg
       )});
       const parent = { tools: ["read_file"], writablePaths: ["."], readablePaths: ["."], network: false, credentials: [], budget: { maxRequests: 100, maxTokens: 200000, maxSteps: 100, timeoutMs: 60000 }, model: "test-model" };
       const env = { id: "fast-child", goal: "g", mode: "read", readablePaths: ["."], writablePaths: [], testChecks: ["true"], model: "test-model", budget: { maxRequests: 20, maxTokens: 50000, maxSteps: 50, timeoutMs: 60000 }, tools: ["read_file"], network: false, credentials: [], cancellable: true, depth: 0 };
-      const results = await scheduleChildren([env], parent, { executor: async () => ({ childId: "fast-child", changedPaths: [], patchId: null, commitId: null, testExitCode: 0, knownRisks: [], claim: "done", requestsUsed: 1, tokensUsed: 1, stepsUsed: 1 }) });
+      const results = await scheduleChildren([env], parent, { executor: async () => ({ childId: "fast-child", changedPaths: [], patchId: null, commitId: null, testExitCode: 0, knownRisks: [], claim: "done", requestsUsed: 1, tokensUsed: 1, stepsUsed: 1, costUsd: 0 }) });
       console.log("STATUS", results[0].status);
     `
     const started = Date.now()

@@ -65,6 +65,7 @@ test("BW-100: a mentioning post wakes a waiting child (abort signal), no polling
           requestsUsed: 1,
           tokensUsed: 10,
           stepsUsed: 1,
+          costUsd: 0,
         }
       },
     })

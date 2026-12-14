@@ -227,7 +227,7 @@ async function handleTeamRun(
   // `team budget` reads the same file. A resumed run reopens it (pending
   // holds survive; nothing is double-spent).
   const runId = readFlag(args, "--run") ?? `team-${Date.now()}`
-  const ledger = openRunLedger(ctx, runId)
+  const ledger = openRunLedger(ctx, runId, parent)
   // BW-100: persisted board with the coordinator + child ids as members.
   const boardMembers = ["coordinator", "parent", ...spec.children.map((c) => c.id)]
   const board = loadBoard(ctx, runId, boardMembers)
@@ -253,18 +253,29 @@ async function handleTeamRun(
         timeoutMs: envelope.budget.timeoutMs,
       })
       chain.append(envelope.id, "execute_code", JSON.stringify(record))
-      const changedPaths = worktree !== null ? changedPathsOf(worktree) : []
+      // R4-010: sandboxed programs cannot write the project tree (scratch
+      // only), so changed paths come from the worktree observation; the
+      // program's own exit is NOT the test result — declared checks run
+      // against the resulting tree.
+      const changedPaths =
+        worktree !== null ? observedChangedPaths(worktree, baseCommitOf(repoDir)) : []
+      const checks =
+        worktree !== null
+          ? runDeclaredChecks(envelope, worktree, envelope.budget.timeoutMs)
+          : { failedCheck: "(no worktree)", exitCode: null }
+      const checksPassed = checks.failedCheck === null
       const artifact: ChildArtifact = {
         childId: envelope.id,
         changedPaths,
         patchId: patchDigest(programText),
         commitId: null,
-        testExitCode: record.exitCode,
-        knownRisks: [],
-        claim: record.outcome === "completed" && record.exitCode === 0 ? "done" : "failed",
+        testExitCode: checksPassed ? 0 : checks.exitCode,
+        knownRisks: checksPassed ? [] : [`declared check failed: ${checks.failedCheck}`],
+        claim: record.outcome === "completed" && checksPassed ? "done" : "failed",
         requestsUsed: 1,
         tokensUsed: 0,
         stepsUsed: 1,
+        ...(envelope.budget.maxCostUsd !== undefined ? { costUsd: 0 } : {}),
       }
       return artifact
     }
@@ -273,23 +284,34 @@ async function handleTeamRun(
       // statically (e.g. node worker.cjs {{childId}} writes src/dir<child-specific>/).
       const subst = (s: string): string =>
         s.replaceAll("{{childId}}", envelope.id).replaceAll("{{worktree}}", worktree ?? repoDir)
+      const env = scrubbedChildEnv(envelope)
       const r = spawnSync(spec.executor.command, spec.executor.args.map(subst), {
         cwd: worktree ?? repoDir,
         encoding: "utf8",
         timeout: envelope.budget.timeoutMs,
+        env,
       })
-      const changedPaths = worktree !== null ? changedPathsOf(worktree) : []
+      const changedPaths =
+        worktree !== null ? observedChangedPaths(worktree, baseCommitOf(repoDir)) : []
+      // R4-010: the worker's own exit is work evidence, not the test result.
+      // Declared checks run independently against the resulting tree.
+      const checks =
+        worktree !== null
+          ? runDeclaredChecks(envelope, worktree, envelope.budget.timeoutMs)
+          : { failedCheck: "(no worktree)", exitCode: null }
+      const checksPassed = checks.failedCheck === null
       const artifact: ChildArtifact = {
         childId: envelope.id,
         changedPaths,
         patchId: null,
         commitId: null,
-        testExitCode: r.status,
-        knownRisks: [],
-        claim: r.status === 0 ? "done" : "failed",
+        testExitCode: checksPassed ? 0 : checks.exitCode,
+        knownRisks: checksPassed ? [] : [`declared check failed: ${checks.failedCheck}`],
+        claim: r.status === 0 && checksPassed ? "done" : "failed",
         requestsUsed: 1,
         tokensUsed: 0,
         stepsUsed: 1,
+        ...(envelope.budget.maxCostUsd !== undefined ? { costUsd: 0 } : {}),
       }
       chain.append(envelope.id, "shell", (r.stdout ?? "") + (r.stderr ?? ""))
       return artifact
@@ -327,16 +349,88 @@ async function handleTeamRun(
   return allOk ? 0 : 1
 }
 
-function changedPathsOf(worktree: string): string[] {
-  // --untracked-files=all expands untracked directories into individual files;
-  // the default porcelain collapses them to `src/`, which falsely reads as an
-  // out-of-scope change and fails the artifact gate for in-scope writes.
-  const r = gitOut(worktree, ["status", "--porcelain", "--untracked-files=all"])
-  if (r.status !== 0) return []
-  return r.stdout
+/**
+ * R4-010: the pinned base commit for a run's worktrees. Resolution failure
+ * passes `undefined` through as an explicit error at observation time —
+ * never silently diffs against the wrong base.
+ */
+function baseCommitOf(repoDir: string): string {
+  const r = gitOut(repoDir, ["rev-parse", "HEAD"])
+  if (r.status !== 0 || r.stdout.trim() === "")
+    throw new Error(
+      `cannot resolve base commit in ${repoDir}: ${(r.stderr || r.stdout).trim().slice(0, 200)}`,
+    )
+  return r.stdout.trim()
+}
+
+/**
+ * R4-001 (partial): child processes run with a scrubbed environment — PATH
+ * and locale only, plus explicitly granted credential names (env var names,
+ * never values from the parent env). The spec's shell command still runs,
+ * but it cannot inherit ambient secrets the envelope never granted.
+ */
+function scrubbedChildEnv(envelope: ChildEnvelope): Record<string, string> {
+  const env: Record<string, string> = {}
+  for (const key of ["PATH", "LANG", "LC_ALL", "TZ", "TMPDIR"]) {
+    const value = process.env[key]
+    if (value !== undefined) env[key] = value
+  }
+  for (const cred of envelope.credentials) {
+    const value = process.env[cred]
+    if (value !== undefined) env[cred] = value
+  }
+  return env
+}
+
+/**
+ * R4-010: observe a child's real changes against the PINNED BASE (committed
+ * AND uncommitted), fail-closed. `git status` alone misses committed edits;
+ * `git diff <base>` catches both but rename/copy lines need both paths.
+ * Collection failure is an error, never an empty list.
+ */
+function observedChangedPaths(worktree: string, baseCommit: string): string[] {
+  const committed = gitOut(worktree, ["diff", "--name-only", baseCommit])
+  if (committed.status !== 0)
+    throw new Error(
+      `changed-path collection failed (diff vs base): ${(committed.stderr || committed.stdout).trim().slice(0, 300)}`,
+    )
+  const committedPaths = committed.stdout
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean)
+  const uncommitted = gitOut(worktree, ["status", "--porcelain", "--untracked-files=all"])
+  if (uncommitted.status !== 0)
+    throw new Error(
+      `changed-path collection failed (status): ${(uncommitted.stderr || uncommitted.stdout).trim().slice(0, 300)}`,
+    )
+  const statusPaths = uncommitted.stdout
     .split("\n")
     .map((line) => line.slice(3).trim())
     .filter(Boolean)
+  return [...new Set([...committedPaths, ...statusPaths])].sort()
+}
+
+/**
+ * R4-010: run the envelope's declared test checks in the child's worktree.
+ * Returns the first failing check (or null). Checks are shell commands run
+ * WITHOUT a shell (argv split on whitespace is unsafe for quotes — instead
+ * each check string is tokenized conservatively: a check containing shell
+ * metacharacters is refused rather than interpreted).
+ */
+function runDeclaredChecks(
+  envelope: ChildEnvelope,
+  worktree: string,
+  timeoutMs: number,
+): { readonly failedCheck: string | null; readonly exitCode: number | null } {
+  for (const check of envelope.testChecks) {
+    if (/[;|&$<>"'`\\]/.test(check)) return { failedCheck: check, exitCode: null }
+    const parts = check.trim().split(/\s+/).filter(Boolean)
+    if (parts.length === 0) return { failedCheck: check, exitCode: null }
+    const [command, ...args] = parts as [string, ...string[]]
+    const r = spawnSync(command, args, { cwd: worktree, encoding: "utf8", timeout: timeoutMs })
+    if (r.status !== 0) return { failedCheck: check, exitCode: r.status }
+  }
+  return { failedCheck: null, exitCode: 0 }
 }
 
 async function handleTeamIntegrate(
@@ -574,22 +668,49 @@ async function handleTeamConsole(
   return 2
 }
 
-const DEFAULT_BUDGET: SharedBudget = {
-  maxRequests: 100_000,
-  maxTokens: 50_000_000,
-  maxCostUsd: 100,
+/**
+ * R4-005: ledger limits derive from the PARENT GRANT of the run being
+ * scheduled — never a global default. A run with no parent grant in its spec
+ * (budget-only CLI use) must pass explicit limits via `team budget --create`
+ * flags; `openRunLedger` without limits refuses to invent a budget.
+ */
+function limitsFromParent(parent: ParentGrant): SharedBudget {
+  return {
+    maxRequests: parent.budget.maxRequests,
+    maxTokens: parent.budget.maxTokens,
+    maxCostUsd: parent.budget.maxCostUsd ?? -1,
+  }
 }
 
 /**
  * BW-097: the ONE durable ledger a run's CLI surface and scheduler share.
- * Located under the same phase4 run dir the other handlers use. Limits come
- * from the first creation (or can be overridden by --max-requests /
- * --max-tokens / --max-cost flags on any budget invocation before launch).
+ * Located under the same phase4 run dir the other handlers use. On first
+ * creation the limits are fixed from the parent grant (R4-005) and can never
+ * be silently widened afterward — a mismatched parent on reopen refuses.
  */
-function openRunLedger(ctx: Phase4CliContext, runId: string): RunLedger {
+function openRunLedger(ctx: Phase4CliContext, runId: string, parent?: ParentGrant): RunLedger {
   const dir = phase4Dir(ctx.dataDir, runId)
-  if (RunLedger.exists(dir)) return RunLedger.open({ dir })
-  return RunLedger.create({ dir, runId, limits: DEFAULT_BUDGET })
+  if (RunLedger.exists(dir)) {
+    const existing = RunLedger.open({ dir })
+    if (parent !== undefined) {
+      const want = limitsFromParent(parent)
+      const have = existing.snapshot().limits
+      if (
+        want.maxRequests !== have.maxRequests ||
+        want.maxTokens !== have.maxTokens ||
+        want.maxCostUsd !== have.maxCostUsd
+      )
+        throw new Error(
+          `ledger limits for run '${runId}' were fixed at creation (${JSON.stringify(have)}) and cannot change to ${JSON.stringify(want)}`,
+        )
+    }
+    return existing
+  }
+  if (parent === undefined)
+    throw new Error(
+      `no ledger exists for run '${runId}' and no parent grant was supplied to fix its limits (refusing to invent a budget)`,
+    )
+  return RunLedger.create({ dir, runId, limits: limitsFromParent(parent) })
 }
 
 /**
@@ -655,7 +776,7 @@ async function handleTeamDelegate(
       }
       return plan.rejections.length > 0 ? 1 : 0
     }
-    const ledger = openRunLedger(ctx, runId)
+    const ledger = openRunLedger(ctx, runId, parent)
     const boardMembers = ["coordinator", "parent", ...spec.children.map((c) => c.id)]
     const board = loadBoard(ctx, runId, boardMembers)
     const repoDir = readFlag(args, "--repo") ?? ctx.cwd
@@ -674,18 +795,28 @@ async function handleTeamDelegate(
         cwd: input.worktree ?? repoDir,
         encoding: "utf8",
         timeout: input.envelope.budget.timeoutMs,
+        env: scrubbedChildEnv(input.envelope),
       })
+      // R4-010: observed paths vs pinned base + independently run checks.
+      const changedPaths =
+        input.worktree !== null ? observedChangedPaths(input.worktree, baseCommitOf(repoDir)) : []
+      const checks =
+        input.worktree !== null
+          ? runDeclaredChecks(input.envelope, input.worktree, input.envelope.budget.timeoutMs)
+          : { failedCheck: "(no worktree)", exitCode: null }
+      const checksPassed = checks.failedCheck === null
       return {
         childId: input.envelope.id,
-        changedPaths: input.worktree !== null ? changedPathsOf(input.worktree) : [],
+        changedPaths,
         patchId: null,
         commitId: null,
-        testExitCode: r.status,
-        knownRisks: [],
-        claim: r.status === 0 ? "done" : "failed",
+        testExitCode: checksPassed ? 0 : checks.exitCode,
+        knownRisks: checksPassed ? [] : [`declared check failed: ${checks.failedCheck}`],
+        claim: r.status === 0 && checksPassed ? "done" : "failed",
         requestsUsed: 1,
         tokensUsed: 0,
         stepsUsed: 1,
+        ...(input.envelope.budget.maxCostUsd !== undefined ? { costUsd: 0 } : {}),
       }
     }
     const { plan, results } = await runDelegated({
@@ -733,7 +864,28 @@ async function handleTeamBudget(
   }
   let ledger: RunLedger
   try {
-    ledger = openRunLedger(ctx, runId)
+    // R4-005: first creation REQUIRES explicit --max-requests/--max-tokens
+    // (and --max-cost for a priced run); the CLI never invents a budget.
+    const dir = phase4Dir(ctx.dataDir, runId)
+    if (!RunLedger.exists(dir)) {
+      const maxRequests = readFlag(args, "--max-requests")
+      const maxTokens = readFlag(args, "--max-tokens")
+      const maxCost = readFlag(args, "--max-cost")
+      if (maxRequests === undefined || maxTokens === undefined) {
+        io.writeError(
+          "usage: bashwink team budget --run <id> --max-requests <n> --max-tokens <n> [--max-cost <usd>] reserve|... (first creation fixes the limits)\n",
+        )
+        return 2
+      }
+      const limits: SharedBudget = {
+        maxRequests: num("--max-requests"),
+        maxTokens: num("--max-tokens"),
+        maxCostUsd: maxCost === undefined ? -1 : num("--max-cost"),
+      }
+      ledger = RunLedger.create({ dir, runId, limits })
+    } else {
+      ledger = openRunLedger(ctx, runId)
+    }
   } catch (error) {
     io.writeError(`${error instanceof Error ? error.message : String(error)}\n`)
     return 1

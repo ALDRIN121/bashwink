@@ -17,7 +17,7 @@ const parent: ParentGrant = {
   readablePaths: ["."],
   network: false,
   credentials: [],
-  budget: { maxRequests: 100, maxTokens: 200_000, maxSteps: 100, timeoutMs: 30_000 },
+  budget: { maxRequests: 100, maxTokens: 200_000, maxSteps: 100, maxCostUsd: 5, timeoutMs: 30_000 },
   model: "test-model",
 }
 
@@ -30,7 +30,7 @@ function envelope(id: string, overrides: Partial<ChildEnvelope> = {}): ChildEnve
     writablePaths: [],
     testChecks: ["node --test"],
     model: "test-model",
-    budget: { maxRequests: 5, maxTokens: 10_000, maxSteps: 10, timeoutMs: 10_000 },
+    budget: { maxRequests: 5, maxTokens: 10_000, maxSteps: 10, maxCostUsd: 0, timeoutMs: 10_000 },
     tools: ["read_file"],
     network: false,
     credentials: [],
@@ -52,6 +52,7 @@ function artifact(id: string, overrides: Partial<ChildArtifact> = {}): ChildArti
     requestsUsed: 2,
     tokensUsed: 500,
     stepsUsed: 3,
+    costUsd: 0,
     ...overrides,
   }
 }
@@ -99,10 +100,22 @@ test("BW-097 scheduler: budget exhaustion rejects the child WITHOUT dispatching 
     const dispatched: string[] = []
     const envelopes = [
       envelope("kid-1", {
-        budget: { maxRequests: 5, maxTokens: 10_000, maxSteps: 10, timeoutMs: 10_000 },
+        budget: {
+          maxRequests: 5,
+          maxTokens: 10_000,
+          maxSteps: 10,
+          maxCostUsd: 0,
+          timeoutMs: 10_000,
+        },
       }),
       envelope("kid-2", {
-        budget: { maxRequests: 5, maxTokens: 10_000, maxSteps: 10, timeoutMs: 10_000 },
+        budget: {
+          maxRequests: 5,
+          maxTokens: 10_000,
+          maxSteps: 10,
+          maxCostUsd: 0,
+          timeoutMs: 10_000,
+        },
       }),
     ]
     const results = await scheduleChildren(envelopes, parent, {

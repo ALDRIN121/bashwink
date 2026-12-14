@@ -159,10 +159,17 @@ export function validateChildEnvelope(
 ): string[] {
   const problems: string[] = []
   if (!idRe.test(envelope.id)) problems.push(`child id '${envelope.id}' is not a valid identifier`)
+  if (siblings.some((s) => s.id === envelope.id && s !== envelope))
+    problems.push(`duplicate child id '${envelope.id}' (ids must be unique per run)`)
   if (envelope.goal.trim().length === 0) problems.push("child goal must be non-empty")
   if (!modelRe.test(envelope.model)) problems.push(`child model '${envelope.model}' is malformed`)
-  if (envelope.model !== parent.model && parent.tools.length === 0)
-    problems.push("child model differs from parent and parent grant names no model authority")
+  // R4-001: model authority is EXACT — a child runs the parent's model or a
+  // model the parent grant explicitly names per-tool. "Parent has any tool"
+  // never authorized a different model.
+  if (envelope.model !== parent.model)
+    problems.push(
+      `child model '${envelope.model}' differs from parent model '${parent.model}' (exact model authority required)`,
+    )
   if (envelope.depth > 0)
     problems.push("recursive delegation is rejected: only the root coordinator may spawn children")
   if (envelope.mode !== "write" && envelope.mode !== "read")
@@ -196,8 +203,22 @@ export function validateChildEnvelope(
 
   const b = envelope.budget
   const pb = parent.budget
-  if (b.maxRequests <= 0 || b.maxTokens <= 0 || b.maxSteps <= 0 || b.timeoutMs <= 0)
-    problems.push("child budget values must be positive")
+  // R4-001: finite budget fields — NaN/Infinity refuse. Request/token/step/
+  // timeout budgets must be positive; a cost budget may be an explicit 0
+  // (R4-005: priced-zero for local models is a measurement, distinct from
+  // an absent/unpriced budget).
+  const positiveFields: readonly (readonly [string, number])[] = [
+    ["maxRequests", b.maxRequests],
+    ["maxTokens", b.maxTokens],
+    ["maxSteps", b.maxSteps],
+    ["timeoutMs", b.timeoutMs],
+  ]
+  for (const [name, value] of positiveFields) {
+    if (!Number.isFinite(value) || value <= 0)
+      problems.push(`child budget ${name} must be finite and positive (got ${String(value)})`)
+  }
+  if (b.maxCostUsd !== undefined && (!Number.isFinite(b.maxCostUsd) || b.maxCostUsd < 0))
+    problems.push("child cost budget must be finite and non-negative")
   if (b.maxRequests > pb.maxRequests) problems.push("child request budget exceeds the parent grant")
   if (b.maxTokens > pb.maxTokens) problems.push("child token budget exceeds the parent grant")
   if (b.maxSteps > pb.maxSteps || b.maxSteps > MAX_CHILD_STEPS)
@@ -308,6 +329,16 @@ export function validateChildArtifact(envelope: ChildEnvelope, artifact: ChildAr
   if (artifact.tokensUsed > envelope.budget.maxTokens)
     problems.push("child exceeded its token budget")
   if (artifact.stepsUsed > envelope.budget.maxSteps) problems.push("child exceeded its step budget")
+  // R4-005: a priced envelope requires a measured cost in the artifact —
+  // absent cost is unpriced work, never a free pass.
+  if (envelope.budget.maxCostUsd !== undefined && artifact.costUsd === undefined)
+    problems.push("child reported no measured cost under a priced envelope (unpriced work refused)")
+  if (
+    artifact.costUsd !== undefined &&
+    envelope.budget.maxCostUsd !== undefined &&
+    artifact.costUsd > envelope.budget.maxCostUsd
+  )
+    problems.push("child exceeded its cost budget")
   return problems
 }
 
@@ -403,18 +434,29 @@ export async function scheduleChildren(
     // BW-097: reserve the child's full upper-bound budget BEFORE any work is
     // dispatched. A refusal rejects the child without running it; the ledger
     // is the single authority on what the shared budget can still admit.
+    //
+    // R4-005: an unpriced child (no maxCostUsd in its envelope) under a ledger
+    // with a finite cost cap is REFUSED, never booked as free — unknown cost
+    // is not zero cost. An explicitly zero-cost child (local model) prices 0.
     let reservationCallId: string | null = null
     if (options.ledger !== undefined) {
       const callId = `${options.ledger.runId}:${envelope.id}:reserve`
-      const reservation = options.ledger.reserve({
-        actorId: envelope.id,
-        callId,
-        amount: {
-          requests: envelope.budget.maxRequests,
-          tokens: envelope.budget.maxTokens,
-          costUsd: envelope.budget.maxCostUsd ?? 0,
-        },
-      })
+      const limits = options.ledger.snapshot().limits
+      const unpricedUnderCap = envelope.budget.maxCostUsd === undefined && limits.maxCostUsd >= 0
+      const reservation = unpricedUnderCap
+        ? {
+            ok: false as const,
+            reason: `child '${envelope.id}' declares no cost budget but the shared ledger has a hard cost cap (${limits.maxCostUsd}) — unpriced work is refused, not free`,
+          }
+        : options.ledger.reserve({
+            actorId: envelope.id,
+            callId,
+            amount: {
+              requests: envelope.budget.maxRequests,
+              tokens: envelope.budget.maxTokens,
+              costUsd: envelope.budget.maxCostUsd ?? 0,
+            },
+          })
       if (!reservation.ok) {
         // R4-003: a terminal-state replay means this child's effect already
         // dispatched in a prior attempt — reconcile by refusing to dispatch

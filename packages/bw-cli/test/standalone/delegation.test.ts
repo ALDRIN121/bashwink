@@ -126,6 +126,7 @@ test("BW-099: runDelegated dispatches accepted children only, with briefs availa
           requestsUsed: 1,
           tokensUsed: 100,
           stepsUsed: 1,
+          costUsd: 0,
         }
       },
     })

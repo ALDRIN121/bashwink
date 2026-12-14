@@ -189,6 +189,42 @@ test("BW-100: board post/list persists across invocations and rejects forged sen
 test("BW-097: budget reserve/settle over cap refuses, release frees capacity", async () => {
   const f = fixture()
   try {
+    // R4-005: first creation fixes explicit limits; no invented budget.
+    const noLimits = await runCli(f, [
+      "team",
+      "budget",
+      "--run",
+      "budget-run",
+      "reserve",
+      "--child",
+      "kid-1",
+      "--requests",
+      "5",
+      "--tokens",
+      "500",
+    ])
+    assert.equal(noLimits.code, 2, "creation without explicit limits must refuse")
+    assert.match(noLimits.err, /first creation fixes the limits/)
+    const created = await runCli(f, [
+      "team",
+      "budget",
+      "--run",
+      "budget-run",
+      "--max-requests",
+      "8",
+      "--max-tokens",
+      "5000",
+      "--max-cost",
+      "10",
+      "reserve",
+      "--child",
+      "kid-1",
+      "--requests",
+      "5",
+      "--tokens",
+      "500",
+    ])
+    assert.equal(created.code, 0, created.err)
     const reserved = await runCli(f, [
       "team",
       "budget",
@@ -198,9 +234,11 @@ test("BW-097: budget reserve/settle over cap refuses, release frees capacity", a
       "--child",
       "kid-1",
       "--requests",
-      "100001",
+      "100",
       "--tokens",
       "1000",
+      "--call",
+      "over-cap",
     ])
     assert.notEqual(reserved.code, 0, "reserving beyond the shared pool must refuse")
     const ok = await runCli(f, [
@@ -212,7 +250,7 @@ test("BW-097: budget reserve/settle over cap refuses, release frees capacity", a
       "--child",
       "kid-1",
       "--requests",
-      "5",
+      "3",
       "--tokens",
       "500",
     ])

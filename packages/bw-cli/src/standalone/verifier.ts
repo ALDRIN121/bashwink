@@ -709,7 +709,7 @@ export function deriveTestDependencyClosure(
         const hasDirname = parts.length > 0 && parts[0] === "__dirname"
         const litParts = (hasDirname ? parts.slice(1) : parts).map(literalValue)
         if (litParts.every((v) => v !== undefined)) {
-          addSpec(hasDirname ? "fixture-dirname" : "fixture-cwd", litParts.join(""))
+          addSpec(hasDirname ? "fixture-dirname" : "fixture-cwd", litParts.join("/"))
           continue
         }
         uncertain.push(`${rel}: computed path.join file read`)
@@ -719,6 +719,15 @@ export function deriveTestDependencyClosure(
     }
     // Static import/export-from specifiers (not call expressions).
     for (const m of text.matchAll(/(?:import|export)\s+(?:[^"']*?\s+from\s+)?["']([^"']+)["']/g)) {
+      addSpec("import", m[1]!)
+    }
+    // Compact forms with no whitespace: import{x}from"./m.cjs", export{x}from"./m.cjs"
+    for (const m of text.matchAll(/(?:import|export)\{[^}]*\}from["']([^"']+)["']/g)) {
+      addSpec("import", m[1]!)
+    }
+    for (const m of text.matchAll(
+      /import\s*\*\s*as\s*[A-Za-z_$][\w$]*\s*from\s*["']([^"']+)["']/g,
+    )) {
       addSpec("import", m[1]!)
     }
     for (const key of specs.keys()) {
@@ -747,14 +756,21 @@ export function deriveTestDependencyClosure(
         uncertain.push(`${rel}: '${spec}' resolves outside the tree`)
         continue
       }
-      let resolved: string | undefined
+      // Faithful resolution: collect EVERY candidate the runtime might pick. Stopping at the
+      // first existing extension can silently select a different file than the runtime loads.
+      // Ambiguity (more than one existing candidate) is uncertainty, not a guess.
+      const candidates: string[] = []
       for (const ext of exts) {
         const cand = ext === "" ? baseRel : `${baseRel}${ext}`
-        if (existsSync(path.join(treeDir, cand))) {
-          resolved = cand
-          break
-        }
+        if (existsSync(path.join(treeDir, cand))) candidates.push(cand)
       }
+      if (candidates.length > 1) {
+        uncertain.push(
+          `${rel}: ambiguous extensionless resolution for '${spec}' (${candidates.join(", ")}); runtime choice cannot be established`,
+        )
+        continue
+      }
+      const resolved = candidates[0]
       if (resolved === undefined) {
         uncertain.push(`${rel}: unresolved '${spec}'`)
         continue

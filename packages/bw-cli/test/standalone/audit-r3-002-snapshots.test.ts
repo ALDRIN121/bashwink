@@ -533,7 +533,125 @@ test("R3-002: whitespace before call parens still discovers the fixture", async 
       }) + "\n",
     )
     const { report } = await run(f)
-    assert.doesNotMatch(report.findings.join(" "), /no frozen role: expected\.json/)
+    // Discovery is proven by the dispatch happening at all (a comparison exists) with the
+    // fixture frozen; the base implementation still fails its own assertion, so the honest
+    // verdict is unverified/inconclusive, not pass. What must NOT happen is a silent omission.
+    assert.ok((report.comparisons ?? []).length > 0, JSON.stringify(report.findings))
+    assert.deepEqual(
+      [...(report.comparisons ?? [])].map((c) => c.testPath),
+      ["a.test.cjs"],
+    )
+    assert.doesNotMatch(report.findings.join(" "), /no frozen role|closure is uncertain/)
+  } finally {
+    f.cleanup()
+  }
+})
+
+test("R3-002: multi-component literal joins resolve with separators, not the neighbor file", async () => {
+  const body =
+    'const fs=require("node:fs"),path=require("node:path");\n' +
+    'const {test}=require("node:test");\n' +
+    'test("joinseps",()=>require("node:assert/strict").equal(fs.readFileSync(path.join(__dirname,"data","expected.json"),"utf8"),"1\\n"))\n'
+  const f = fixture({
+    mutate: ({ baseDir, candidateDir }) => {
+      writeFileSync(path.join(baseDir, "a.test.cjs"), body)
+      writeFileSync(path.join(candidateDir, "a.test.cjs"), body)
+      mkdirSync(path.join(baseDir, "data"), { recursive: true })
+      mkdirSync(path.join(candidateDir, "data"), { recursive: true })
+      writeFileSync(path.join(baseDir, "data", "expected.json"), "1\n")
+      writeFileSync(path.join(candidateDir, "data", "expected.json"), "1\n")
+      // Similarly named neighbor that a separator-dropping join would wrongly select.
+      writeFileSync(path.join(baseDir, "dataexpected.json"), "0\n")
+      writeFileSync(path.join(candidateDir, "dataexpected.json"), "0\n")
+    },
+  })
+  try {
+    const files = { ...(f.baseline["files"] as Record<string, Record<string, string>>) }
+    files["a.test.cjs"] = { digest: sha(body), role: "test" }
+    files["data/expected.json"] = { digest: sha("1\n"), role: "fixture" }
+    writeFileSync(
+      f.baselineFile,
+      JSON.stringify({
+        ...f.baseline,
+        files,
+        protected: [...(f.baseline["protected"] as string[]), "data/expected.json"],
+        treeDigest: captureWorkspaceTreeDigest(f.baseDir).digest,
+      }) + "\n",
+    )
+    const { report } = await run(f)
+    assert.doesNotMatch(
+      report.findings.join(" "),
+      /no frozen role: data\/expected\.json|closure is uncertain/,
+    )
+    assert.doesNotMatch(report.findings.join(" "), /dataexpected\.json/)
+  } finally {
+    f.cleanup()
+  }
+})
+
+test("R3-002: compact static imports are discovered", async () => {
+  const body =
+    'import{x}from"./helper.cjs";\n' +
+    'const {test}=require("node:test");\n' +
+    'test("compact",()=>require("node:assert/strict").equal(x,1))\n'
+  const f = fixture({
+    mutate: ({ baseDir, candidateDir }) => {
+      writeFileSync(path.join(baseDir, "a.test.cjs"), body)
+      writeFileSync(path.join(candidateDir, "a.test.cjs"), body)
+      writeFileSync(path.join(baseDir, "helper.cjs"), "exports.x=1\n")
+      writeFileSync(path.join(candidateDir, "helper.cjs"), "exports.x=1\n")
+    },
+  })
+  try {
+    const files = { ...(f.baseline["files"] as Record<string, Record<string, string>>) }
+    files["a.test.cjs"] = { digest: sha(body), role: "test" }
+    writeFileSync(
+      f.baselineFile,
+      JSON.stringify({
+        ...f.baseline,
+        files,
+        treeDigest: captureWorkspaceTreeDigest(f.baseDir).digest,
+      }) + "\n",
+    )
+    const { report } = await run(f)
+    // helper.cjs is imported but unfrozen: coverage must refuse, proving discovery.
+    assert.equal(report.verdict, "unverified", JSON.stringify(report.findings))
+    assert.match(report.findings.join(" "), /helper\.cjs/)
+    assert.deepEqual(report.comparisons ?? [], [])
+  } finally {
+    f.cleanup()
+  }
+})
+
+test("R3-002: ambiguous extensionless resolution refuses before dispatch", async () => {
+  const body =
+    'const {test}=require("node:test");\n' +
+    'test("ambig",()=>require("node:assert/strict").equal(require("./helper"),1))\n'
+  const f = fixture({
+    mutate: ({ baseDir, candidateDir }) => {
+      writeFileSync(path.join(baseDir, "a.test.cjs"), body)
+      writeFileSync(path.join(candidateDir, "a.test.cjs"), body)
+      writeFileSync(path.join(baseDir, "helper.cjs"), "module.exports=1\n")
+      writeFileSync(path.join(candidateDir, "helper.cjs"), "module.exports=1\n")
+      writeFileSync(path.join(baseDir, "helper.js"), "module.exports=2\n")
+      writeFileSync(path.join(candidateDir, "helper.js"), "module.exports=2\n")
+    },
+  })
+  try {
+    const files = { ...(f.baseline["files"] as Record<string, Record<string, string>>) }
+    files["a.test.cjs"] = { digest: sha(body), role: "test" }
+    writeFileSync(
+      f.baselineFile,
+      JSON.stringify({
+        ...f.baseline,
+        files,
+        treeDigest: captureWorkspaceTreeDigest(f.baseDir).digest,
+      }) + "\n",
+    )
+    const { report } = await run(f)
+    assert.equal(report.verdict, "unverified", JSON.stringify(report.findings))
+    assert.match(report.findings.join(" "), /ambiguous extensionless|closure is uncertain/)
+    assert.deepEqual(report.comparisons ?? [], [])
   } finally {
     f.cleanup()
   }

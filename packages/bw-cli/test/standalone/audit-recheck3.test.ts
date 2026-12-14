@@ -203,6 +203,19 @@ test("R3-002: installed `proof freeze` parses <dir> positionally and freezes dec
     } as never)
     assert.equal(insideTree, 2)
     assert.match(out.join(""), /inside the frozen tree/)
+    // A directory whose name begins with two dots is still INSIDE the frozen tree (segment check,
+    // not a `startsWith("..")` prefix check); an alias resolving inside must also refuse.
+    const dotDotDir = await runStandalone(
+      freezeArgs([], path.join(baseDir, "..foo", "baseline.json")),
+      {
+        cwd: root,
+        io: io as never,
+        env: { ...process.env, PATH: process.env.PATH ?? process.env.Path },
+        paths: dirs,
+      } as never,
+    )
+    assert.equal(dotDotDir, 2)
+    assert.match(out.join(""), /inside the frozen tree/)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

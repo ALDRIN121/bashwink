@@ -2922,8 +2922,12 @@ async function handleProofCli(
       .map((f) => f.trim())
       .filter(Boolean)
     const out = path.resolve(cwd, target)
-    const outRelative = path.relative(path.resolve(dir), out)
-    if (outRelative === "" || (!outRelative.startsWith("..") && !path.isAbsolute(outRelative))) {
+    const frozenRoot = path.resolve(dir)
+    const outRelative = path.relative(frozenRoot, out)
+    const outSegments = outRelative === "" ? [] : outRelative.split(path.sep)
+    const insideFrozenTree =
+      outRelative === "" || (outSegments[0] !== ".." && !path.isAbsolute(outRelative))
+    if (insideFrozenTree) {
       io.writeError(
         "proof freeze refused: --baseline output is inside the frozen tree; writing it would invalidate the captured treeDigest.\n",
       )

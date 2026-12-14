@@ -646,12 +646,31 @@ export function deriveTestDependencyClosure(
     for (const m of text.matchAll(/require\(\s*["']([^"']+)["']\s*\)/g)) specs.set(m[1]!, "require")
     for (const m of text.matchAll(/(?:import|export)\s+(?:[^"']*?\s+from\s+)?["']([^"']+)["']/g))
       specs.set(m[1]!, "import")
-    if (/import\(\s*[^"']/.test(text)) uncertain.push(`${rel}: dynamic import`)
-    if (/(?:require|import)\(\s*[A-Za-z_$][\w$]*\s*\)/.test(text))
+    // Literal dynamic imports are dependencies too: `await import("./helper.mjs")`.
+    for (const m of text.matchAll(/import\(\s*["']([^"']+)["']\s*\)/g))
+      specs.set(m[1]!, "dynamic-import")
+    // File-loaded fixtures: readFileSync(path.join(__dirname, "data/expected.json")).
+    for (const m of text.matchAll(
+      /(?:readFileSync|readFile)\(\s*path\.join\(\s*(?:__dirname\s*,\s*)?["']([^"']+)["']/g,
+    )) {
+      specs.set(m[1]!, "fixture-load")
+    }
+    for (const m of text.matchAll(
+      /(?:readFileSync|readFile)\(\s*["']([^"']*(?:\.\/|\.\.\/|fixtures?|testdata)[^"']*)["']/g,
+    )) {
+      specs.set(m[1]!, "fixture-load")
+    }
+    // Any remaining non-literal dynamic/computed specifier is uncertainty, never silently dropped.
+    const withoutLiteralDynamic = text.replace(/import\(\s*["'][^"']+["']\s*\)/g, "import()")
+    if (/import\(\s*[^"'\s)]/.test(withoutLiteralDynamic)) uncertain.push(`${rel}: dynamic import`)
+    if (/(?:require|import)\(\s*[A-Za-z_$][\w$]*\s*\)/.test(withoutLiteralDynamic))
       uncertain.push(`${rel}: computed require/import specifier`)
-    for (const spec of specs.keys()) {
-      if (!spec.startsWith(".")) continue
-      const baseRel = path.posix.normalize(path.posix.join(path.posix.dirname(rel), spec))
+    for (const [spec, kind] of specs) {
+      // Module specifiers must be relative; fixture loads may name a bare relative file
+      // (path.join(__dirname, "expected.json")) which resolves beside the importing file.
+      if (!spec.startsWith(".") && kind !== "fixture-load") continue
+      const effectiveSpec = spec.startsWith(".") ? spec : `./${spec}`
+      const baseRel = path.posix.normalize(path.posix.join(path.posix.dirname(rel), effectiveSpec))
       let resolved: string | undefined
       for (const ext of exts) {
         const cand = ext === "" ? baseRel : `${baseRel}${ext}`
@@ -1068,14 +1087,27 @@ export async function runIndependentVerification(
       `test-dependency closure is uncertain: ${derivedClosure.uncertain.slice(0, 3).join("; ")}`,
     )
   }
-  // Candidate-only closure entries cannot be treated as the implementation merely because the
-  // candidate tree imports them. They are new test-surface inputs whose role is unresolved.
+  // R3-002 completeness: EVERY discovered dependency in either tree must have a frozen identity
+  // and role. A shared helper imported by both trees is not exempt merely because it is not
+  // candidate-only; omission from the snapshot is a refusal, not an implicit implementation role.
   const candidateOnlyClosure = candidateClosure.files.filter(
     (rel) => !baseClosure.files.includes(rel),
   )
-  for (const rel of candidateOnlyClosure) {
-    if (!frozenProtectedPaths.includes(rel) && frozenRoles[rel] === undefined) {
-      preflight.push(`candidate-only test dependency has no frozen role: ${rel}`)
+  for (const rel of derivedClosure.files) {
+    if (frozenRoles[rel] === undefined) {
+      const only = candidateOnlyClosure.includes(rel) ? "candidate-only " : ""
+      preflight.push(`${only}test dependency has no frozen role: ${rel}`)
+    }
+  }
+  // Runner configuration coverage: package.json (and tsconfig variants) in either tree are
+  // acceptance inputs. When present they must be frozen as runner-config; omission refuses.
+  for (const rel of ["package.json", "tsconfig.json", "tsconfig.base.json"]) {
+    const inBase = existsSync(path.join(input.baseDir, rel))
+    const inCandidate = existsSync(path.join(input.candidateDir, rel))
+    if ((inBase || inCandidate) && frozenRoles[rel] !== "runner-config") {
+      preflight.push(
+        `runner configuration '${rel}' is present but has no frozen runner-config role (found: ${frozenRoles[rel] ?? "unfrozen"})`,
+      )
     }
   }
   if (preflight.length > 0) return unverifiedReport(preflight)

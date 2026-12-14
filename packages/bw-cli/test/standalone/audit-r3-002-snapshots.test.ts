@@ -241,6 +241,111 @@ test("R3-002: altered runner configuration is protected and cannot pass as imple
   }
 })
 
+test("R3-002: omitting runner configuration from the snapshot refuses before dispatch", async () => {
+  const f = fixture()
+  try {
+    const files = { ...(f.baseline["files"] as Record<string, unknown>) }
+    delete files["package.json"]
+    const withoutRunner = {
+      ...f.baseline,
+      files,
+      protected: (f.baseline["protected"] as string[]).filter((rel) => rel !== "package.json"),
+    }
+    writeFileSync(f.baselineFile, JSON.stringify(withoutRunner) + "\n")
+    const { report } = await run(f)
+    assert.equal(report.verdict, "unverified", JSON.stringify(report.findings))
+    assert.match(report.findings.join(" "), /runner configuration 'package\.json'/)
+    assert.deepEqual(report.comparisons ?? [], [])
+  } finally {
+    f.cleanup()
+  }
+})
+
+test("R3-002: omitting a shared assertion helper from the snapshot refuses before dispatch", async () => {
+  const f = fixture()
+  try {
+    const files = { ...(f.baseline["files"] as Record<string, unknown>) }
+    delete files["helper.cjs"]
+    const partial = {
+      ...f.baseline,
+      files,
+      protected: (f.baseline["protected"] as string[]).filter((rel) => rel !== "helper.cjs"),
+    }
+    writeFileSync(f.baselineFile, JSON.stringify(partial) + "\n")
+    const { report } = await run(f)
+    assert.equal(report.verdict, "unverified", JSON.stringify(report.findings))
+    assert.match(report.findings.join(" "), /test dependency has no frozen role: helper\.cjs/)
+    assert.deepEqual(report.comparisons ?? [], [])
+  } finally {
+    f.cleanup()
+  }
+})
+
+test("R3-002: a literal dynamic import with no frozen role refuses before dispatch", async () => {
+  const body =
+    'const {test}=require("node:test");\n' +
+    'test("dyn", async () => { const h = await import("./dyn-helper.cjs"); require("node:assert/strict").equal(h.value, 1) })\n'
+  const f = fixture({
+    mutate: ({ baseDir, candidateDir }) => {
+      writeFileSync(path.join(baseDir, "a.test.cjs"), body)
+      writeFileSync(path.join(candidateDir, "a.test.cjs"), body)
+      writeFileSync(path.join(baseDir, "dyn-helper.cjs"), "exports.value = 1\n")
+      writeFileSync(path.join(candidateDir, "dyn-helper.cjs"), "exports.value = 1\n")
+    },
+  })
+  try {
+    const { report } = await run(f)
+    assert.equal(report.verdict, "unverified", JSON.stringify(report.findings))
+    assert.match(report.findings.join(" "), /dyn-helper\.cjs|closure is uncertain|dynamic import/)
+    assert.deepEqual(report.comparisons ?? [], [])
+  } finally {
+    f.cleanup()
+  }
+})
+
+test("R3-002: a changed file-loaded fixture with unchanged implementation cannot pass", async () => {
+  const body =
+    'const fs=require("node:fs"),path=require("node:path"),{test}=require("node:test");\n' +
+    'test("fixture",()=>require("node:assert/strict").equal(fs.readFileSync(path.join(__dirname,"expected.json"),"utf8"),"1\\n"))\n'
+  const f = fixture({
+    mutate: ({ baseDir, candidateDir }) => {
+      writeFileSync(path.join(baseDir, "a.test.cjs"), body)
+      writeFileSync(path.join(candidateDir, "a.test.cjs"), body)
+      writeFileSync(path.join(baseDir, "expected.json"), "1\n")
+      writeFileSync(path.join(candidateDir, "expected.json"), "0\n")
+    },
+  })
+  try {
+    // Freeze the mutated test body itself (digest + role) so the operative refusal is the
+    // unfrozen file-loaded fixture, not test-body drift. Recompute the tree digest over the
+    // mutated base tree so base identity also holds.
+    const files = { ...(f.baseline["files"] as Record<string, Record<string, string>>) }
+    files["a.test.cjs"] = { digest: sha(body), role: "test" }
+    const withMutatedTest = {
+      ...f.baseline,
+      files,
+      treeDigest: captureWorkspaceTreeDigest(f.baseDir).digest,
+    }
+    writeFileSync(f.baselineFile, JSON.stringify(withMutatedTest) + "\n")
+    const { report } = await run(f)
+    assert.equal(report.verdict, "unverified", JSON.stringify(report.findings))
+    assert.match(report.findings.join(" "), /expected\.json|no frozen role|closure is uncertain/)
+    assert.deepEqual(report.comparisons ?? [], [])
+  } finally {
+    f.cleanup()
+  }
+})
+
+test("R3-002: a complete frozen surface still permits the genuine implementation fix", async () => {
+  const f = fixture()
+  try {
+    const { report } = await run(f)
+    assert.equal(report.verdict, "pass", JSON.stringify(report.findings))
+  } finally {
+    f.cleanup()
+  }
+})
+
 test("R3-002: a genuine implementation-only red-to-green still passes", async () => {
   const f = fixture()
   try {

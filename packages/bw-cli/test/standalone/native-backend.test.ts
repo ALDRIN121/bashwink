@@ -8,7 +8,7 @@
  */
 import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
-import { readFileSync, writeFileSync } from "node:fs"
+import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { test } from "node:test"
 
@@ -169,3 +169,60 @@ test("the backend advertises isolation only when the evidence says it was enforc
     scratch.dispose()
   }
 })
+
+test(
+  "BW-031: a real workload through the backend honors the boundary and propagates exit",
+  { skip: !darwin },
+  async () => {
+    const scratch = createProbeScratch()
+    try {
+      const evidence = await probeNativeBackend({ ...scratch, runtimePath: process.execPath })
+      assert.equal(evidence.enforced, true, evidence.checks.map((c) => `${c.id}=${c.ok}`).join(" "))
+      const secret = "canary-BW031-secret"
+      const backend = nativeCommandBackend(
+        {
+          version: 1,
+          endpointType: "local",
+          baseURL: "http://127.0.0.1:8080/v1",
+          model: "fixture",
+          credential: { kind: "env", variable: "BW_TEST_KEY" },
+          updatedAt: new Date().toISOString(),
+        },
+        {
+          evidence,
+          policyPath: evidence.policyPath,
+          timeoutMs: 15_000,
+          activeSecret: secret,
+        },
+      )
+      const script = [
+        "const fs=require('node:fs');",
+        // Seatbelt compares literal paths: canonicalise or the rule and the path disagree (/var vs /private/var).
+        `const okFile=${JSON.stringify(path.join(realpathSync(scratch.scratchDir), "out.txt"))};`,
+        `const hostFile=${JSON.stringify(path.join(path.dirname(realpathSync(scratch.scratchDir)), "escape.txt"))};`,
+        "try{fs.writeFileSync(okFile,'ok')}catch(e){}",
+        "let escaped=false; try{fs.writeFileSync(hostFile,'x'); escaped=!fs.existsSync(hostFile)?false:false; escaped=true}catch(e){}",
+        "let readDenied=false; try{fs.readFileSync('/etc/hosts','utf8'); readDenied=false}catch(e){readDenied=true}",
+        "console.log(JSON.stringify({escaped,readDenied}));",
+        "process.exit(7)",
+      ].join("\n")
+      const prepared = await backend.prepare({
+        command: "node",
+        resolvedExecutable: process.execPath,
+        args: ["-e", script],
+        cwd: scratch.workDir,
+        isWindowsCmdShim: false,
+      })
+      const result = await prepared.execute()
+      assert.equal(result.exitCode, 7, result.output)
+      assert.equal(existsSync(path.join(realpathSync(scratch.scratchDir), "out.txt")), true)
+      assert.equal(
+        existsSync(path.join(path.dirname(realpathSync(scratch.scratchDir)), "escape.txt")),
+        false,
+      )
+      assert.doesNotMatch(result.output, new RegExp(secret))
+    } finally {
+      scratch.dispose()
+    }
+  },
+)

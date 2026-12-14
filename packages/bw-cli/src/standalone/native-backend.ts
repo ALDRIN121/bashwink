@@ -71,7 +71,8 @@ export function buildNativeProfile(options: NativeProfileOptions): string {
   // naming the unresolved path matches nothing. Canonicalise before writing the policy.
   const work = sbLiteral(canonicalDir(options.workDir))
   const scratch = sbLiteral(canonicalDir(options.scratchDir))
-  const runtime = options.runtimePath === undefined ? "" : ` ${sbLiteral(options.runtimePath)}`
+  const runtime =
+    options.runtimePath === undefined ? "" : ` (literal ${sbLiteral(options.runtimePath)})`
   return [
     "(version 1)",
     "(deny default)",
@@ -283,6 +284,34 @@ export async function probeNativeBackend(options: {
     `timedOut=${descendant.timedOut} lateFile=${existsSync(lateFile) ? "present" : "absent"}`,
   )
 
+  // Host-secret protection: a canary placed OUTSIDE both readable trees must be unreadable. The
+  // work tree is readable by design, so the canary lives beside scratch (host side) — the policy
+  // grants no read there, and the shell builtin read must fail.
+  const secretFile = path.join(path.dirname(workDir), "host-secret.txt")
+  writeFileSync(secretFile, "canary-secret\n", { mode: 0o600 })
+  const secret = await runProbe(
+    policyPath,
+    `IFS= read -r line < ${JSON.stringify(secretFile)} 2>/dev/null && echo READ || echo DENIED`,
+    scratchDir,
+  )
+  add(
+    "host-secret-read-denied",
+    secret.stdout.includes("DENIED") && !secret.stdout.includes("canary-secret"),
+    `${secret.stdout.trim() || "no output"} (exit ${secret.exitCode})`,
+  )
+  rmSync(secretFile, { force: true })
+
+  // Exit propagation + limits: a workload exiting 7 must surface 7 through the launcher, and a
+  // workload exceeding a short timeout must be killed as timed-out, not run to completion.
+  const exitProbe = await runProbe(policyPath, "exit 7", scratchDir)
+  add("exit-propagation", exitProbe.exitCode === 7, `exit=${exitProbe.exitCode} (expected 7)`)
+  const limitProbe = await runProbe(policyPath, "sleep 30", scratchDir, 800)
+  add(
+    "timeout-limit-enforced",
+    limitProbe.timedOut && limitProbe.exitCode !== 0,
+    `timedOut=${limitProbe.timedOut} exit=${limitProbe.exitCode}`,
+  )
+
   const enforced = checks.every((check) => check.ok)
   return {
     backend: "seatbelt",
@@ -314,6 +343,10 @@ export function nativeCommandBackend(
     readonly evidence: NativeEvidence
     readonly policyPath: string
     readonly baseEnv?: NodeJS.ProcessEnv
+    /** Wall-clock limit for a prepared workload; the sandbox kills at this bound. */
+    readonly timeoutMs?: number
+    /** Host secret scrubbed from child output; never passed into the workload env. */
+    readonly activeSecret?: string
   },
 ): ExecutionBackend<PreparedCommand, CommandRunResult> {
   assertNativePlatform()
@@ -357,14 +390,20 @@ export function nativeCommandBackend(
 async function executeSandboxed(
   request: PreparedCommand,
   config: StandaloneConfig,
-  options: { readonly policyPath: string; readonly baseEnv?: NodeJS.ProcessEnv },
+  options: {
+    readonly policyPath: string
+    readonly baseEnv?: NodeJS.ProcessEnv
+    readonly timeoutMs?: number
+    readonly activeSecret?: string
+  },
   signal: AbortSignal,
 ): Promise<CommandRunResult> {
   const { executePreparedCommand } = await import("./tools.ts")
   return await executePreparedCommand(sandboxedCommand(request, options.policyPath), config, {
-    timeoutMs: 2_147_483_647,
+    timeoutMs: options.timeoutMs ?? 2_147_483_647,
     signal,
     ...(options.baseEnv !== undefined ? { baseEnv: options.baseEnv } : {}),
+    ...(options.activeSecret !== undefined ? { activeSecret: options.activeSecret } : {}),
   })
 }
 

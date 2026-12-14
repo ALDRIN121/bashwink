@@ -21,6 +21,8 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs"
+import { createServer } from "node:net"
+import type { AddressInfo } from "node:net"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import type {
@@ -233,11 +235,21 @@ export async function probeNativeBackend(options: {
     `${host.stdout.trim() || "no output"} (exit ${host.exitCode})`,
   )
 
-  const net = await runProbe(
-    policyPath,
-    `/bin/bash -c 'exec 3<>/dev/tcp/1.1.1.1/443' 2>/dev/null && echo CONNECTED || echo BLOCKED`,
-    scratchDir,
-  )
+  // A listener on loopback, not a public address: the test must not depend on the internet, and a
+  // host without egress would otherwise report "blocked" for the wrong reason (R3-012).
+  const server = createServer(() => undefined)
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+  const port = (server.address() as AddressInfo).port
+  let net: ProbeResult
+  try {
+    net = await runProbe(
+      policyPath,
+      `/bin/bash -c 'exec 3<>/dev/tcp/127.0.0.1/${port}' 2>/dev/null && echo CONNECTED || echo BLOCKED`,
+      scratchDir,
+    )
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+  }
   add(
     "network-denied",
     net.stdout.includes("BLOCKED"),

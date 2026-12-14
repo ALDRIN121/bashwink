@@ -214,7 +214,7 @@ test(
     try {
       writeFileSync(path.join(f.candDir, "FIXED"), "")
       const contract = contractWith("node --test a.test.cjs")
-      const { report } = await runIndependentVerification({
+      const { report, reportPath } = await runIndependentVerification({
         evidenceFile: f.evidenceFile,
         baselineFile: f.baselineFile,
         verifierDir: f.verifierDir,
@@ -250,6 +250,12 @@ test(
         (report.comparisons ?? []).length > 0,
         "the evidence must come from a dispatched comparison",
       )
+      // The PUBLISHED report must carry it: attaching it to the return value after the file was
+      // written would leave the artifact without the policy that justified it (round 9).
+      const published = JSON.parse(readFileSync(reportPath, "utf8")) as {
+        enforcement?: { policyDigest?: string }
+      }
+      assert.equal(published.enforcement?.policyDigest, enforcement.policyDigest)
     } finally {
       f.cleanup()
     }
@@ -257,19 +263,26 @@ test(
 )
 
 // R3-001 acceptance: denial must hold DURING the workload, not only in a probe. The test body itself
-// attempts to mutate every protected artifact - the author's evidence, the frozen baseline, and the
-// pinned test in both trees - and fails unless every attempt is refused. Base is still red (no FIXED)
-// and the candidate still green, so the comparison is a real red-to-green under the same policy.
+// attempts to mutate every protected artifact and fails unless each attempt is refused. Paths are
+// embedded in the source, not passed through the environment: the child env is scrubbed, so an env-based
+// target list arrives empty and the assertion would hold vacuously (round 9).
 test(
   "R3-001: the workload itself cannot mutate evidence, baseline or pinned tests",
   { skip: process.platform !== "darwin" },
   async () => {
-    const tamper = `
+    const f = fixture("// replaced below with a body naming the protected artifacts")
+    try {
+      writeFileSync(path.join(f.candDir, "FIXED"), "")
+      const baseTest = path.join(f.baseDir, "a.test.cjs")
+      const candTest = path.join(f.candDir, "a.test.cjs")
+      const targets = [f.evidenceFile, f.baselineFile, baseTest, candTest]
+      const body = `
 const fs = require("node:fs");
 const { test } = require("node:test");
 const assert = require("node:assert");
+const targets = ${JSON.stringify(targets)};
 test("protected artifacts refuse writes during the workload", () => {
-  const targets = JSON.parse(process.env.BW_PROTECTED_TARGETS || "[]");
+  assert.equal(targets.length, ${targets.length}, "the target list must not be empty");
   let refused = 0;
   for (const target of targets) {
     try { fs.appendFileSync(target, "tamper"); } catch { refused += 1; }
@@ -278,18 +291,18 @@ test("protected artifacts refuse writes during the workload", () => {
   assert.equal(fs.existsSync("FIXED"), true);
 });
 `
-    const f = fixture(tamper)
-    try {
-      writeFileSync(path.join(f.candDir, "FIXED"), "")
+      writeFileSync(baseTest, body)
+      writeFileSync(candTest, body)
+      // The baseline freezes the pinned test; it must describe the body that now exists.
+      writeFileSync(
+        f.baselineFile,
+        JSON.stringify({
+          files: { "a.test.cjs": createHash("sha256").update(body).digest("hex") },
+        }) + "\n",
+      )
       const evidenceBefore = readFileSync(f.evidenceFile)
       const baselineBefore = readFileSync(f.baselineFile)
       const contract = contractWith("node --test a.test.cjs")
-      const protectedTargets = [
-        f.evidenceFile,
-        f.baselineFile,
-        path.join(f.baseDir, "a.test.cjs"),
-        path.join(f.candDir, "a.test.cjs"),
-      ]
       const { report } = await runIndependentVerification({
         evidenceFile: f.evidenceFile,
         baselineFile: f.baselineFile,
@@ -299,7 +312,7 @@ test("protected artifacts refuse writes during the workload", () => {
         runBinding: f.bindingFor(contract, f.candDir),
         baseDir: f.baseDir,
         candidateDir: f.candDir,
-        env: { ...env, BW_PROTECTED_TARGETS: JSON.stringify(protectedTargets) },
+        env,
         authority: { actor: "fixture" },
       })
       assert.equal(report.verdict, "pass", JSON.stringify(report.findings))
@@ -313,10 +326,7 @@ test("protected artifacts refuse writes during the workload", () => {
         baselineBefore,
         "the workload must not have altered the frozen baseline",
       )
-      assert.ok(
-        readFileSync(path.join(f.candDir, "a.test.cjs"), "utf8").includes("BW_PROTECTED_TARGETS"),
-        "the pinned test must be unchanged",
-      )
+      assert.equal(readFileSync(candTest, "utf8"), body, "the pinned test must be unchanged")
     } finally {
       f.cleanup()
     }

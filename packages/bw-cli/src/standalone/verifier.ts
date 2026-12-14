@@ -102,6 +102,20 @@ export interface VerifierReport {
   }[]
 }
 
+/** What the verifier measured about its own execution boundary, published with the verdict. */
+export interface VerifierEnforcement {
+  readonly enforced: boolean
+  readonly policyPath: string | undefined
+  readonly policyDigest: string
+  readonly mechanism: string
+  readonly protectedPaths: readonly string[]
+  readonly checks: readonly {
+    readonly name: string
+    readonly ok: boolean
+    readonly detail: string
+  }[]
+}
+
 export interface IndependentCheckInput {
   readonly evidenceFile: string
   readonly baselineFile?: string
@@ -122,6 +136,8 @@ export interface IndependentCheckInput {
   readonly requiredCriterionIds?: readonly string[]
   /** Recheck c0551da: preflight failures that force `unverified` regardless. */
   readonly preflightFindings?: readonly string[]
+  /** Round 9: written with the report, not attached after it was published. */
+  readonly enforcement?: VerifierEnforcement
   /** Recheck c0551da: workspace/contract this report judges (stamped at write). */
   readonly binding?: {
     readonly workspace: string
@@ -281,6 +297,7 @@ export function runIndependentCheck(input: IndependentCheckInput): {
     verdict,
     ...(input.binding !== undefined ? { binding: { ...input.binding, evidenceDigest } } : {}),
     ...(input.comparisons !== undefined ? { comparisons: input.comparisons } : {}),
+    ...(input.enforcement !== undefined ? { enforcement: input.enforcement } : {}),
   }
 
   const reportPath = path.join(input.verifierDir, `report-${now.replace(/[:.]/g, "-")}.json`)
@@ -872,6 +889,7 @@ export async function runIndependentVerification(
     input.evidenceFile,
     ...(input.baselineFile !== undefined ? [input.baselineFile] : []),
     ...effectiveProtected.map((target) => resolveTarget(target, input.baseDir)),
+    ...effectiveProtected.map((target) => resolveTarget(target, input.candidateDir)),
     ...plans.flatMap((plan) => [
       ...plan.testPaths.map((target) => resolveTarget(target, plan.baseDir)),
       ...plan.testPaths.map((target) => resolveTarget(target, plan.candidateDir)),
@@ -915,16 +933,25 @@ export async function runIndependentVerification(
   const capability =
     evidence !== undefined
       ? { source: "seatbelt-native", protectedWritePrevention: true, osIsolation: true }
-      : (input.capability ?? localVerifierCapability())
+      : input.simulateUnenforceableHost === true
+        ? localVerifierCapability()
+        : (input.capability ?? localVerifierCapability())
   if (!capability.protectedWritePrevention && !diagnosticOnly) {
     return unverifiedReport([
       `restricted verifier backend '${capability.source}' cannot enforce protection of author evidence, the frozen baseline or pinned tests; acceptance-capable verification refused with zero dispatch (T062-01 unproven)`,
     ])
   }
-  if (evidence === undefined && input.capability?.protectedWritePrevention === true) {
-    preflight.push(
+  // Round 9: this used to push onto `preflight` after the last preflight return, so it was discarded.
+  // A declaration with no measurement is now an explicit refusal, not a note nobody reads.
+  if (
+    evidence === undefined &&
+    input.simulateUnenforceableHost !== true &&
+    input.capability?.protectedWritePrevention === true
+  ) {
+    return unverifiedReport([
+      ...preflight,
       "caller-declared verifier capability was not corroborated by any measured enforcement; acceptance cannot be earned on a declaration",
-    )
+    ])
   }
 
   for (const plan of plans) {
@@ -999,6 +1026,18 @@ export async function runIndependentVerification(
     ...(input.now !== undefined ? { now: input.now } : {}),
     comparisons: comparisonResults,
     ...(postFindings.length > 0 ? { preflightFindings: postFindings } : {}),
+    ...(evidence !== undefined
+      ? {
+          enforcement: {
+            enforced: evidence.enforced,
+            policyPath: confinementPolicy,
+            policyDigest: evidence.policyDigest,
+            mechanism: evidence.mechanism,
+            protectedPaths: evidence.protectedPaths,
+            checks: evidence.checks,
+          },
+        }
+      : {}),
     requiredCriterionIds: budgetExhausted
       ? [...requiredCriterionIds, ...allPlans.slice(plans.length).map((p) => p.criterionId)]
       : requiredCriterionIds,
@@ -1017,24 +1056,5 @@ export async function runIndependentVerification(
         : {}),
     },
   })
-  // Round 8: the enforcement evidence was discarded, so a published verdict carried no record of
-  // the policy that produced it. The digest now travels with the verdict it justified.
-  return {
-    ...checked,
-    report: {
-      ...checked.report,
-      ...(evidence !== undefined
-        ? {
-            enforcement: {
-              enforced: evidence.enforced,
-              policyPath: confinementPolicy,
-              policyDigest: evidence.policyDigest,
-              mechanism: evidence.mechanism,
-              protectedPaths: evidence.protectedPaths,
-              checks: evidence.checks,
-            },
-          }
-        : {}),
-    },
-  }
+  return checked
 }

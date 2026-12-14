@@ -1713,9 +1713,7 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
         permitted: false,
         reason: `hypothesis '${openHypothesisId}' is not confirmed in this run/workspace`,
       }
-    const rivals = inScope.filter(
-      (h) => h.id !== openHypothesisId && h.id !== confirmedTarget.id,
-    )
+    const rivals = inScope.filter((h) => h.id !== openHypothesisId && h.id !== confirmedTarget.id)
     const unrefuted = rivals.filter((h) => h.status !== "refuted")
     if (unrefuted.length > 0)
       return {

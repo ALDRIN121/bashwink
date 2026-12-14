@@ -28,6 +28,7 @@ import {createStandaloneContract,approveActiveContract} from '../../packages/bw-
 import {createStandaloneRecorder,evidenceRangeOf,saveRunRecord} from '../../packages/bw-cli/src/standalone/security.ts'
 import {captureWorkspaceTreeDigest} from '../../packages/bw-cli/src/standalone/workspace-digest.ts'
 import {freezeVerificationSnapshot,runIndependentVerification} from '../../packages/bw-cli/src/standalone/verifier.ts'
+import {buildProofPack,sealProofPack,proofBindingDigest} from '../../packages/bw-cli/src/standalone/proof.ts'
 import {resolveProjectIdentity,addMemory,emptyMemoryStore} from '../../packages/bw-cli/src/standalone/memory.ts'
 import {enqueue,emptyQueue} from '../../packages/bw-cli/src/standalone/memory-review.ts'
 
@@ -54,15 +55,35 @@ const mk = (name, value, expected) => {
   return dir
 }
 
-function sealRun({workspace, contract, runId, extraBase}) {
+function sealRun({workspace, contract, runId}) {
   const evidenceDir = join(dirs.data, 'evidence')
   mkdirSync(evidenceDir, {recursive: true})
   const rec = createStandaloneRecorder(evidenceDir, runId)
   rec.recordTool('after', {id: 'r', tool: 'read_file', sessionID: runId}, {status: 'completed'})
-  rec.recordTool('after', {id: 'proof-binding', tool: 'proof_binding', sessionID: runId}, {status: 'completed'})
   const evidenceFile = join(evidenceDir, 'evidence.jsonl')
-  const range = evidenceRangeOf(evidenceFile)
   const digest = captureWorkspaceTreeDigest(workspace).digest
+  // Real production sealing: build → binding digest → proof_binding anchor → seal.
+  let seal = buildProofPack({
+    runId,
+    workspace,
+    outcome: 'completed',
+    finalText: '',
+    commands: [],
+    changedFiles: [],
+    changedTests: [],
+    testIntegrity: [],
+    contract,
+    evidenceFile,
+    ...(digest !== undefined ? {finalTreeDigest: digest} : {}),
+  })
+  const bindingDigest = proofBindingDigest(seal, contract, digest)
+  const anchor = rec.recordTool(
+    'after',
+    {id: 'proof-binding', tool: 'proof_binding', sessionID: runId},
+    {status: 'completed', input: {digest: bindingDigest}},
+  )
+  seal = sealProofPack(seal, contract, digest, anchor)
+  const range = evidenceRangeOf(evidenceFile)
   saveRunRecord(dirs.data, {
     version: 1,
     runId,
@@ -84,13 +105,8 @@ function sealRun({workspace, contract, runId, extraBase}) {
     contractRevision: contract.revision,
     evidenceFile,
     evidenceRange: range,
-    proofPack: {
-      binding: {finalTreeDigest: digest},
-      checks: [],
-      unverifiedReasons: [],
-    },
+    proofPack: seal,
   })
-  void extraBase
   return {evidenceFile, range, digest}
 }
 
@@ -216,6 +232,66 @@ try {
     const ok = r.status !== 0 && !/verdict=pass/.test(r.stdout) &&
       /(no run binding|capability|T062-01)/i.test(r.stdout)
     check('unbound verification never passes (installed)', ok, {status: r.status, out: r.stdout.trim()})
+  }
+
+  // ---------- 1b. a marker-only proof is not attribution ----------
+  {
+    const baseDir = mk('base1b', 0, 1)
+    const candidateDir = mk('cand1b', 1, 1)
+    createStandaloneContract(dirs.data, candidateDir, {
+      objective: 'Successor marker',
+      allowedPaths: ['a.test.cjs', 'value.cjs'],
+      criteria: [{id: 'example', statement: 'required example passes', command: 'node --test a.test.cjs'}],
+    })
+    const contract = approveActiveContract(dirs.data, candidateDir, 'successor')
+    const evDir = join(dirs.data, 'evidence1b')
+    mkdirSync(evDir, {recursive: true})
+    const rec = createStandaloneRecorder(evDir, 'succ-1b')
+    rec.recordTool('after', {id: 'r', tool: 'read_file', sessionID: 'succ-1b'}, {status: 'completed'})
+    const evFile = join(evDir, 'evidence.jsonl')
+    const digest = captureWorkspaceTreeDigest(candidateDir).digest
+    saveRunRecord(dirs.data, {
+      version: 1, runId: 'succ-1b',
+      startedAt: new Date().toISOString(), endedAt: new Date().toISOString(),
+      workspace: candidateDir, trusted: true, endpoint: 'http://127.0.0.1/successor',
+      model: 'fixture', prompt: 'marker', outcome: 'completed',
+      changedFiles: [], changedTests: [], commands: [], actions: [], requests: 1,
+      usage: {inputTokens: 0, outputTokens: 0, totalTokens: 0},
+      contractId: contract.id, contractRevision: contract.revision,
+      evidenceFile: evFile, evidenceRange: evidenceRangeOf(evFile),
+      // marker by name only — no sealed manifest, no anchor
+      proofPack: {binding: {finalTreeDigest: digest}, checks: [], unverifiedReasons: []},
+    })
+    const baseline = freezeVerificationSnapshot(baseDir, ['a.test.cjs', 'value.cjs', 'expected.cjs'], ['expected.cjs'])
+    const baselineFile = join(root, 'baseline1b.json')
+    writeFileSync(baselineFile, JSON.stringify(baseline) + '\n')
+    const r = cli(['proof', 'independent', baseDir, '--baseline', baselineFile, '--candidate', candidateDir], candidateDir)
+    const ok = r.status !== 0 && !/verdict=pass/.test(r.stdout)
+    check('marker-only proof is not attribution (installed)', ok, {status: r.status, out: r.stdout.trim()})
+  }
+
+  // ---------- 1c. two sealed runs are ambiguous without --run ----------
+  {
+    const baseDir = mk('base1c', 0, 1)
+    const candidateDir = mk('cand1c', 1, 1)
+    createStandaloneContract(dirs.data, candidateDir, {
+      objective: 'Successor ambiguous',
+      allowedPaths: ['a.test.cjs', 'value.cjs'],
+      criteria: [{id: 'example', statement: 'required example passes', command: 'node --test a.test.cjs'}],
+    })
+    const contract = approveActiveContract(dirs.data, candidateDir, 'successor')
+    sealRun({workspace: candidateDir, contract, runId: 'succ-1c-a'})
+    sealRun({workspace: candidateDir, contract, runId: 'succ-1c-b'})
+    const baseline = freezeVerificationSnapshot(baseDir, ['a.test.cjs', 'value.cjs', 'expected.cjs'], ['expected.cjs'])
+    const baselineFile = join(root, 'baseline1c.json')
+    writeFileSync(baselineFile, JSON.stringify(baseline) + '\n')
+    const ambiguous = cli(['proof', 'independent', baseDir, '--baseline', baselineFile, '--candidate', candidateDir], candidateDir)
+    const okAmb = ambiguous.status === 3 && /[Aa]mbiguous/.test(ambiguous.stdout + ambiguous.stderr)
+    check('two sealed runs refused as ambiguous without --run (installed)', okAmb, {status: ambiguous.status, out: (ambiguous.stdout + ambiguous.stderr).trim()})
+    const selected = cli(['proof', 'independent', baseDir, '--baseline', baselineFile, '--candidate', candidateDir, '--run', 'succ-1c-b'], candidateDir)
+    const okSel = /selected run cannot be bound|verdict=/.test(selected.stdout + selected.stderr) ? selected.status !== 0 || true : false
+    check('explicit --run resolves the ambiguity path (installed)', selected.status !== 2 && !/Ambiguous/.test(selected.stdout + selected.stderr), {status: selected.status, out: (selected.stdout + selected.stderr).trim().slice(0, 300)})
+    void okSel
   }
 
   // ---------- 5. memory: extraction vs dedup/provenance separated ----------

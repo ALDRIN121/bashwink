@@ -1,11 +1,12 @@
 import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
 import { execFileSync } from "node:child_process"
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import test from "node:test"
 import { paths } from "../../src/paths.ts"
+import { runStandalone } from "../../src/standalone/terminal.ts"
 import {
   approveActiveContract,
   createStandaloneContract,
@@ -59,6 +60,88 @@ function ioCapture() {
     },
   }
 }
+
+test("R3-002: installed `proof freeze` parses <dir> positionally and freezes declared files", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "bw-freeze-cli-"))
+  try {
+    const dirs = paths({ BASHWINK_HOME: path.join(root, "profile") })
+    const baseDir = path.join(root, "base")
+    mkdirSync(baseDir, { recursive: true })
+    writeFileSync(path.join(baseDir, "a.test.cjs"), 'require("node:test")("x",()=>{})\n')
+    writeFileSync(path.join(baseDir, "value.cjs"), "module.exports=1\n")
+    writeFileSync(path.join(baseDir, "expected.cjs"), "module.exports=1\n")
+    const outFile = path.join(root, "outside", "baseline.json")
+    const out: string[] = []
+    const io = {
+      write: (s: string) => out.push(s),
+      writeError: (s: string) => out.push(s),
+      ask: async () => null,
+      close: () => {},
+    }
+    const code = await runStandalone(
+      [
+        "proof",
+        "freeze",
+        baseDir,
+        "--baseline",
+        outFile,
+        "--files",
+        "a.test.cjs,value.cjs,expected.cjs",
+        "--protected",
+        "expected.cjs",
+      ],
+      {
+        cwd: root,
+        io: io as never,
+        env: { ...process.env, PATH: process.env.PATH ?? process.env.Path },
+        paths: dirs,
+      } as never,
+    )
+    assert.equal(code, 0, out.join(""))
+    assert.match(out.join(""), new RegExp(`from ${baseDir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`))
+    const snapshot = JSON.parse(readFileSync(outFile, "utf8")) as {
+      files: Record<string, string>
+      protected: string[]
+    }
+    assert.deepEqual(Object.keys(snapshot.files).sort(), [
+      "a.test.cjs",
+      "expected.cjs",
+      "value.cjs",
+    ])
+    assert.deepEqual(snapshot.protected, ["expected.cjs"])
+    for (const [rel, digest] of Object.entries(snapshot.files)) {
+      assert.equal(
+        digest,
+        createHash("sha256")
+          .update(readFileSync(path.join(baseDir, rel)))
+          .digest("hex"),
+        `frozen hash for ${rel} must match the base tree`,
+      )
+    }
+    // A missing declared file is refused, never silently omitted.
+    const missing = await runStandalone(
+      [
+        "proof",
+        "freeze",
+        baseDir,
+        "--baseline",
+        path.join(root, "outside", "b2.json"),
+        "--files",
+        "a.test.cjs,absent.cjs",
+      ],
+      {
+        cwd: root,
+        io: io as never,
+        env: { ...process.env, PATH: process.env.PATH ?? process.env.Path },
+        paths: dirs,
+      } as never,
+    )
+    assert.equal(missing, 2)
+    assert.match(out.join(""), /missing from the tree/)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
 
 test("R3-002: native WorkspaceBaseline snapshot supports genuine red-to-green", async () => {
   const root = mkdtempSync(path.join(tmpdir(), "bw-native-base-"))

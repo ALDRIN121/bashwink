@@ -62,6 +62,8 @@ import {
   isWorkspaceTrusted,
   loadRunRecord,
   listRunRecords,
+  evidenceRangeOf,
+  evidencePrefixDigestAt,
   loadWorkspacePermissions,
   nextPermissionMode,
   purgeExpiredArtifacts,
@@ -2800,10 +2802,15 @@ async function handleProofCli(
     }
     const target = flag("--baseline")
     if (target === undefined) {
-      io.writeError("Usage: bashwink proof freeze <dir> --baseline <out> --files a,b [--protected c]\n")
+      io.writeError(
+        "Usage: bashwink proof freeze <dir> --baseline <out> --files a,b [--protected c]\n",
+      )
       return 2
     }
-    const dir = path.resolve(cwd, subArgs[0] !== undefined && !subArgs[0].startsWith("--") ? subArgs[0] : ".")
+    const dir =
+      subArgs[1] !== undefined && !subArgs[1].startsWith("--")
+        ? path.resolve(cwd, subArgs[1])
+        : path.resolve(cwd, ".")
     const files = (flag("--files") ?? "")
       .split(",")
       .map((f) => f.trim())
@@ -2820,7 +2827,10 @@ async function handleProofCli(
       const snapshot = freezeVerificationSnapshot(dir, files, protectedPaths)
       const out = path.resolve(cwd, target)
       mkdirSync(path.dirname(out), { recursive: true, mode: 0o700 })
-      writeFileSync(out, `${JSON.stringify(snapshot, null, 2)}\n`, { mode: 0o600, encoding: "utf8" })
+      writeFileSync(out, `${JSON.stringify(snapshot, null, 2)}\n`, {
+        mode: 0o600,
+        encoding: "utf8",
+      })
       io.write(
         `Frozen ${Object.keys(snapshot.files).length} file(s) from ${dir} to ${target} (protected=${snapshot.protected.length}).\n`,
       )
@@ -2888,17 +2898,77 @@ async function handleProofCli(
     // report is written unbound (it can never attach to a ReviewPack) and
     // the verdict cannot pass on unrelated shared evidence.
     const candidateDigestNow = captureWorkspaceTreeDigest(candidateDir).digest
-    const boundRun = listRunRecords(dataDir)
-      .filter(
-        (r) =>
-          path.resolve(r.workspace) === path.resolve(candidateDir) &&
-          r.contractId === contract.id &&
-          r.contractRevision === contract.revision &&
-          r.evidenceRange !== undefined &&
-          r.proofPack?.binding?.finalTreeDigest !== undefined &&
-          r.proofPack.binding.finalTreeDigest === candidateDigestNow,
-      )
-      .at(-1)
+    // R3-004 (round-3): the bound run must carry a SEALED proof whose manifest
+    // demonstrably validates against the live evidence chain — a marker field
+    // by name is not attribution. Multiple valid matches are ambiguous and are
+    // refused unless the caller names the run explicitly with --run.
+    const verifyRunSeal = (
+      r: (typeof runRecords)[number],
+    ): { ok: true; digest: string } | { ok: false; reason: string } => {
+      if (r.proofPack === undefined)
+        return { ok: false, reason: `run '${r.runId}' has no sealed proof` }
+      if (r.evidenceRange === undefined)
+        return { ok: false, reason: `run '${r.runId}' sealed no evidence range` }
+      const seal = verifyProofPack(r.proofPack)
+      if (!seal.ok) {
+        return {
+          ok: false,
+          reason: `run '${r.runId}' proof does not validate: ${seal.issues[0] ?? "unknown"}`,
+        }
+      }
+      const binding = r.proofPack.binding
+      if (binding?.finalTreeDigest === undefined) {
+        return { ok: false, reason: `run '${r.runId}' proof has no final tree digest` }
+      }
+      if (
+        binding.contract?.id !== contract.id ||
+        binding.contract?.revision !== contract.revision
+      ) {
+        return { ok: false, reason: `run '${r.runId}' proof binds another contract revision` }
+      }
+      if (binding.finalTreeDigest !== candidateDigestNow) {
+        return { ok: false, reason: `run '${r.runId}' proof binds a different final tree` }
+      }
+      // Appends beyond the sealed prefix never disturb a correctly bound
+      // historical run — validate the prefix AT the sealed entry count.
+      const prefixNow = evidencePrefixDigestAt(r.evidenceFile, r.evidenceRange.entries)
+      if (prefixNow === undefined || prefixNow !== r.evidenceRange.prefixDigest) {
+        return { ok: false, reason: `run '${r.runId}' evidence no longer matches its sealed range` }
+      }
+      return { ok: true, digest: binding.finalTreeDigest }
+    }
+    const runRecords = listRunRecords(dataDir)
+    const selectRun = readFlag("--run")
+    let boundRun: (typeof runRecords)[number] | undefined
+    if (selectRun !== undefined) {
+      const named = runRecords.find((r) => r.runId === selectRun)
+      if (named === undefined) {
+        io.writeError(`No run '${selectRun}' is recorded in this profile.\n`)
+        return 3
+      }
+      const seal = verifyRunSeal(named)
+      if (!seal.ok) {
+        io.writeError(`Selected run cannot be bound: ${seal.reason}.\n`)
+        return 3
+      }
+      boundRun = named
+    } else {
+      const valid = runRecords
+        .map((r) => ({ run: r, seal: verifyRunSeal(r) }))
+        .filter(
+          (x): x is { run: (typeof runRecords)[number]; seal: { ok: true; digest: string } } =>
+            x.seal.ok,
+        )
+      if (valid.length > 1) {
+        io.writeError(
+          `Ambiguous run binding: ${valid.length} sealed runs match this workspace, contract and tree (${valid
+            .map((x) => x.run.runId)
+            .join(", ")}). Re-run with --run <id> to select one.\n`,
+        )
+        return 3
+      }
+      boundRun = valid[0]?.run
+    }
     const evidenceFile = boundRun?.evidenceFile ?? path.join(dataDir, "evidence", "evidence.jsonl")
     const actor = process.env["USER"] ?? process.env["USERNAME"] ?? "terminal-user"
     const { report, reportPath } = await runIndependentVerification({

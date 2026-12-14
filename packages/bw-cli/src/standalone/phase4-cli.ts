@@ -62,7 +62,6 @@ import {
   reviewGeneratedProgram,
 } from "./phase4-audit.ts"
 import {
-  BudgetLedger,
   EvidenceChain,
   createHandoff,
   readHandoff,
@@ -71,6 +70,7 @@ import {
   type HandoffBaton,
   type SharedBudget,
 } from "./phase4-support.ts"
+import { RunLedger } from "./run-ledger.ts"
 import type { ProgramRunRecord } from "./execute-code.ts"
 import type { StandaloneConfig } from "./types.ts"
 
@@ -217,6 +217,14 @@ async function handleTeamRun(
   const repoDir = readFlag(args, "--repo") ?? ctx.cwd
   const parent = spec.parent ?? defaultParentGrant(ctx.config)
   const chain = new EvidenceChain()
+  // BW-097: the run's durable ledger — scheduler reserves/settles through it,
+  // `team budget` reads the same file. A resumed run reopens it (pending
+  // holds survive; nothing is double-spent).
+  const runId = readFlag(args, "--run") ?? `team-${Date.now()}`
+  const ledger = openRunLedger(ctx, runId)
+  // BW-100: persisted board with the coordinator + child ids as members.
+  const boardMembers = ["coordinator", "parent", ...spec.children.map((c) => c.id)]
+  const board = loadBoard(ctx, runId, boardMembers)
   const worktrees: { worktree: string; branch?: string }[] = []
   const executorProgram = readFlag(args, "--executor-program")
   const executor = async (input: {
@@ -282,8 +290,16 @@ async function handleTeamRun(
     }
     throw new Error("team run requires --executor-program <file> or a shell executor in the spec")
   }
-  const results = await scheduleChildren(spec.children, parent, { repoDir, executor })
-  const stateDir = phase4Dir(ctx.dataDir, readFlag(args, "--run") ?? `team-${Date.now()}`)
+  const results = await scheduleChildren(spec.children, parent, {
+    repoDir,
+    executor,
+    ledger,
+    board,
+  })
+  const stateDir = phase4Dir(ctx.dataDir, runId)
+  // BW-100: persist the board after the run so a later CLI invocation sees the
+  // exact posts the scheduler delivered.
+  saveBoard(ctx, runId, board, boardMembers)
   for (const r of results) {
     if (r.worktree !== undefined)
       worktrees.push({
@@ -557,64 +573,29 @@ const DEFAULT_BUDGET: SharedBudget = {
   maxCostUsd: 100,
 }
 
-function loadBudget(ctx: Phase4CliContext, runId: string): BudgetLedger | undefined {
-  const file = path.join(phase4Dir(ctx.dataDir, runId), "budget.json")
-  if (!existsSync(file)) return undefined
-  const data = readJsonFile(file) as {
-    budget: SharedBudget
-    reservations: readonly {
-      id: string
-      childId: string
-      requests: number
-      tokens: number
-      costUsd: number
-      settled: boolean
-    }[]
+/**
+ * BW-097: the ONE durable ledger a run's CLI surface and scheduler share.
+ * Located under the same phase4 run dir the other handlers use. Limits come
+ * from the first creation (or can be overridden by --max-requests /
+ * --max-tokens / --max-cost flags on any budget invocation before launch).
+ */
+function openRunLedger(ctx: Phase4CliContext, runId: string): RunLedger {
+  const dir = phase4Dir(ctx.dataDir, runId)
+  if (RunLedger.exists(dir)) return RunLedger.open({ dir })
+  return RunLedger.create({ dir, runId, limits: DEFAULT_BUDGET })
+}
+
+function loadBudget(
+  ctx: Phase4CliContext,
+  runId: string,
+): { usage(): { requests: number; tokens: number; costUsd: number } } | undefined {
+  const dir = phase4Dir(ctx.dataDir, runId)
+  if (!RunLedger.exists(dir)) return undefined
+  try {
+    return RunLedger.open({ dir })
+  } catch {
+    return undefined
   }
-  const ledger = new BudgetLedger(data.budget)
-  for (const r of data.reservations) {
-    if (r.settled) {
-      const res = ledger.reserve({
-        childId: r.childId,
-        requests: r.requests,
-        tokens: r.tokens,
-        costUsd: r.costUsd,
-      })
-      ledger.settle(res.id, { requests: r.requests, tokens: r.tokens, costUsd: r.costUsd })
-    } else {
-      ledger.reserve({
-        childId: r.childId,
-        requests: r.requests,
-        tokens: r.tokens,
-        costUsd: r.costUsd,
-      })
-    }
-  }
-  return ledger
-}
-
-function saveBudget(ctx: Phase4CliContext, runId: string, ledger: BudgetLedger): void {
-  // Persist by re-deriving from a snapshot file we maintain alongside: simplest correct
-  // approach is to store the reservations we created via the CLI in budget-state.json.
-  const file = path.join(phase4Dir(ctx.dataDir, runId), "budget.json")
-  const existing = existsSync(file)
-    ? (readJsonFile(file) as { reservations: unknown[] })
-    : { reservations: [] }
-  void existing
-  writeJsonFile(file, {
-    budget: ledger.budget,
-    usage: ledger.usage(),
-    reservations: readBudgetState(ctx, runId),
-  })
-}
-
-function readBudgetState(ctx: Phase4CliContext, runId: string): readonly unknown[] {
-  const file = path.join(phase4Dir(ctx.dataDir, runId), "budget-state.json")
-  return existsSync(file) ? (readJsonFile(file) as readonly unknown[]) : []
-}
-
-function writeBudgetState(ctx: Phase4CliContext, runId: string, state: readonly unknown[]): void {
-  writeJsonFile(path.join(phase4Dir(ctx.dataDir, runId), "budget-state.json"), state)
 }
 
 async function handleTeamBudget(
@@ -628,107 +609,91 @@ async function handleTeamBudget(
     return 2
   }
   const sub = args.find((a) => ["reserve", "settle", "release", "show"].includes(a))
-  const state = [...readBudgetState(ctx, runId)] as {
-    id: string
-    childId: string
-    requests: number
-    tokens: number
-    costUsd: number
-    settled: boolean
-  }[]
-  const ledger = new BudgetLedger(DEFAULT_BUDGET)
-  // Replay state in order so ids match persisted reservations.
-  for (const r of state) {
-    if (r.settled) {
-      const res = ledger.reserve({
-        childId: r.childId,
-        requests: r.requests,
-        tokens: r.tokens,
-        costUsd: r.costUsd,
-      })
-      ledger.settle(res.id, { requests: r.requests, tokens: r.tokens, costUsd: r.costUsd })
-    } else {
-      ledger.reserve({
-        childId: r.childId,
-        requests: r.requests,
-        tokens: r.tokens,
-        costUsd: r.costUsd,
-      })
-    }
-  }
   const num = (flag: string): number => {
     const v = readFlag(args, flag)
     const n = v === undefined ? NaN : Number(v)
     if (!Number.isFinite(n) || n < 0) throw new Error(`${flag} must be a non-negative number`)
     return n
   }
+  let ledger: RunLedger
+  try {
+    ledger = openRunLedger(ctx, runId)
+  } catch (error) {
+    io.writeError(`${error instanceof Error ? error.message : String(error)}\n`)
+    return 1
+  }
+  const reserveResult = (id: string) => ledger.reservations().find((r) => r.callId === id)
   try {
     if (sub === "reserve") {
       const childId = readFlag(args, "--child")
-      if (!childId) {
+      const callId = readFlag(args, "--call") ?? `cli:${childId ?? "unknown"}:${Date.now()}`
+      if (!childId || !idSafeToken(childId)) {
         io.writeError(
-          "usage: bashwink team budget --run <id> reserve --child <id> --requests <n> --tokens <n> [--cost <usd>]\n",
+          "usage: bashwink team budget --run <id> reserve --child <id> --requests <n> --tokens <n> [--cost <usd>] [--call <id>]\n",
         )
         return 2
       }
       const costRaw = readFlag(args, "--cost")
-      const reservation = ledger.reserve({
-        childId,
-        requests: num("--requests"),
-        tokens: num("--tokens"),
-        ...(costRaw !== undefined ? { costUsd: Number(costRaw) } : {}),
+      const result = ledger.reserve({
+        actorId: childId,
+        callId,
+        amount: {
+          requests: num("--requests"),
+          tokens: num("--tokens"),
+          costUsd: costRaw !== undefined ? Number(costRaw) : 0,
+        },
       })
-      state.push({
-        id: reservation.id,
-        childId,
-        requests: reservation.requests,
-        tokens: reservation.tokens,
-        costUsd: reservation.costUsd,
-        settled: false,
-      })
-      writeBudgetState(ctx, runId, state)
-      saveBudget(ctx, runId, ledger)
-      io.write(`reserved ${reservation.id} for ${childId}\n`)
+      if (!result.ok) {
+        io.writeError(`${result.reason ?? "reservation refused"}\n`)
+        return 1
+      }
+      io.write(`reserved ${callId} for ${childId}\n`)
       return 0
     }
     if (sub === "settle") {
       const id = readFlag(args, "--reservation")
-      const entry = state.find((r) => r.id === id)
-      if (!id || entry === undefined) {
+      if (!id || reserveResult(id) === undefined) {
         io.writeError(`unknown reservation '${id ?? ""}'\n`)
         return 1
       }
       const costRaw = readFlag(args, "--cost")
-      ledger.settle(id, {
+      const result = ledger.settle(id, {
         requests: num("--requests"),
         tokens: num("--tokens"),
-        ...(costRaw !== undefined ? { costUsd: Number(costRaw) } : {}),
+        costUsd: costRaw !== undefined ? Number(costRaw) : 0,
       })
-      entry.settled = true
-      entry.requests = num("--requests")
-      entry.tokens = num("--tokens")
-      if (costRaw !== undefined) entry.costUsd = Number(costRaw)
-      writeBudgetState(ctx, runId, state)
-      saveBudget(ctx, runId, ledger)
+      if (!result.ok) {
+        io.writeError(`${result.reason ?? "settlement refused"}\n`)
+        return 1
+      }
       io.write(`settled ${id}\n`)
       return 0
     }
     if (sub === "release") {
       const id = readFlag(args, "--reservation")
-      const idx = state.findIndex((r) => r.id === id)
-      if (!id || idx === -1) {
+      if (!id || reserveResult(id) === undefined) {
         io.writeError(`unknown reservation '${id ?? ""}'\n`)
         return 1
       }
-      ledger.release(id)
-      state.splice(idx, 1)
-      writeBudgetState(ctx, runId, state)
-      saveBudget(ctx, runId, ledger)
+      const result = ledger.release(id, "confirmed unused (operator release)")
+      if (!result.ok) {
+        io.writeError(`${result.reason ?? "release refused"}\n`)
+        return 1
+      }
       io.write(`released ${id}\n`)
       return 0
     }
     if (sub === "show") {
-      io.write(`${JSON.stringify({ usage: ledger.usage(), reservations: state }, null, 2)}\n`)
+      const reservations = ledger.reservations().map((r) => ({
+        id: r.callId,
+        childId: r.actorId,
+        requests: r.reserved.requests,
+        tokens: r.reserved.tokens,
+        costUsd: r.reserved.costUsd,
+        settled: r.state === "settled",
+        state: r.state,
+      }))
+      io.write(`${JSON.stringify({ usage: ledger.usage(), reservations }, null, 2)}\n`)
       return 0
     }
   } catch (error) {
@@ -737,6 +702,10 @@ async function handleTeamBudget(
   }
   io.writeError("usage: bashwink team budget --run <id> reserve|settle|release|show ...\n")
   return 2
+}
+
+function idSafeToken(value: string): boolean {
+  return /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(value)
 }
 
 // ---------------------------------------------------------------------------

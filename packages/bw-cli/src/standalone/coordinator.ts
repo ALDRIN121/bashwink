@@ -27,6 +27,7 @@ import { createHash } from "node:crypto"
 import { spawnSync } from "node:child_process"
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync } from "node:fs"
 import path from "node:path"
+import type { RunLedger } from "./run-ledger.ts"
 
 export const MAX_WRITERS = 2
 export const MAX_CHILD_STEPS = 200
@@ -104,6 +105,13 @@ export type ChildExecutor = (input: {
   readonly worktree: string | null
   readonly branch: string | null
   readonly signal: AbortSignal
+  /**
+   * BW-097: durable reservation call id for this child, reserved BEFORE the
+   * executor ran. Executors that spend budget settle it via the ledger;
+   * callers that inject a ledger always receive one. Null when no ledger is
+   * wired (legacy fixture mode).
+   */
+  readonly reservationCallId: string | null
 }) => Promise<ChildArtifact>
 
 const idRe = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/
@@ -295,6 +303,20 @@ export interface ScheduleOptions {
   readonly maxWriters?: number
   readonly executor: ChildExecutor
   readonly baseCommit?: string
+  /**
+   * BW-097: durable shared budget. When present, the scheduler reserves each
+   * child's full envelope budget (requests + tokens, side-effect-free upper
+   * bound) BEFORE launch and settles from the artifact afterwards. A refused
+   * reservation rejects the child without running it. When absent, scheduling
+   * behaves exactly as before (fixture mode).
+   */
+  readonly ledger?: RunLedger
+  /**
+   * BW-100: persisted message board passed to executors so a child can read
+   * mentions and post questions; the scheduler's wakeup loop aborts a waiting
+   * child once its mention arrives. Optional.
+   */
+  readonly board?: MessageBoard
 }
 
 /**
@@ -356,6 +378,31 @@ export async function scheduleChildren(
     })
 
   const launch = (envelope: ChildEnvelope) => {
+    // BW-097: reserve the child's full upper-bound budget BEFORE any work is
+    // dispatched. A refusal rejects the child without running it; the ledger
+    // is the single authority on what the shared budget can still admit.
+    let reservationCallId: string | null = null
+    if (options.ledger !== undefined) {
+      const callId = `${options.ledger.runId}:${envelope.id}:reserve`
+      const reservation = options.ledger.reserve({
+        actorId: envelope.id,
+        callId,
+        amount: {
+          requests: envelope.budget.maxRequests,
+          tokens: envelope.budget.maxTokens,
+          costUsd: envelope.budget.maxCostUsd ?? 0,
+        },
+      })
+      if (!reservation.ok) {
+        results.set(envelope.id, {
+          envelope,
+          status: "rejected",
+          reasons: [`shared budget reservation refused: ${reservation.reason ?? "unknown"}`],
+        })
+        return
+      }
+      reservationCallId = callId
+    }
     running.add(envelope.id)
     const promise = (async () => {
       let worktree: string | null = null
@@ -386,11 +433,26 @@ export async function scheduleChildren(
         // executor already finished.
         timed.catch(() => {})
         const artifact = await Promise.race([
-          options.executor({ envelope, worktree, branch, signal: controller.signal }),
+          options.executor({
+            envelope,
+            worktree,
+            branch,
+            signal: controller.signal,
+            reservationCallId,
+          }),
           timed,
         ]).finally(() => {
           if (timer !== undefined) clearTimeout(timer)
         })
+        // BW-097: settle from the artifact's measured usage. Settlement is
+        // idempotent in the ledger, so a retried settle cannot double-count.
+        if (options.ledger !== undefined && reservationCallId !== null) {
+          options.ledger.settle(reservationCallId, {
+            requests: artifact.requestsUsed,
+            tokens: artifact.tokensUsed,
+            costUsd: 0,
+          })
+        }
         const problems = validateChildArtifact(envelope, artifact)
         const located = {
           ...(worktree !== null ? { worktree } : {}),
@@ -414,6 +476,15 @@ export async function scheduleChildren(
           })
         }
       } catch (error) {
+        // BW-097: a thrown/timeout child may have spent budget whose outcome
+        // is unknown — the reservation becomes uncertain and keeps its hold,
+        // never reclaimed as if nothing happened.
+        if (options.ledger !== undefined && reservationCallId !== null) {
+          options.ledger.markUncertain(
+            reservationCallId,
+            error instanceof Error ? error.message : String(error),
+          )
+        }
         results.set(envelope.id, {
           envelope,
           status: "failed",

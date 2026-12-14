@@ -112,6 +112,12 @@ export type ChildExecutor = (input: {
    * wired (legacy fixture mode).
    */
   readonly reservationCallId: string | null
+  /**
+   * BW-100: the run's message board (when wired). Executors read mentions via
+   * `wakeupsFor` and post questions; the scheduler aborts a waiting child's
+   * signal once a post mentions it, replacing idle polling with a wakeup.
+   */
+  readonly board: MessageBoard | null
 }) => Promise<ChildArtifact>
 
 const idRe = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/
@@ -422,6 +428,15 @@ export async function scheduleChildren(
         }
         const controller = new AbortController()
         let timer: ReturnType<typeof setTimeout> | undefined
+        // BW-100 wakeup loop: when a board post mentions this child, abort its
+        // signal so a waiting executor wakes instead of polling. Event-driven
+        // via MessageBoard.onPost; unsubscribed when the child settles.
+        let stopWakeup: (() => void) | undefined
+        if (options.board !== undefined) {
+          stopWakeup = options.board.onPost((post) => {
+            if (post.mentions.includes(envelope.id)) controller.abort()
+          })
+        }
         const timed = new Promise<never>((_resolve, reject) => {
           timer = setTimeout(() => {
             controller.abort()
@@ -439,10 +454,12 @@ export async function scheduleChildren(
             branch,
             signal: controller.signal,
             reservationCallId,
+            board: options.board ?? null,
           }),
           timed,
         ]).finally(() => {
           if (timer !== undefined) clearTimeout(timer)
+          stopWakeup?.()
         })
         // BW-097: settle from the artifact's measured usage. Settlement is
         // idempotent in the ledger, so a retried settle cannot double-count.
@@ -636,6 +653,17 @@ export class MessageBoard {
     this.members = members
   }
 
+  /** BW-100: waiters notified synchronously on post — event-driven, never polled. */
+  private readonly waiters = new Set<(post: BoardPost) => void>()
+
+  /** Subscribe to new posts. Returns an unsubscribe function. */
+  onPost(listener: (post: BoardPost) => void): () => void {
+    this.waiters.add(listener)
+    return () => {
+      this.waiters.delete(listener)
+    }
+  }
+
   post(input: {
     readonly id: string
     readonly sender: string
@@ -670,6 +698,11 @@ export class MessageBoard {
     this.seq += 1
     this.posts.push(post)
     this.byId.set(post.id, post)
+    // BW-100 wakeup: notify waiters synchronously. A stalled scheduler never
+    // polls; the mention itself is the wake signal. Snapshot first: a waiter's
+    // abort may unsubscribe during delivery.
+    const listeners = Array.from(this.waiters)
+    for (const listener of listeners) listener(post)
     return post
   }
 

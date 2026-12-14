@@ -632,7 +632,10 @@ export function setWorkspacePermissionMode(
 export function saveAlwaysPermissionRule(
   configDirectory: string,
   workspace: string,
-  rule: { readonly tool: "edit_file" | "run_command"; readonly pattern: string },
+  rule: {
+    readonly tool: "edit_file" | "run_command"
+    readonly pattern: string
+  },
 ): WorkspacePermissionState {
   const canonical = canonicalWorkspace(workspace)
   const file = permissionsFilePath(configDirectory)
@@ -721,7 +724,7 @@ function normalizeRuleCommandCandidate(candidate: string): string {
 
 export function matchesPermissionRule(
   rules: readonly SavedPermissionRule[],
-  tool: "edit_file" | "run_command",
+  tool: "edit_file" | "run_command" | "execute_code" | "execute_code" | "execute_code",
   candidate: string,
 ): boolean {
   const normalized = tool === "run_command" ? normalizeRuleCommandCandidate(candidate) : candidate
@@ -785,7 +788,7 @@ const EXACT_ONLY_COMMANDS = new Set([
 ])
 
 export function suggestPermissionPattern(
-  tool: "edit_file" | "run_command",
+  tool: "edit_file" | "run_command" | "execute_code" | "execute_code" | "execute_code",
   targetOrCommand: string,
   args: readonly string[] = [],
 ): { readonly pattern: string; readonly summary: string } {
@@ -929,7 +932,7 @@ function hasShellMetaChars(text: string): boolean {
 }
 
 export function assessActionSafety(
-  tool: "edit_file" | "run_command",
+  tool: "edit_file" | "run_command" | "execute_code" | "execute_code" | "execute_code",
   targetOrCommand: string,
   args: readonly string[] = [],
 ): ActionSafetyAssessment {

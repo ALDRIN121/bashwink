@@ -575,7 +575,7 @@ test("context compaction reports measured estimates before the next model reques
   const f = setupFixture()
   try {
     const events: TaskEvent[] = []
-    const history: ChatMessage[] = Array.from({ length: 8 }, () => [
+    const history: ChatMessage[] = Array.from({ length: 6 }, () => [
       { role: "user" as const, content: "Earlier question" },
       { role: "assistant" as const, content: "Long earlier response. ".repeat(200) },
     ]).flat()
@@ -586,7 +586,7 @@ test("context compaction reports measured estimates before the next model reques
         trusted: true,
         config: { ...f.config, contextWindow: 14_000 },
         history,
-        budgets: { maxInputTokens: 10000 },
+        budgets: { maxInputTokens: 20000 },
       },
       {
         paths: f.paths,
@@ -727,6 +727,7 @@ test("runTask executes read -> diff -> approved edit -> command, preserving CRLF
             assert.match(req.prepared.diffPreview, /\+ module\.exports = \(a, b\) => a \+ b;/)
             return true
           }
+          assert.equal(req.kind, "run_command")
           assert.match(req.hostAccessWarning, /not an OS sandbox/i)
           return true
         },

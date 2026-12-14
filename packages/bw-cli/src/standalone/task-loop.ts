@@ -78,6 +78,7 @@ import {
   type PreparedEdit,
 } from "./tools.ts"
 import { localCommandBackend, runWithBackend, type ExecutionBackend } from "./execution-backend.ts"
+import { executeCodeIsolated, nodeBinaryPath } from "./execute-code.ts"
 import { verifiedFailureMemory, resolveProjectIdentity } from "./memory.ts"
 import type { MemoryCandidate } from "./memory-candidates.ts"
 import { queuePath, readQueue, writeQueue, type QueuedCandidate } from "./memory-review.ts"
@@ -187,6 +188,23 @@ export type ApprovalRequest =
       readonly callId: string
       readonly prepared: PreparedCommand
       readonly hostAccessWarning: string
+      readonly allowAlways?: boolean
+      readonly suggestedPattern?: string
+      readonly suggestedSummary?: string
+      readonly smartDenied?: boolean
+      readonly reason?: string
+      readonly risk?: "low" | "medium" | "high"
+      readonly level?: "green" | "yellow" | "red" | "blocked"
+      readonly fingerprint?: string
+    }
+  | {
+      /** BW-098: isolated generated-program execution; runtime is the node binary, never the model text. */
+      readonly kind: "execute_code"
+      readonly purpose?: string
+      readonly callId: string
+      readonly programId: string
+      readonly programDigest: string
+      readonly sandboxWarning: string
       readonly allowAlways?: boolean
       readonly suggestedPattern?: string
       readonly suggestedSummary?: string
@@ -1231,7 +1249,7 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
 
   const evaluateGuardian = async (
     callId: string,
-    tool: "edit_file" | "run_command",
+    tool: "edit_file" | "run_command" | "execute_code",
     targetOrCmd: string,
     detail: string,
   ): Promise<GuardianVerdict & { readonly budgetStopped?: string }> => {
@@ -1355,7 +1373,7 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
    * stale approval is refused instead of dispatching the old command.
    */
   const liveCommandContentHash = (
-    tool: "edit_file" | "run_command",
+    tool: "edit_file" | "run_command" | "execute_code",
     safetyTarget: string,
     safetyArgs: readonly string[],
     guardianDetail: string,
@@ -1386,7 +1404,7 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
   }
 
   const assessPrepared = (
-    tool: "edit_file" | "run_command",
+    tool: "edit_file" | "run_command" | "execute_code",
     callId: string,
     safetyTarget: string,
     safetyArgs: readonly string[],
@@ -1453,7 +1471,7 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
   }
 
   const authorizeAction = async (
-    tool: "edit_file" | "run_command",
+    tool: "edit_file" | "run_command" | "execute_code",
     callId: string,
     candidateForRule: string,
     safetyTarget: string,
@@ -1620,7 +1638,9 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
       deps.onPermissionModeChange?.("accept-edits")
       return { approved: true, source: "accept-edits" }
     }
-    if (normalized === "always") {
+    if (normalized === "always" && (tool === "edit_file" || tool === "run_command")) {
+      // BW-098: execute_code is high risk and never mints a saved always-rule — every program
+      // gets a fresh decision even if the prompt is answered "always".
       const newRule: SavedPermissionRule = {
         tool,
         pattern: suggestion.pattern,
@@ -2802,6 +2822,153 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
             stopReason = "Task cancelled while running command."
             abortedOrUncertain = true
             break
+          }
+        } else if (call.name === "execute_code") {
+          // BW-098: generated programs run only under the qualified native sandbox backend,
+          // after the same fresh human decision run_command gets. The node runtime is chosen
+          // by the runtime (never by model text); the program text is data, not argv.
+          if (permissionMode === "ask") {
+            const msg =
+              "Mode is 'ask' (read-only): execute_code is disabled. Switch modes with Shift+Tab or /mode to allow programs."
+            recorder.recordTool("denied", ref, { input: call.input, note: msg })
+            const res: ToolDispatchResult = {
+              callId: call.id,
+              tool: call.name,
+              status: "denied",
+              output: msg,
+            }
+            actions.push({
+              callId: call.id,
+              tool: call.name,
+              summary: "execute_code",
+              decision: "deny",
+              approvalSource: "ask",
+            })
+            results.push(res)
+            deps.onEvent?.({ type: "tool_denied", callId: call.id, tool: call.name, reason: msg })
+            deps.onEvent?.({ type: "tool_completed", result: res })
+            continue
+          }
+          const programText = typeof call.input["program"] === "string" ? call.input["program"] : ""
+          const programId =
+            typeof call.input["programId"] === "string" && call.input["programId"].trim() !== ""
+              ? call.input["programId"]
+              : call.id
+          const programDigest = createHash("sha256").update(programText).digest("hex")
+          const requestedTimeout =
+            typeof call.input["timeoutMs"] === "number" &&
+            Number.isSafeInteger(call.input["timeoutMs"])
+              ? Math.min(Math.max(call.input["timeoutMs"], 1), 120_000)
+              : 30_000
+          const sandboxWarning =
+            "The program runs in the qualified native sandbox (writes confined to a scratch tree, no network, timeout kill, descendants terminated) with your user permissions inside that boundary."
+          const auth = await authorizeAction(
+            "execute_code",
+            call.id,
+            `execute_code:${programDigest}`,
+            nodeBinaryPath(),
+            [programId],
+            `program ${programId} digest ${programDigest}\n${programText.slice(0, 4000)}`,
+            (meta) => ({
+              kind: "execute_code",
+              ...(typeof call.input.purpose === "string" ? { purpose: call.input.purpose } : {}),
+              callId: call.id,
+              programId,
+              programDigest,
+              sandboxWarning,
+              ...meta,
+            }),
+          )
+          if (auth.budgetStopped !== undefined) {
+            recorder.recordTool("denied", ref, { input: call.input, note: auth.budgetStopped })
+            outcome = "budget_stopped"
+            stopReason = auth.budgetStopped
+            abortedOrUncertain = true
+            break
+          }
+          if (!auth.approved) {
+            const reason = `User declined execute_code for program '${programId}'.`
+            recorder.recordTool("denied", ref, { input: call.input, note: reason })
+            const res: ToolDispatchResult = {
+              callId: call.id,
+              tool: call.name,
+              status: "denied",
+              output: reason,
+            }
+            actions.push({
+              callId: call.id,
+              tool: call.name,
+              summary: `execute_code ${programId}`,
+              decision: "deny",
+            })
+            results.push(res)
+            deps.onEvent?.({ type: "tool_denied", callId: call.id, tool: call.name, reason })
+            deps.onEvent?.({ type: "tool_completed", result: res })
+            continue
+          }
+          if (input.signal?.aborted) {
+            outcome = "cancelled"
+            stopReason = "Task cancelled while awaiting execute_code approval."
+            abortedOrUncertain = true
+            break
+          }
+          deps.onEvent?.({
+            type: "tool_approved",
+            callId: call.id,
+            tool: call.name,
+            source: auth.source,
+          })
+          const startedAt = performance.now()
+          const record = await executeCodeIsolated({
+            config: input.config,
+            programId,
+            programText,
+            runtimePath: nodeBinaryPath(),
+            timeoutMs: requestedTimeout,
+            ...(activeSecret ? { activeSecret } : {}),
+          })
+          const durationMs = performance.now() - startedAt
+          const ok = record.outcome === "completed" && record.exitCode === 0
+          const outputText = [
+            `program: ${record.programId}`,
+            `outcome: ${record.outcome}`,
+            `exitCode: ${record.exitCode === null ? "null" : record.exitCode}`,
+            record.outputDigest !== null ? `outputDigest: ${record.outputDigest}` : "",
+            record.policyDigest !== null ? `policyDigest: ${record.policyDigest}` : "",
+            record.detail,
+          ]
+            .filter(Boolean)
+            .join("\n")
+          const afterEntry = recorder.recordTool("after", ref, {
+            status: ok ? "completed" : "error",
+            output: outputText,
+            ...(record.exitCode === null ? {} : { exit: record.exitCode }),
+          })
+          const res: ToolDispatchResult = {
+            callId: call.id,
+            tool: call.name,
+            status: ok ? "ok" : "error",
+            output: sanitizeSecretText(outputText, activeSecret),
+            target: programId,
+            exitCode: record.exitCode,
+            durationMs,
+            timedOut: record.timedOut,
+            outputTruncated: record.outputTruncated,
+          }
+          actions.push({
+            callId: call.id,
+            tool: call.name,
+            summary: `execute_code ${programId} (${record.outcome})`,
+            decision: "approve",
+            exitCode: record.exitCode,
+            evidenceSeq: afterEntry.seq,
+            evidenceHash: afterEntry.hash,
+          })
+          results.push(res)
+          deps.onEvent?.({ type: "tool_completed", result: res })
+          if (record.outcome === "timed_out") {
+            // A timed-out program is a recorded result, not a run failure: the model sees it
+            // and may revise. The run continues.
           }
         }
       }

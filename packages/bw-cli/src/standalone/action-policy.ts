@@ -25,7 +25,7 @@ export type PolicyDecision = "allow" | "review" | "ask" | "block"
 export interface PreparedAction {
   readonly actor: string
   readonly origin: "model" | "runtime" | "human" | "worker"
-  readonly tool: "read_file" | "list_files" | "edit_file" | "run_command"
+  readonly tool: "read_file" | "list_files" | "edit_file" | "run_command" | "execute_code"
   /** Normalized workspace-relative target for file tools; empty for commands. */
   readonly target?: string
   /** Hash of the proposed diff (edits) or of the command line (commands). */
@@ -206,7 +206,9 @@ export function assessAction(action: PreparedAction, context: PolicyContext): As
   const reasons: string[] = []
   const isRead = action.tool === "read_file" || action.tool === "list_files"
   const isEdit = action.tool === "edit_file"
-  const isCommand = action.tool === "run_command"
+  // execute_code is effect-equivalent to run_command for authority purposes (BW-098): it runs
+  // generated code, confined by the qualified native backend, and needs the same fresh decision.
+  const isCommand = action.tool === "run_command" || action.tool === "execute_code"
 
   // ---- Hard checks first. A blocked action never dispatches, in any mode. ----
   if (context.budgetExhausted) {
@@ -268,11 +270,19 @@ export function assessAction(action: PreparedAction, context: PolicyContext): As
     risk = "low"
   } else if (isEdit) {
     risk = "medium"
+  } else if (action.tool === "execute_code") {
+    // Generated code execution is high impact by construction (BW-098): sandboxed, but never
+    // auto-approved and never covered by a saved rule — a fresh decision per program.
+    risk = "high"
   } else {
     risk = commandRisk(action.executable ?? "", action.argv ?? [])
   }
   if (risk === "low") reasons.push("Permitted read-only action")
   else if (isEdit) reasons.push("Reversible in-scope edit")
+  else if (action.tool === "execute_code")
+    reasons.push(
+      "Isolated generated-program execution (qualified native sandbox); fresh decision required",
+    )
   else if (risk === "medium") reasons.push("Known local command; inspects project code paths")
   else reasons.push("Destructive, network, privilege or inline-code effect")
 

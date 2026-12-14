@@ -1,9 +1,12 @@
 /**
- * Fixed 4-tool registry and executor for standalone Bashwink:
+ * Fixed 5-tool registry and executor for standalone Bashwink:
  *   1. `list_files`  — bounded workspace directory listing
  *   2. `read_file`   — bounded UTF-8 text read inside readable workspace scope
  *   3. `edit_file`   — unique-match diff preview, stale check, atomic same-dir write
  *   4. `run_command` — argv-based command execution with scrubbed env, timeout & tree termination
+ *   5. `execute_code` — isolated generated-program execution (BW-098): the program runs under the
+ *      qualified native sandbox backend with a measured policy, timeout and digested evidence;
+ *      on a platform without a qualified backend it reports unavailable instead of running free.
  */
 
 import { createHash, randomBytes } from "node:crypto"
@@ -117,6 +120,31 @@ export const BUILTIN_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
         purpose: { type: "string", description: "Briefly explain what this command does and why." },
       },
       required: ["command"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "execute_code",
+    description:
+      "Run a generated program (JavaScript/CommonJS text) in the qualified native sandbox: measured Seatbelt policy, scrubbed environment, timeout kill, descendants terminated, output returned as bounded digested evidence. Requires user approval. On platforms without a qualified backend this reports unavailable rather than running unconfined.",
+    parameters: {
+      type: "object",
+      properties: {
+        program: {
+          type: "string",
+          description: "Program source text (CommonJS JavaScript, max 256000 bytes).",
+        },
+        programId: {
+          type: "string",
+          description: "Stable identifier for this program in run evidence (default: the call id).",
+        },
+        timeoutMs: {
+          type: "integer",
+          description: "Wall-clock limit in milliseconds (default 30000, max 120000).",
+        },
+        purpose: { type: "string", description: "Briefly explain what this program does and why." },
+      },
+      required: ["program"],
       additionalProperties: false,
     },
   },

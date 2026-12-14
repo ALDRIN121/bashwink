@@ -4996,6 +4996,63 @@ export async function runStandalone(
                           ...(currentAbort ? { signal: currentAbort.signal } : {}),
                         })
                       }
+                      if (req.kind === "execute_code") {
+                        // BW-098: isolated generated-program approval. The program text itself
+                        // is digest-bound by the runtime policy fingerprint; show the digest
+                        // and the sandbox boundary, never execute from the prompt path.
+                        for (const line of renderActionCard(
+                          {
+                            level: req.level ?? "red",
+                            ...(req.risk ? { risk: req.risk } : {}),
+                            tool: "execute_code",
+                            purpose: sanitizeTerminalText(
+                              sanitizeSecretText(req.purpose ?? "", cred.secret),
+                            ),
+                            actor: "user decision required",
+                            impact:
+                              "runs generated code in the qualified native sandbox (writes confined to a scratch tree, no network)",
+                            boundary:
+                              "measured Seatbelt policy; descendants terminated; timeout kill",
+                            recovery: "decline to abort without running",
+                            reasons: req.reason ? [req.reason] : [],
+                          },
+                          terminalCols(io),
+                        )) {
+                          io.write(`  ${line}\n`)
+                        }
+                        io.write(
+                          `  ${style.yellow("┃")} ${style.bold("execute_code")} ${sanitizeTerminalText(sanitizeSecretText(req.programId, cred.secret))} digest=${req.programDigest.slice(0, 16)}…\n`,
+                        )
+                        io.write(
+                          `  ${style.yellow("┃")} ${style.muted(`Warning  ${req.sandboxWarning}`)}\n`,
+                        )
+                        const purpose =
+                          sanitizeTerminalText(
+                            sanitizeSecretText(req.purpose ?? "Purpose not provided.", cred.secret),
+                          )
+                            .replace(/\s+/g, " ")
+                            .trim()
+                            .slice(0, 180) || "Purpose not provided."
+                        io.write(`  ${style.yellow("┃")} ${style.muted(`Purpose  ${purpose}`)}\n`)
+                        if (req.reason) {
+                          const prefix = req.smartDenied
+                            ? style.red("Blocked:")
+                            : style.yellow("Note:")
+                          io.write(
+                            `  ${style.yellow("┃")} ${prefix} ${sanitizeTerminalText(sanitizeSecretText(req.reason, cred.secret))}\n`,
+                          )
+                        }
+                        io.write(`  ${style.dim("╹")}\n`)
+                        return await askPermissionDecision(
+                          io,
+                          "Run this program in the sandbox? [y/N]",
+                          {
+                            allowAlways: false,
+                            ...(currentAbort ? { signal: currentAbort.signal } : {}),
+                          },
+                        )
+                      }
+                      if (req.kind !== "run_command") return "reject"
                       const cmdLine = sanitizeTerminalText(
                         sanitizeSecretText(
                           [req.prepared.command, ...req.prepared.args].join(" "),

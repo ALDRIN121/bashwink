@@ -1,7 +1,15 @@
 import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
 import { execFileSync } from "node:child_process"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import test from "node:test"
@@ -215,6 +223,17 @@ test("R3-002: installed `proof freeze` parses <dir> positionally and freezes dec
       } as never,
     )
     assert.equal(dotDotDir, 2)
+    assert.match(out.join(""), /inside the frozen tree/)
+    // A symlink alias whose target resolves inside the frozen tree must also refuse.
+    const aliasDir = path.join(root, "alias-link")
+    symlinkSync(baseDir, aliasDir, "dir")
+    const alias = await runStandalone(freezeArgs([], path.join(aliasDir, "baseline.json")), {
+      cwd: root,
+      io: io as never,
+      env: { ...process.env, PATH: process.env.PATH ?? process.env.Path },
+      paths: dirs,
+    } as never)
+    assert.equal(alias, 2)
     assert.match(out.join(""), /inside the frozen tree/)
   } finally {
     rmSync(root, { recursive: true, force: true })

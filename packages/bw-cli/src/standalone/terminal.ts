@@ -12,6 +12,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs"
@@ -2923,7 +2924,28 @@ async function handleProofCli(
       .filter(Boolean)
     const out = path.resolve(cwd, target)
     const frozenRoot = path.resolve(dir)
-    const outRelative = path.relative(frozenRoot, out)
+    // Canonicalize through existing filesystem ancestors so symlink aliases resolving inside the
+    // frozen tree are refused, not just lexical paths.
+    const canonicalJoin = (targetPath: string): string => {
+      let current = targetPath
+      const suffix: string[] = []
+      while (!existsSync(current)) {
+        const parent = path.dirname(current)
+        if (parent === current) break
+        suffix.unshift(path.basename(current))
+        current = parent
+      }
+      let resolved = current
+      try {
+        resolved = realpathSync(current)
+      } catch {
+        /* keep lexical */
+      }
+      return path.join(resolved, ...suffix)
+    }
+    const canonicalOut = canonicalJoin(out)
+    const canonicalRoot = canonicalJoin(frozenRoot)
+    const outRelative = path.relative(canonicalRoot, canonicalOut)
     const outSegments = outRelative === "" ? [] : outRelative.split(path.sep)
     const insideFrozenTree =
       outRelative === "" || (outSegments[0] !== ".." && !path.isAbsolute(outRelative))

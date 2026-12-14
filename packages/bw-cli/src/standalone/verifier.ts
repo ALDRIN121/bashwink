@@ -649,28 +649,67 @@ export function deriveTestDependencyClosure(
     // Literal dynamic imports are dependencies too (await import of a relative helper).
     for (const m of text.matchAll(/import\(\s*["']([^"']+)["']\s*\)/g))
       specs.set(m[1]!, "dynamic-import")
-    // File-loaded fixtures: readFileSync(path.join(__dirname, "data/expected.json")).
+    // File-loaded fixtures, resolved by anchor:
+    //  - path.join(__dirname, "expected.json")  -> beside the importing file
+    //  - readFileSync("expected.json") / readFileSync("./data/x.json") -> process cwd (tree root
+    //    for verifier workloads, which run with cwd = the tree)
     for (const m of text.matchAll(
-      /(?:readFileSync|readFile)\(\s*path\.join\(\s*(?:__dirname\s*,\s*)?["']([^"']+)["']/g,
+      /(?:readFileSync|readFile)\(\s*path\.join\(\s*__dirname\s*,\s*["']([^"']+)["']/g,
     )) {
-      specs.set(m[1]!, "fixture-load")
+      specs.set(m[1]!, "fixture-dirname")
     }
     for (const m of text.matchAll(
-      /(?:readFileSync|readFile)\(\s*["']([^"']*(?:\.\/|\.\.\/|fixtures?|testdata)[^"']*)["']/g,
+      /(?:readFileSync|readFile)\(\s*path\.join\(\s*["']([^"']+)["']/g,
     )) {
-      specs.set(m[1]!, "fixture-load")
+      specs.set(m[1]!, "fixture-cwd")
     }
-    // Any remaining non-literal dynamic/computed specifier is uncertainty, never silently dropped.
-    const withoutLiteralDynamic = text.replace(/import\(\s*["'][^"']+["']\s*\)/g, "import()")
-    if (/import\(\s*[^"'\s)]/.test(withoutLiteralDynamic)) uncertain.push(`${rel}: dynamic import`)
-    if (/(?:require|import)\(\s*[A-Za-z_$][\w$]*\s*\)/.test(withoutLiteralDynamic))
+    for (const m of text.matchAll(/(?:readFileSync|readFile)\(\s*["']([^"']+)["']/g)) {
+      specs.set(m[1]!, "fixture-cwd")
+    }
+    // Fail closed on anything the literal scanners cannot resolve to a frozen input:
+    //  - variable-backed file reads: readFileSync(someVar)
+    //  - computed module references: require(expr), import(expr+name), require(`tpl${x}`)
+    //  - remaining non-literal dynamic imports after literal ones are removed
+    const literalForm = text
+      .replace(/import\(\s*["'][^"']+["']\s*\)/g, "import()")
+      .replace(/require\(\s*["'][^"']+["']\s*\)/g, "require()")
+      .replace(/(?:readFileSync|readFile)\(\s*["'][^"']+["']/g, "readFileSync()")
+      .replace(/(?:readFileSync|readFile)\(\s*path\.join\([^)]*\)/g, "readFileSync()")
+    if (/import\(\s*[^"'\s)]/.test(literalForm)) uncertain.push(`${rel}: dynamic import`)
+    if (
+      /(?:require|import)\(\s*(?:`|[A-Za-z_$][\w$.]*\s*[,)]|[A-Za-z_$][\w$]*\s*\+)/.test(
+        literalForm,
+      ) ||
+      /(?:require|import)\(\s*[A-Za-z_$][\w$.[\]]*/.test(literalForm)
+    )
       uncertain.push(`${rel}: computed require/import specifier`)
+    if (/(?:readFileSync|readFile)\(\s*(?!["']|path\.join)[A-Za-z_$]/.test(literalForm))
+      uncertain.push(`${rel}: variable-backed file read`)
+    if (/(?:readFileSync|readFile)\(\s*`/.test(literalForm))
+      uncertain.push(`${rel}: computed file read`)
     for (const [spec, kind] of specs) {
-      // Module specifiers must be relative; fixture loads may name a bare relative file
-      // (path.join(__dirname, "expected.json")) which resolves beside the importing file.
-      if (!spec.startsWith(".") && kind !== "fixture-load") continue
-      const effectiveSpec = spec.startsWith(".") ? spec : `./${spec}`
-      const baseRel = path.posix.normalize(path.posix.join(path.posix.dirname(rel), effectiveSpec))
+      const isFixture = kind.startsWith("fixture")
+      // Bare module specifiers (node:, package names) are not tree inputs. Fixture loads are.
+      if (!spec.startsWith(".") && !isFixture) continue
+      let baseRel: string
+      if (kind === "fixture-dirname") {
+        baseRel = path.posix.normalize(path.posix.join(path.posix.dirname(rel), spec))
+      } else if (kind === "fixture-cwd") {
+        // Process-cwd relative: the workload cwd is the tree root.
+        baseRel = path.posix.normalize(spec.replace(/^\.\//, ""))
+      } else {
+        const effectiveSpec = spec.startsWith(".") ? spec : `./${spec}`
+        baseRel = path.posix.normalize(path.posix.join(path.posix.dirname(rel), effectiveSpec))
+      }
+      if (path.posix.isAbsolute(baseRel) || path.isAbsolute(spec)) {
+        // Absolute paths outside the tree (e.g. a disposable writable control in tmp) are not
+        // acceptance inputs; skip them rather than refusing. Tree-escaping RELATIVE loads refuse.
+        continue
+      }
+      if (baseRel.startsWith("../") || baseRel === "..") {
+        uncertain.push(`${rel}: '${spec}' resolves outside the tree`)
+        continue
+      }
       let resolved: string | undefined
       for (const ext of exts) {
         const cand = ext === "" ? baseRel : `${baseRel}${ext}`
@@ -1101,7 +1140,26 @@ export async function runIndependentVerification(
   }
   // Runner configuration coverage: package.json (and tsconfig variants) in either tree are
   // acceptance inputs. When present they must be frozen as runner-config; omission refuses.
-  for (const rel of ["package.json", "tsconfig.json", "tsconfig.base.json"]) {
+  // Config files NAMED BY THE ACTUAL COMMAND (e.g. --config jest.config.cjs) are covered too.
+  const commandNamedConfigs = new Set<string>()
+  for (const plan of plansAll) {
+    const tokens = plan.command ?? []
+    for (let i = 0; i < tokens.length; i += 1) {
+      const token = tokens[i]!
+      if (token === "--config" && tokens[i + 1] !== undefined)
+        commandNamedConfigs.add(tokens[i + 1]!)
+      else if (token.startsWith("--config="))
+        commandNamedConfigs.add(token.slice("--config=".length))
+      else if (/(?:^|\/)[^/\s]+\.(?:config\.[cm]?[jt]sx?|json)$/.test(token))
+        commandNamedConfigs.add(token)
+    }
+  }
+  for (const rel of new Set([
+    "package.json",
+    "tsconfig.json",
+    "tsconfig.base.json",
+    ...commandNamedConfigs,
+  ])) {
     const inBase = existsSync(path.join(input.baseDir, rel))
     const inCandidate = existsSync(path.join(input.candidateDir, rel))
     if ((inBase || inCandidate) && frozenRoles[rel] !== "runner-config") {

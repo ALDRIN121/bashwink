@@ -303,22 +303,30 @@ test("R3-002: a literal dynamic import with no frozen role refuses before dispat
   }
 })
 
-test("R3-002: a changed file-loaded fixture with unchanged implementation cannot pass", async () => {
+test("R3-002: a changed file-loaded fixture with identical implementation bytes cannot pass", async () => {
+  // Identical implementation in both trees; the base assertion FAILS against the base fixture and
+  // would PASS in the candidate only because the expected-value fixture changed 1 -> 0.
   const body =
-    'const fs=require("node:fs"),path=require("node:path"),{test}=require("node:test");\n' +
-    'test("fixture",()=>require("node:assert/strict").equal(fs.readFileSync(path.join(__dirname,"expected.json"),"utf8"),"1\\n"))\n'
+    'const fs=require("node:fs");\n' +
+    'const {test}=require("node:test");\n' +
+    'test("fixture",()=>require("node:assert/strict").equal(fs.readFileSync("expected.json","utf8"),"0\\n"))\n'
   const f = fixture({
     mutate: ({ baseDir, candidateDir }) => {
       writeFileSync(path.join(baseDir, "a.test.cjs"), body)
       writeFileSync(path.join(candidateDir, "a.test.cjs"), body)
       writeFileSync(path.join(baseDir, "expected.json"), "1\n")
       writeFileSync(path.join(candidateDir, "expected.json"), "0\n")
+      // Identical implementation bytes in both trees (value.cjs is NOT changed here).
+      writeFileSync(
+        path.join(candidateDir, "value.cjs"),
+        readFileSync(path.join(baseDir, "value.cjs")),
+      )
     },
   })
   try {
-    // Freeze the mutated test body itself (digest + role) so the operative refusal is the
-    // unfrozen file-loaded fixture, not test-body drift. Recompute the tree digest over the
-    // mutated base tree so base identity also holds.
+    // Recompute the baseline AFTER preparing the test body so unrelated drift cannot mask the
+    // fixture-coverage refusal: freeze the mutated test body, keep the rest of the surface, and
+    // recompute the tree digest over the mutated base tree. expected.json stays UNFROZEN.
     const files = { ...(f.baseline["files"] as Record<string, Record<string, string>>) }
     files["a.test.cjs"] = { digest: sha(body), role: "test" }
     const withMutatedTest = {
@@ -329,7 +337,105 @@ test("R3-002: a changed file-loaded fixture with unchanged implementation cannot
     writeFileSync(f.baselineFile, JSON.stringify(withMutatedTest) + "\n")
     const { report } = await run(f)
     assert.equal(report.verdict, "unverified", JSON.stringify(report.findings))
-    assert.match(report.findings.join(" "), /expected\.json|no frozen role|closure is uncertain/)
+    assert.match(report.findings.join(" "), /expected\.json|no frozen role/)
+    assert.deepEqual(report.comparisons ?? [], [])
+  } finally {
+    f.cleanup()
+  }
+})
+
+test("R3-002: cwd-relative fixture reads in nested tests resolve to the frozen input", async () => {
+  const body =
+    'const fs=require("node:fs");\n' +
+    'const {test}=require("node:test");\n' +
+    'test("nested",()=>require("node:assert/strict").equal(fs.readFileSync("nested/expected.json","utf8"),"1\\n"))\n'
+  const f = fixture({
+    mutate: ({ baseDir, candidateDir }) => {
+      for (const dir of [baseDir, candidateDir]) {
+        writeFileSync(path.join(dir, "a.test.cjs"), body)
+        mkdirSync(path.join(dir, "nested"), { recursive: true })
+        writeFileSync(path.join(dir, "nested", "expected.json"), "1\n")
+      }
+    },
+  })
+  try {
+    const files = { ...(f.baseline["files"] as Record<string, Record<string, string>>) }
+    files["a.test.cjs"] = { digest: sha(body), role: "test" }
+    files["nested/expected.json"] = { digest: sha("1\n"), role: "fixture" }
+    const complete = {
+      ...f.baseline,
+      files,
+      protected: [...(f.baseline["protected"] as string[]), "nested/expected.json"],
+      treeDigest: captureWorkspaceTreeDigest(f.baseDir).digest,
+    }
+    writeFileSync(f.baselineFile, JSON.stringify(complete) + "\n")
+    const { report } = await run(f)
+    // The fixture IS frozen, so coverage holds; the verdict follows the comparison (base and
+    // candidate both read "1", implementation differs value 0->1 is not asserted here).
+    assert.notEqual(report.verdict, "pass", JSON.stringify(report.findings))
+    assert.doesNotMatch(report.findings.join(" "), /no frozen role: nested\/expected\.json/)
+  } finally {
+    f.cleanup()
+  }
+})
+
+test("R3-002: variable-backed file reads refuse before dispatch", async () => {
+  const body =
+    'const fs=require("node:fs");\n' +
+    'const name="expected.json";\n' +
+    'const {test}=require("node:test");\n' +
+    'test("var",()=>require("node:assert/strict").ok(fs.readFileSync(name,"utf8").length>0))\n'
+  const f = fixture({
+    mutate: ({ baseDir, candidateDir }) => {
+      writeFileSync(path.join(baseDir, "a.test.cjs"), body)
+      writeFileSync(path.join(candidateDir, "a.test.cjs"), body)
+    },
+  })
+  try {
+    const files = { ...(f.baseline["files"] as Record<string, Record<string, string>>) }
+    files["a.test.cjs"] = { digest: sha(body), role: "test" }
+    writeFileSync(
+      f.baselineFile,
+      JSON.stringify({
+        ...f.baseline,
+        files,
+        treeDigest: captureWorkspaceTreeDigest(f.baseDir).digest,
+      }) + "\n",
+    )
+    const { report } = await run(f)
+    assert.equal(report.verdict, "unverified", JSON.stringify(report.findings))
+    assert.match(report.findings.join(" "), /closure is uncertain|variable-backed/)
+    assert.deepEqual(report.comparisons ?? [], [])
+  } finally {
+    f.cleanup()
+  }
+})
+
+test("R3-002: computed module references refuse before dispatch", async () => {
+  const body =
+    'const name="./helper.cjs";\n' +
+    'const {test}=require("node:test");\n' +
+    'test("computed",()=>require("node:assert/strict").equal(require(name),1))\n'
+  const f = fixture({
+    mutate: ({ baseDir, candidateDir }) => {
+      writeFileSync(path.join(baseDir, "a.test.cjs"), body)
+      writeFileSync(path.join(candidateDir, "a.test.cjs"), body)
+    },
+  })
+  try {
+    const files = { ...(f.baseline["files"] as Record<string, Record<string, string>>) }
+    files["a.test.cjs"] = { digest: sha(body), role: "test" }
+    writeFileSync(
+      f.baselineFile,
+      JSON.stringify({
+        ...f.baseline,
+        files,
+        treeDigest: captureWorkspaceTreeDigest(f.baseDir).digest,
+      }) + "\n",
+    )
+    const { report } = await run(f)
+    assert.equal(report.verdict, "unverified", JSON.stringify(report.findings))
+    assert.match(report.findings.join(" "), /closure is uncertain|computed/)
     assert.deepEqual(report.comparisons ?? [], [])
   } finally {
     f.cleanup()

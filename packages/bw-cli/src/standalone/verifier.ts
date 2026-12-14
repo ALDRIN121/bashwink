@@ -26,6 +26,7 @@ import { captureWorkspaceTreeDigest } from "./workspace-digest.ts"
 import { compareVerificationTrees, type ComparisonClassification } from "./verification-plan.ts"
 import {
   planToComparisons,
+  validateCheckPlanIntegrity,
   verifyCheckPlan,
   type CheckPlan,
 } from "./check-plan.ts"
@@ -641,6 +642,11 @@ export async function runIndependentVerification(
     if (input.checkPlan.contractRevision !== input.contract.revision) {
       preflight.push("check plan was built for a different contract revision")
     }
+    // R3-003 (round-3): the plan itself must be the approved plan — membership,
+    // commands, provenance, pins and complete accounting — validated BEFORE any
+    // dispatch so a substituted or malformed plan can never run.
+    const integrity = validateCheckPlanIntegrity(input.checkPlan, input.contract)
+    for (const finding of integrity.findings) preflight.push(`check plan: ${finding}`)
     for (const tree of [input.baseDir, input.candidateDir]) {
       const drift = verifyCheckPlan(input.checkPlan, tree)
       for (const finding of drift.findings) preflight.push(`check plan (${tree}): ${finding}`)
@@ -800,9 +806,7 @@ export async function runIndependentVerification(
           `the sealed evidence range contains no entry attributable to run '${rb.runId}'`,
         )
       } else if (!attribution.anchor) {
-        preflight.push(
-          `the sealed evidence range contains no proof anchor for run '${rb.runId}'`,
-        )
+        preflight.push(`the sealed evidence range contains no proof anchor for run '${rb.runId}'`)
       }
     }
   }

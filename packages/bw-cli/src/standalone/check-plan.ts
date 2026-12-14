@@ -279,6 +279,135 @@ export function verifyCheckPlan(
   return { ok: findings.length === 0, findings }
 }
 
+/**
+ * R3-003 (round-3): structural + contract-membership validation of a runtime
+ * check plan, BEFORE any dispatch. `verifyCheckPlan` proves the pinned bytes
+ * still match the tree; this proves the PLAN itself is the approved plan — a
+ * substituted command with unchanged file pins, an undeclared criterion, a
+ * malformed spec or incomplete accounting is rejected by name.
+ */
+export function validateCheckPlanIntegrity(
+  plan: CheckPlan,
+  contract: TaskContract,
+): { readonly ok: boolean; readonly findings: readonly string[] } {
+  const findings: string[] = []
+  const asRecord = plan as unknown as Record<string, unknown>
+  if (asRecord["version"] !== 1) findings.push("check plan has an unsupported version")
+  if (!Array.isArray(asRecord["checks"])) findings.push("check plan has no checks array")
+  if (!Array.isArray(asRecord["missing"])) findings.push("check plan has no missing array")
+  if (plan.contractId !== contract.id) {
+    findings.push(`check plan targets contract '${String(plan.contractId)}', not '${contract.id}'`)
+  }
+  if (plan.contractRevision !== contract.revision) {
+    findings.push(
+      `check plan targets revision ${String(plan.contractRevision)}, not ${contract.revision}`,
+    )
+  }
+  const criteria = new Map(contract.criteria.map((c) => [c.id, c]))
+  const normalize = (s: string): string => s.replace(/\s+/g, " ").trim()
+  const seen = new Set<string>()
+  for (const [index, check] of (Array.isArray(plan.checks) ? plan.checks : []).entries()) {
+    const where = `check[${index}]`
+    if (typeof check !== "object" || check === null) {
+      findings.push(`${where} is not an object`)
+      continue
+    }
+    const spec = check as Partial<CheckSpec> & { readonly criterionId?: unknown }
+    const checkCriterionId =
+      typeof spec.criterionId === "string" ? spec.criterionId : String(spec.criterionId)
+    const criterion = criteria.get(checkCriterionId)
+    if (criterion === undefined) {
+      findings.push(
+        `${where} names criterion '${checkCriterionId}' that the contract does not declare`,
+      )
+      continue
+    }
+    if (seen.has(checkCriterionId)) {
+      findings.push(
+        `${where} repeats criterion '${checkCriterionId}'; an ambiguous plan cannot run`,
+      )
+    }
+    seen.add(checkCriterionId)
+    const command = Array.isArray(spec.command) ? (spec.command as unknown[]) : []
+    if (
+      command.length === 0 ||
+      command.some((t) => typeof t !== "string" || (t as string).trim() === "")
+    ) {
+      findings.push(`${where} ('${checkCriterionId}') has a malformed command`)
+      continue
+    }
+    const commandTokens = command as string[]
+    const declared = normalize(String(criterion.command ?? ""))
+    const planned = normalize(commandTokens.join(" "))
+    if (declared !== "" && planned !== declared) {
+      findings.push(
+        `${where} ('${checkCriterionId}') runs '${planned}' but the approved criterion declares '${declared}'`,
+      )
+    }
+    if (spec.checkId !== declared && spec.checkId !== planned) {
+      findings.push(
+        `${where} ('${checkCriterionId}') checkId does not identify the declared command`,
+      )
+    }
+    if (!["existing", "generated", "independent", "manual"].includes(String(spec.provenance))) {
+      findings.push(
+        `${where} ('${checkCriterionId}') has unknown provenance '${String(spec.provenance)}'`,
+      )
+    }
+    const testPaths = Array.isArray(spec.testPaths) ? (spec.testPaths as unknown[]) : []
+    if (testPaths.length === 0) {
+      findings.push(`${where} ('${checkCriterionId}') pins no test files`)
+    } else {
+      for (const p of testPaths) {
+        if (typeof p !== "string" || p.trim() === "" || p.startsWith("/") || p.includes("..")) {
+          findings.push(`${where} ('${checkCriterionId}') pins an unsafe test path '${String(p)}'`)
+          continue
+        }
+        if (!commandTokens.some((token) => normalize(token) === normalize(p))) {
+          findings.push(
+            `${where} ('${checkCriterionId}') pins '${p}', which the declared command does not exercise`,
+          )
+        }
+      }
+    }
+    if (typeof spec.testHash !== "string" || !/^[a-f0-9]{64}$/.test(spec.testHash)) {
+      findings.push(`${where} ('${checkCriterionId}') has no valid test-byte digest`)
+    }
+    const caseIds = spec.caseIds
+    if (
+      !Array.isArray(caseIds) ||
+      (caseIds as unknown[]).some((c) => typeof c !== "string" || (c as string).trim() === "")
+    ) {
+      findings.push(`${where} ('${checkCriterionId}') declares malformed expected case identities`)
+    }
+  }
+  // Complete accounting: every required criterion is either checked or
+  // named as missing with a reason — silence is not accounting.
+  const missingIds = new Set<string>()
+  for (const [index, miss] of (Array.isArray(plan.missing) ? plan.missing : []).entries()) {
+    if (typeof miss !== "object" || miss === null) {
+      findings.push(`missing[${index}] is not an object`)
+      continue
+    }
+    const m = miss as { readonly criterionId?: unknown; readonly reason?: unknown }
+    const mid = typeof m.criterionId === "string" ? m.criterionId : String(m.criterionId)
+    if (typeof m.reason !== "string" || m.reason.trim() === "") {
+      findings.push(`missing[${index}] names no reason`)
+    }
+    if (!criteria.has(mid)) {
+      findings.push(`missing[${index}] names criterion '${mid}' that the contract does not declare`)
+    }
+    missingIds.add(mid)
+  }
+  for (const criterion of contract.criteria) {
+    if (criterion.required === false) continue
+    if (!seen.has(criterion.id) && !missingIds.has(criterion.id)) {
+      findings.push(`required criterion '${criterion.id}' is neither checked nor named missing`)
+    }
+  }
+  return { ok: findings.length === 0, findings }
+}
+
 /** Comparison inputs for the verifier, in the shape it already consumes. */
 export function planToComparisons(
   plan: CheckPlan,

@@ -62,7 +62,6 @@ import {
   isWorkspaceTrusted,
   loadRunRecord,
   listRunRecords,
-  evidenceRangeOf,
   evidencePrefixDigestAt,
   loadWorkspacePermissions,
   nextPermissionMode,

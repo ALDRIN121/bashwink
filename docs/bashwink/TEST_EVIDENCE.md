@@ -2503,6 +2503,33 @@ nine IDs carry tightened acceptance requirements. Implemented this round:
   077 acceptance evidence, install/independence/e2e rerun on the final HEAD, and the
   final independent review.
 
+## 2026-12-14 — round-3 fixes: freeze CLI, sealed-run binding, plan integrity (HEAD `004cd1b`+)
+
+Round 3 kept all nine IDs open but accepted the R3-001 interim safeguard and named
+concrete defects. Implemented:
+
+- **R3-002 installed freeze bug**: `proof freeze <dir>` resolved the ACTION WORD as
+  the directory (`<cwd>/freeze`). Positional `<dir>` parsing fixed; tracked installed
+  CLI test asserts reported dir, frozen hashes == base tree, protected list and
+  missing-declared-file refusal.
+- **R3-004 seal validation**: bound-run selection now validates the sealed proof with
+  `verifyProofPack` plus contract revision, final tree digest and prefix-at-count
+  evidence range (appends past the sealed prefix stay valid). A marker field by name
+  is no longer attribution. Two valid matches are refused as ambiguous unless
+  `--run <id>` names one; the successor suite exercises both via the installed binary.
+- **R3-003 plan integrity**: `validateCheckPlanIntegrity` rejects undeclared
+  criteria, substituted commands with unchanged pins, malformed specs, unsafe pins,
+  bad digests, duplicate criteria, empty missing-reasons and incomplete accounting
+  BEFORE dispatch; wired into verifier preflight with tracked negative controls.
+- **Successor suite 11/11** (marker-only proof refused, ambiguity refused, explicit
+  `--run` path, plus the previous eight).
+- **Gate**: standalone **322/322** (0 skipped); typecheck + lint clean; real profile
+  trust digest `44530c09a6983680` unchanged.
+
+Still open: BW-095 generated-test production path and installed CSV PTY (R3-003/R3-008),
+R3-001 genuine enforcement (T062-01), remaining ticket evidence, install/independence/e2e
+on the final revision, and the final review.
+
 ## 2026-12-14 — R3-009 installed successor suite (HEAD `8d35e59`, build `0b11adb5…`)
 
 `scripts/standalone/audit-successor-v2.mjs` (`npm run test:standalone:successor`)

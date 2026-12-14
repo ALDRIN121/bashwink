@@ -12,6 +12,7 @@ import {
   buildCheckPlan,
   planToComparisons,
   registerGeneratedCheck,
+  validateCheckPlanIntegrity,
   verifyCheckPlan,
 } from "../../src/standalone/check-plan.ts"
 import { compareVerificationTrees } from "../../src/standalone/verification-plan.ts"
@@ -320,6 +321,88 @@ test("boom", () => {
     assert.equal(
       readFileSync(path.join(baseDir, "throws.test.cjs"), "utf8").includes("explode"),
       true,
+    )
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("R3-003: plan integrity rejects substitution, undeclared criteria and incomplete accounting", () => {
+  const root = mkdtempSync(path.join(tmpdir(), "bw-plan-integrity-"))
+  try {
+    const dirs = paths({ BASHWINK_HOME: path.join(root, "profile") })
+    const tree = path.join(root, "ws")
+    mkdirSync(tree, { recursive: true })
+    writeFileSync(path.join(tree, "example.test.cjs"), 'require("node:test")("example",()=>{})\n')
+    createStandaloneContract(dirs.data, tree, {
+      objective: "Plan integrity",
+      allowedPaths: ["example.test.cjs", "value.cjs"],
+      criteria: [
+        { id: "example", statement: "example passes", command: "node --test example.test.cjs" },
+        { id: "second", statement: "second passes", command: "node --test example.test.cjs" },
+      ],
+    })
+    const contract = approveActiveContract(dirs.data, tree, "fixture")
+    const plan = buildCheckPlan({ contract, treeDir: tree })
+    const integrity = validateCheckPlanIntegrity(plan, contract)
+    assert.ok(integrity.ok, JSON.stringify(integrity.findings))
+
+    // Substituted command with UNCHANGED file pins.
+    const substituted: typeof plan = {
+      ...plan,
+      checks: plan.checks.map((c) =>
+        c.criterionId === "example"
+          ? {
+              ...c,
+              command: ["node", "--test", "example.test.cjs", "--test-name-pattern", "nothing"],
+            }
+          : c,
+      ),
+    }
+    const sub = validateCheckPlanIntegrity(substituted, contract)
+    assert.ok(!sub.ok)
+    assert.ok(
+      sub.findings.some((f) => /declares/.test(f) || /checkId/.test(f)),
+      JSON.stringify(sub.findings),
+    )
+
+    // Undeclared criterion.
+    const undeclared: typeof plan = {
+      ...plan,
+      checks: [...plan.checks, { ...plan.checks[0]!, criterionId: "ghost" }],
+    }
+    const ghost = validateCheckPlanIntegrity(undeclared, contract)
+    assert.ok(!ghost.ok)
+    assert.ok(
+      ghost.findings.some((f) => /does not declare/.test(f)),
+      JSON.stringify(ghost.findings),
+    )
+
+    // Incomplete accounting: drop the "second" check and its missing entry.
+    const incomplete: typeof plan = {
+      ...plan,
+      checks: plan.checks.filter((c) => c.criterionId !== "second"),
+      missing: plan.missing.filter((m) => m.criterionId !== "second"),
+    }
+    const inc = validateCheckPlanIntegrity(incomplete, contract)
+    assert.ok(!inc.ok)
+    assert.ok(
+      inc.findings.some((f) => /neither checked nor named missing/.test(f)),
+      JSON.stringify(inc.findings),
+    )
+
+    // Malformed plan (no checks array).
+    const malformed = {
+      version: 1,
+      contractId: contract.id,
+      contractRevision: contract.revision,
+      missing: [],
+    } as never
+    const bad = validateCheckPlanIntegrity(malformed, contract)
+    assert.ok(!bad.ok)
+    assert.ok(
+      bad.findings.some((f) => /no checks array/.test(f)),
+      JSON.stringify(bad.findings),
     )
   } finally {
     rmSync(root, { recursive: true, force: true })

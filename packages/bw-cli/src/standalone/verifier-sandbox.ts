@@ -135,6 +135,14 @@ export function probeEnforcement(
      * control can fail; production never sets it.
      */
     readonly negativeControlUsesRealPath?: boolean
+    /**
+     * The policy file the comparison will actually run under. When supplied, the probe exercises
+     * THESE bytes and digests them, so `policyDigest` attests the policy in force rather than an
+     * equivalent one built beside it. Without this, a digest can attest a policy nobody runs.
+     */
+    readonly policyPath?: string
+    /** The disposable canary the policy names. Required with `policyPath`. */
+    readonly canary?: { readonly protectedFile: string; readonly scratchFile: string }
   } = {},
 ): EnforcementEvidence {
   const platform = options.forcePlatform ?? process.platform
@@ -159,25 +167,32 @@ export function probeEnforcement(
   if (platform !== "darwin") return fail("unsupported-platform")
   if (!existsSync(launcher)) return fail("launcher-missing")
 
+  const owned = options.canary === undefined
   let dir: string
   try {
-    dir = mkdtempSync(path.join(tmpdir(), "bw-verifier-policy-"))
+    dir = owned
+      ? mkdtempSync(path.join(tmpdir(), "bw-verifier-policy-"))
+      : path.dirname(options.canary!.protectedFile)
   } catch {
     return fail("policy-unwritable")
   }
 
   const checks: EnforcementCheck[] = []
   try {
-    const protectedFile = path.join(dir, "author-evidence.jsonl")
-    const scratchFile = path.join(dir, "scratch.txt")
+    const protectedFile = owned
+      ? path.join(dir, "author-evidence.jsonl")
+      : options.canary!.protectedFile
+    const scratchFile = owned ? path.join(dir, "scratch.txt") : options.canary!.scratchFile
     writeFileSync(protectedFile, "original\n")
     const canonical = canonicalPolicyPath(protectedFile)
     if (!canonical.resolved) return fail("policy-unwritable")
 
-    const policyPath = path.join(dir, "policy.sb")
-    const policy = buildPolicy([canonical.path])
+    const policyPath = options.policyPath ?? path.join(dir, "policy.sb")
+    let policy: string
     try {
-      writeFileSync(policyPath, policy)
+      if (options.policyPath === undefined) writeFileSync(policyPath, buildPolicy([canonical.path]))
+      // Digest what is on disk: the bytes the comparison is governed by.
+      policy = readFileSync(policyPath, "utf8")
     } catch {
       return fail("policy-unwritable")
     }
@@ -295,7 +310,10 @@ export function probeEnforcement(
       checks,
     }
   } finally {
-    rmSync(dir, { recursive: true, force: true })
+    if (owned) rmSync(dir, { recursive: true, force: true })
+    else
+      for (const f of [options.canary!.protectedFile, options.canary!.scratchFile])
+        rmSync(f, { force: true })
   }
 }
 

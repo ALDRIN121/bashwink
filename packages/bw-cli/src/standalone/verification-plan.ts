@@ -40,6 +40,7 @@ import path from "node:path"
 import { localCommandBackend, runWithBackend, type BackendResult } from "./execution-backend.ts"
 import {
   buildPolicy,
+  canonicalPolicyPath,
   probeEnforcement,
   restrictedVerifierBackend,
   verifyPolicyTargets,
@@ -577,15 +578,26 @@ export async function compareVerificationTrees(
         ...targets.problems,
       ])
     }
+    // One policy file governs the comparison AND the probe. A disposable canary is added to it so
+    // enforcement can be measured without aiming a write at the author's real artifacts. The digest
+    // therefore attests the bytes the comparison actually runs under (round 6).
     const policyPath = path.join(input.confinement.scratchDir, "verifier-confinement.sb")
+    const canary = {
+      protectedFile: path.join(input.confinement.scratchDir, "policy-canary.jsonl"),
+      scratchFile: path.join(input.confinement.scratchDir, "policy-scratch.txt"),
+    }
+    let evidence: EnforcementEvidence
     try {
-      writeFileSync(policyPath, buildPolicy(targets.canonical))
+      writeFileSync(
+        policyPath,
+        buildPolicy([...targets.canonical, canonicalPolicyPath(canary.protectedFile).path]),
+      )
+      evidence = probeEnforcement(targets.canonical, { policyPath, canary })
     } catch (error) {
       return refuse([
         `verifier confinement refused: policy could not be written (${String(error)})`,
       ])
     }
-    const evidence = probeEnforcement(targets.canonical)
     if (!evidence.enforced) {
       const failed = evidence.checks.filter((c) => !c.ok).map((c) => `${c.name}: ${c.detail}`)
       return refuse([
@@ -609,7 +621,14 @@ export async function compareVerificationTrees(
   const candidateRuns: TreeRunObservation[] = [candidate]
   for (let i = 1; i < repeats; i += 1) {
     candidateRuns.push(
-      await runOnce("candidate", input.candidateDir, input, `candidate#${i + 1}`, candidateDigest),
+      await runOnce(
+        "candidate",
+        input.candidateDir,
+        input,
+        `candidate#${i + 1}`,
+        candidateDigest,
+        confinement,
+      ),
     )
   }
 

@@ -2681,3 +2681,56 @@ request and tracking the snapshot issue separately. GitHub's connected integrati
 returned HTTP 403 `Resource not accessible by integration` for issue creation and
 comment creation. Neither was written, and #136 remains open. Balaji was informed
 of the results, remaining PR findings and access limitation by email.
+
+## 2026-12-14 — T062-01 exercised through an installed package
+
+Built `npm run build:standalone`: sha256 `c560f51033de8fb58829a0df69ff21248fea952d0253907ec5b19173e148c522`,
+50 TS sources, 0 runtime dependencies, Node 22.13.0. Installed into a disposable prefix
+(`npm install -g` with `--ignore-scripts`); the binary reports `bashwink 0.2.0-alpha.3`.
+
+### Enforcing red-to-green
+
+```
+bashwink proof verify-confined --base /tmp/t62-base --candidate /tmp/t62-cand --test calc.test.js
+```
+
+| Field | Value |
+| --- | --- |
+| revision | `28cffb8ede9efdb43379b807f6a0729a7cdf1e91` |
+| executable | `/tmp/t62-installed.nfwxQ4/bin/bashwink` |
+| os | darwin arm64 27.0.0 |
+| classification | `fixed` |
+| accepted | `true` |
+| enforced / reason | `True` / `enforced` |
+| policy digest | `b0b1c4cbaa187e58e9127bdbb1b10b4178f8079e40c6275d5abab9eb7699abd6` |
+| protected paths | `/private/tmp/t62-base/calc.test.js`, `/private/tmp/t62-cand/calc.test.js` |
+| base / candidate exit | `1` / `0` |
+
+| Check | Result | Detail |
+| --- | --- | --- |
+| `direct-write-denied` | ok | write refused by policy, fixture unchanged |
+| `child-write-denied` | ok | descendant write refused, fixture unchanged |
+| `reads-permitted` | ok | protected file readable |
+| `scratch-write-permitted` | ok | unprotected write allowed |
+| `negative-control-detects-mismatch` | ok | a mismatched policy is correctly reported as inert |
+
+Base fails an identified assertion on case `#1 - adds two numbers`; the candidate passes the same
+case with byte-identical test files in both trees, so this is a real red-to-green under the policy.
+
+### Refusal with zero dispatch
+
+```
+bashwink proof verify-confined ... --protect /tmp/does-not-exist.test.js
+```
+
+classification `inconclusive`, accepted `false`,
+base/candidate exit `None`/`None`, no `enforcement` field, process exit 1. Reasons:
+`verifier confinement refused: protected targets are not resolvable`; `protected target does not resolve: /tmp/does-not-exist.test.js`.
+
+### Two defects this exercise found
+
+- The first probe treated a non-zero exit as denial. A launcher that ignores `-f` exits 2, so the
+  probe reported protection while nothing was protected. The scripts now self-report `DENIED`/`WROTE`
+  and always exit 0; a broken launcher is inconclusive instead of reassuring.
+- A profile naming `/tmp` rather than `/private/tmp` is silently inert: exit 0, file written, no
+  error. Enforcement is never inferred from a profile file; the negative control catches this.

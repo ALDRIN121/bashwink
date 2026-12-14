@@ -120,6 +120,14 @@ export type ChildExecutor = (input: {
    */
   readonly reservationCallId: string | null
   /**
+   * R4-015: the validated isolated delegation brief for this child.
+   * Production executors MUST deliver this prompt (and no sibling brief) to
+   * the worker context. `null` only when the scheduler was invoked without
+   * delegation planning (direct scheduleChildren callers such as team run,
+   * which build their own per-child context from the envelope).
+   */
+  readonly brief: string | null
+  /**
    * BW-100: the run's message board (when wired). Executors read mentions via
    * `wakeupsFor` and post questions; the scheduler aborts a waiting child's
    * signal once a post mentions it, replacing idle polling with a wakeup.
@@ -416,6 +424,11 @@ export interface ScheduleOptions {
    */
   readonly board?: MessageBoard
   /**
+   * R4-015: per-child isolated briefs keyed by child id. When supplied, each
+   * executor invocation receives ONLY its own brief via `input.brief`.
+   */
+  readonly briefs?: ReadonlyMap<string, string>
+  /**
    * BW-101: live operator control. `shouldSchedule() === false` holds new
    * launches (pause); `cancelled` aborts in-flight children. Checked at the
    * launch gate and on every completion, so a pause issued mid-run takes
@@ -574,6 +587,7 @@ export async function scheduleChildren(
             branch,
             signal: controller.signal,
             reservationCallId,
+            brief: options.briefs?.get(envelope.id) ?? null,
             board: options.board ?? null,
           }),
           timed,

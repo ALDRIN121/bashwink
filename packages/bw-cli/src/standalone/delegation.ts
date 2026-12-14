@@ -16,7 +16,8 @@
  *  - a child whose budget cannot be reserved against the shared ledger.
  *
  * `runDelegated` is the production caller: plan → reserve (BW-097) →
- * schedule (BW-035) with each child's brief available to its executor.
+ * schedule (BW-035) with each child's brief delivered to its executor via
+ * `ChildExecutor` input (`brief`), never via a shared prompt blob.
  */
 
 import {
@@ -113,17 +114,27 @@ export function planDelegation(input: PlanDelegationInput): DelegationPlan {
     else valid.push(child)
   }
 
+  // R4-015: reject plans whose *aggregate* envelope budgets cannot fit the
+  // shared ledger (when one is supplied) BEFORE any dispatch. Planning is
+  // read-only against a snapshot of current usage; the scheduler's durable
+  // reservations remain the authority at launch. Children are admitted in
+  // declaration order; once the remaining pool cannot cover a child's full
+  // upper-bound reservation, that child (and any later child needing the
+  // same exhausted dimensions) is rejected at plan time — no speculative
+  // calls under insufficient budget.
+  const feasible = budgetFeasibleChildren(parent, valid, input.ledger, rejections)
+
   const serializations: DelegationPlan["serializations"][number][] = []
   const briefs: DelegationBrief[] = []
-  const mode: DelegationPlan["mode"] = valid.length > 1 ? "parallel" : "single"
+  const mode: DelegationPlan["mode"] = executionModeFor(feasible)
 
-  for (let i = 0; i < valid.length; i += 1) {
-    const envelope = valid[i]!
+  for (let i = 0; i < feasible.length; i += 1) {
+    const envelope = feasible[i]!
     const deps = new Set(envelope.dependsOn ?? [])
     let serializedAfter: string | undefined
     if (envelope.mode === "write") {
       for (let j = 0; j < i; j += 1) {
-        const earlier = valid[j]!
+        const earlier = feasible[j]!
         if (earlier.mode === "write" && writeScopesOverlap(envelope, earlier)) {
           serializedAfter = earlier.id
           deps.add(earlier.id)
@@ -157,7 +168,8 @@ export function planDelegation(input: PlanDelegationInput): DelegationPlan {
  * Production caller: plan, then schedule accepted children through the
  * BW-035 scheduler with the BW-097 ledger (reserve-before-dispatch) and the
  * BW-100 board. Rejected children return as `rejected` results — they never
- * reach an executor. Executors receive their brief via `briefFor`.
+ * reach an executor. Each executor invocation receives only its own child's
+ * brief via `ChildExecutor` input `brief` (R4-015).
  */
 export async function runDelegated(input: {
   readonly parent: ParentGrant
@@ -167,6 +179,8 @@ export async function runDelegated(input: {
   readonly board?: MessageBoard
   readonly executor: ChildExecutor
   readonly baseCommit?: string
+  /** R4-015: concurrent-writer ceiling (default 2, the coordinator hard cap). */
+  readonly maxWriters?: number
   /** BW-101 operator control propagated to the scheduler. */
   readonly console?: TeamConsole
 }): Promise<{ readonly plan: DelegationPlan; readonly results: readonly ChildResult[] }> {
@@ -184,8 +198,11 @@ export async function runDelegated(input: {
     const deps = depsById.get(c.id) ?? c.dependsOn
     return deps !== undefined ? { ...c, dependsOn: deps } : c
   })
+  const briefsById = new Map(plan.briefs.map((b) => [b.childId, b.prompt]))
   const scheduled = await scheduleChildren(planned, input.parent, {
     executor: input.executor,
+    briefs: briefsById,
+    maxWriters: input.maxWriters ?? 2,
     ...(input.repoDir !== undefined ? { repoDir: input.repoDir } : {}),
     ...(input.ledger !== undefined ? { ledger: input.ledger } : {}),
     ...(input.board !== undefined ? { board: input.board } : {}),
@@ -201,6 +218,74 @@ export async function runDelegated(input: {
     (c) => byId.get(c.id) ?? rejectedResults.find((r) => r.envelope.id === c.id)!,
   )
   return { plan, results }
+}
+
+/**
+ * R4-015: sequential feasibility against the shared ledger snapshot.
+ * Admits children in declaration order while their full envelope upper
+ * bounds fit the remaining pool (requests/tokens/cost). A child that does
+ * not fit is rejected with the exhausted dimensions named; later smaller
+ * children may still fit. Without a ledger, envelope validation against
+ * the parent grant is the only budget gate (scheduler reservations apply
+ * when a ledger is wired by the caller).
+ */
+function budgetFeasibleChildren(
+  _parent: ParentGrant,
+  valid: readonly ChildEnvelope[],
+  ledger: RunLedger | undefined,
+  rejections: DelegationPlan["rejections"][number][],
+): ChildEnvelope[] {
+  if (ledger === undefined) return [...valid]
+  const limits = ledger.snapshot().limits
+  const used = ledger.usage()
+  let requests = used.requests
+  let tokens = used.tokens
+  let costUsd = used.costUsd
+  const feasible: ChildEnvelope[] = []
+  for (const child of valid) {
+    const exhausted: string[] = []
+    if (limits.maxRequests >= 0 && requests + child.budget.maxRequests > limits.maxRequests)
+      exhausted.push(`requests (${requests}+${child.budget.maxRequests} > ${limits.maxRequests})`)
+    if (limits.maxTokens >= 0 && tokens + child.budget.maxTokens > limits.maxTokens)
+      exhausted.push(`tokens (${tokens}+${child.budget.maxTokens} > ${limits.maxTokens})`)
+    const childCost = child.budget.maxCostUsd ?? 0
+    if (limits.maxCostUsd >= 0 && costUsd + childCost > limits.maxCostUsd)
+      exhausted.push(`costUsd (${costUsd}+${childCost} > ${limits.maxCostUsd})`)
+    if (exhausted.length > 0) {
+      rejections.push({
+        childId: child.id,
+        reasons: [`insufficient shared budget at plan time: ${exhausted.join(", ")}`],
+      })
+      continue
+    }
+    requests += child.budget.maxRequests
+    tokens += child.budget.maxTokens
+    costUsd += childCost
+    feasible.push(child)
+  }
+  return feasible
+}
+
+/**
+ * R4-015: execution shape from ownership/dependencies, not mere count.
+ * `single` when at most one child can run; `parallel` when ≥2 children are
+ * feasible and at least two have non-overlapping ownership (disjoint write
+ * scopes or read-only), so real concurrency exists. Fully serialized chains
+ * report `single` honestly.
+ */
+function executionModeFor(children: readonly ChildEnvelope[]): DelegationPlan["mode"] {
+  if (children.length < 2) return "single"
+  for (let i = 0; i < children.length; i += 1) {
+    for (let j = i + 1; j < children.length; j += 1) {
+      const a = children[i]!
+      const b = children[j]!
+      if (a.mode === "write" && b.mode === "write" && writeScopesOverlap(a, b)) continue
+      // Dependency edge either way means these two cannot overlap.
+      if ((a.dependsOn ?? []).includes(b.id) || (b.dependsOn ?? []).includes(a.id)) continue
+      return "parallel"
+    }
+  }
+  return "single"
 }
 
 export type { ChildArtifact }

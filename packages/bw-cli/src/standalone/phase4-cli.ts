@@ -1051,18 +1051,32 @@ async function handleTeamDelegate(
       envelope: ChildEnvelope
       worktree: string | null
       branch: string | null
+      brief?: string | null
     }): Promise<ChildArtifact> => {
       if (spec.executor?.kind !== "shell")
         throw new Error("team delegate --run requires a shell executor in the spec")
+      if (input.brief === undefined || input.brief === null || input.brief.trim().length === 0)
+        throw new Error(
+          `delegation brief missing for child '${input.envelope.id}' — refusing to dispatch without its isolated prompt`,
+        )
+      // R4-015: the child's OWN brief is substituted as {{brief}} / env
+      // BASHWINK_CHILD_BRIEF. No sibling brief is ever in scope here.
+      const briefText = input.brief
       const subst = (s: string): string =>
         s
           .replaceAll("{{childId}}", input.envelope.id)
           .replaceAll("{{worktree}}", input.worktree ?? repoDir)
+          .replaceAll("{{brief}}", briefText)
+      const childEnv = {
+        ...scrubbedChildEnv(input.envelope),
+        BASHWINK_CHILD_BRIEF: briefText,
+        BASHWINK_CHILD_ID: input.envelope.id,
+      }
       const r = spawnSync(spec.executor.command, spec.executor.args.map(subst), {
         cwd: input.worktree ?? repoDir,
         encoding: "utf8",
         timeout: input.envelope.budget.timeoutMs,
-        env: scrubbedChildEnv(input.envelope),
+        env: childEnv,
       })
       // R4-010: observed paths vs pinned base + independently run checks.
       const changedPaths =
@@ -1090,6 +1104,7 @@ async function handleTeamDelegate(
         exitCode: r.status,
         changedPaths,
         testExitCode: artifact.testExitCode,
+        briefDigest: patchDigest(briefText),
       })
       return artifact
     }

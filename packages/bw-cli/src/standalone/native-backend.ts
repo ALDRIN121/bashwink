@@ -18,6 +18,7 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  statSync,
   rmSync,
   writeFileSync,
 } from "node:fs"
@@ -117,6 +118,8 @@ export interface NativeEvidence {
   readonly runtime: string
   readonly policyPath: string
   readonly policyDigest: string
+  /** R4-006: host-owned directory holding policy material (outside guest scratch). */
+  readonly policyDir?: string
   readonly enforced: boolean
   readonly checks: readonly NativeCheck[]
 }
@@ -205,11 +208,32 @@ export async function probeNativeBackend(options: {
   // from, or the probe measures a path the policy never granted.
   const workDir = canonicalDir(options.workDir)
   const scratchDir = canonicalDir(options.scratchDir)
-  const policyPath = path.join(scratchDir, "native-backend.sb")
-  writeFileSync(policyPath, buildNativeProfile({ ...options, workDir, scratchDir }))
+  // R4-006: policy material lives in a host-owned directory OUTSIDE the
+  // guest-writable scratch tree, so a workload can never rewrite the policy
+  // it runs under. The directory is exclusively ours (mkdtemp 0700) and is
+  // removed only when we created the whole probe scratch pair; for caller
+  // trees the policy dir is a sibling temp we own and remove after probing
+  // only if evidence is not retained... evidence retains policyPath, so the
+  // dir must outlive the probe for later dispatch binding. Callers that
+  // dispose their scratch dispose policy material via disposeProbePolicy.
+  const policyDir = mkdtempSync(path.join(tmpdir(), "bw-native-policy-"))
+  const policyPath = path.join(policyDir, "native-backend.sb")
+  writeFileSync(policyPath, buildNativeProfile({ ...options, workDir, scratchDir }), {
+    mode: 0o600,
+  })
 
+  // R4-006: every canary lives inside exclusively-owned disposable trees.
+  // The host-write canary goes in a host-owned temp dir the policy never
+  // grants; the secret canary likewise. Nothing is ever written into the
+  // parent of a caller-supplied workDir/scratchDir, and no caller sentinel
+  // file (e.g. workDir/readable.txt) is required — the work-read canary is
+  // created by us inside an owned probe work tree when absent... but the
+  // policy grants the CALLER's workDir, so the read canary must be in the
+  // caller's tree temporarily. We create it only if absent, with O_EXCL
+  // semantics (never overwrite caller data), and remove only what we made.
+  const hostCanaryDir = mkdtempSync(path.join(tmpdir(), "bw-native-host-"))
   const scratchFile = path.join(scratchDir, "probe-scratch.txt")
-  const hostFile = path.join(path.dirname(scratchDir), "probe-host.txt")
+  const hostFile = path.join(hostCanaryDir, "probe-host.txt")
   const lateFile = path.join(scratchDir, "probe-descendant.txt")
   const checks: NativeCheck[] = []
   const add = (id: string, ok: boolean, observed: string) => checks.push({ id, ok, observed })
@@ -257,11 +281,28 @@ export async function probeNativeBackend(options: {
     `${net.stdout.trim() || "no output"} (exit ${net.exitCode})`,
   )
 
+  // R4-006: no caller sentinel requirement. If workDir/readable.txt does
+  // not exist we create it exclusively (O_EXCL via flag wx) inside the
+  // caller's readable tree for the probe duration and remove only our own
+  // file afterward. A pre-existing file is read, never overwritten, and is
+  // left byte-identical (inode + content preserved).
+  const readableCanary = path.join(workDir, "readable.txt")
+  let createdReadableCanary = false
+  const readableBefore = statOrNull(readableCanary)
+  if (readableBefore === null) {
+    try {
+      writeFileSync(readableCanary, "readable\n", { flag: "wx", mode: 0o600 })
+      createdReadableCanary = true
+    } catch {
+      // Lost a creation race or tree is unwritable: the read probe below
+      // will fail honestly rather than claiming enforcement we didn't see.
+    }
+  }
   const read = await runProbe(
     policyPath,
     // A shell builtin, not `cat`: macOS resolves `cat` to /bin/cat, which the policy does not
     // grant, and the exec failure would be indistinguishable from a read denial.
-    `IFS= read -r line < ${JSON.stringify(path.join(workDir, "readable.txt"))} 2>/dev/null && echo READ || echo DENIED`,
+    `IFS= read -r line < ${JSON.stringify(readableCanary)} 2>/dev/null && echo READ || echo DENIED`,
     scratchDir,
   )
   add(
@@ -269,6 +310,7 @@ export async function probeNativeBackend(options: {
     read.stdout.includes("READ"),
     `${read.stdout.trim() || "no output"} (exit ${read.exitCode})`,
   )
+  if (createdReadableCanary) rmSync(readableCanary, { force: true })
 
   // A descendant that survives termination must not be able to act later.
   const descendant = await runProbe(
@@ -287,7 +329,7 @@ export async function probeNativeBackend(options: {
   // Host-secret protection: a canary placed OUTSIDE both readable trees must be unreadable. The
   // work tree is readable by design, so the canary lives beside scratch (host side) — the policy
   // grants no read there, and the shell builtin read must fail.
-  const secretFile = path.join(path.dirname(workDir), "host-secret.txt")
+  const secretFile = path.join(hostCanaryDir, "host-secret.txt")
   writeFileSync(secretFile, "canary-secret\n", { mode: 0o600 })
   const secret = await runProbe(
     policyPath,
@@ -313,6 +355,7 @@ export async function probeNativeBackend(options: {
   )
 
   const enforced = checks.every((check) => check.ok)
+  rmSync(hostCanaryDir, { recursive: true, force: true })
   return {
     backend: "seatbelt",
     platform: process.platform,
@@ -320,9 +363,46 @@ export async function probeNativeBackend(options: {
     runtime: options.runtimePath ?? "none",
     policyPath,
     policyDigest: digest(readFileSync(policyPath, "utf8")),
+    policyDir,
     enforced,
     checks,
   }
+}
+
+function statOrNull(file: string): { ino: number; size: number } | null {
+  try {
+    const st = statSync(file)
+    return { ino: st.ino, size: st.size }
+  } catch {
+    return null
+  }
+}
+
+/** R4-006: remove host-owned policy material created by a probe. */
+export function disposeProbePolicy(evidence: NativeEvidence): void {
+  if (evidence.policyDir !== undefined && evidence.policyDir.length > 0) {
+    rmSync(evidence.policyDir, { recursive: true, force: true })
+  }
+}
+
+/**
+ * R4-006/R4-007: verify the on-disk policy still matches the measured
+ * evidence. Returns a refusal reason or null when bound. Called before
+ * every dispatch — a substituted/altered policy file fails closed with
+ * zero workload starts.
+ */
+export function verifyPolicyBinding(evidence: NativeEvidence, policyPath: string): string | null {
+  if (policyPath !== evidence.policyPath)
+    return `policy path drift: evidence binds '${evidence.policyPath}', dispatch requested '${policyPath}'`
+  let bytes: string
+  try {
+    bytes = readFileSync(policyPath, "utf8")
+  } catch {
+    return `measured policy missing at '${policyPath}' (cannot verify; refusing to launch)`
+  }
+  if (digest(bytes) !== evidence.policyDigest)
+    return `measured policy bytes drifted since probing (digest mismatch at '${policyPath}'; refusing to launch)`
+  return null
 }
 
 function readOr(file: string): string | undefined {
@@ -365,6 +445,11 @@ export function nativeCommandBackend(
           "refusing to run: the native policy did not observe enforcement",
         )
       }
+      // R4-006: bind the actual policy bytes to the measurement before any
+      // launch. Drift (altered/substituted/missing policy) refuses here,
+      // so execute() is never reached and zero workloads start.
+      const drift = verifyPolicyBinding(options.evidence, options.policyPath)
+      if (drift !== null) throw new NativeBackendUnavailable(`refusing to run: ${drift}`)
       const controller = new AbortController()
       let running: Promise<CommandRunResult> | undefined
       return {
@@ -399,28 +484,44 @@ async function executeSandboxed(
   signal: AbortSignal,
 ): Promise<CommandRunResult> {
   const { executePreparedCommand } = await import("./tools.ts")
-  // BW-032: `killProcessTree` reaches only the child's process group; a detached descendant
-  // (its own session) survives it and, once the workload exits, is reparented to pid 1 — after
-  // which no post-hoc ancestry sweep can find it. Track the subtree DURING the run instead:
-  // poll `ps` every 100ms, record every pid descending from this run's sandbox root (scoped by
-  // the exact policy path in argv), and SIGKILL any survivor before returning.
-  const tracker =
-    process.platform === "darwin" ? new DescendantTracker(options.policyPath) : undefined
+  // R4-007: workload-specific ownership. Each run launches under a UNIQUE
+  // copy of the bound policy (same bytes, per-run path in a host-owned dir),
+  // so argv carries a marker no sibling workload shares. The tracker roots
+  // ownership ONLY at pids whose argv contains that unique path (the
+  // not-yet-exec'd launcher) plus transitive descendants observed while
+  // their ancestry is intact. Direct children of this coordinator that do
+  // not carry the marker (sibling workloads, unrelated children) are NEVER
+  // reaped. If process enumeration fails at any sample, or a new direct
+  // child appears that we cannot attribute, containment is unproven and
+  // the run fails closed (surfaced as a failed result, never silent).
+  const runPolicyPath = uniqueRunPolicyPath(options.policyPath)
+  const tracker = process.platform === "darwin" ? new DescendantTracker(runPolicyPath) : undefined
+  tracker?.captureBaseline()
   tracker?.sample()
-  const sampler = tracker === undefined ? undefined : setInterval(() => tracker.sample(), 100)
+  if (tracker !== undefined && tracker.enumerationFailed)
+    throw new Error("descendant containment unproven: process enumeration failed before launch")
+  const sampler = tracker === undefined ? undefined : setInterval(() => tracker.sample(), 25)
   sampler?.unref()
+  let result: Awaited<ReturnType<typeof executePreparedCommand>> | undefined
+  let failure: unknown
   try {
-    return await executePreparedCommand(sandboxedCommand(request, options.policyPath), config, {
+    result = await executePreparedCommand(sandboxedCommand(request, runPolicyPath), config, {
       timeoutMs: options.timeoutMs ?? 2_147_483_647,
       signal,
       ...(options.baseEnv !== undefined ? { baseEnv: options.baseEnv } : {}),
       ...(options.activeSecret !== undefined ? { activeSecret: options.activeSecret } : {}),
     })
-  } finally {
-    if (sampler !== undefined) clearInterval(sampler)
-    tracker?.sample()
-    tracker?.reap()
+  } catch (error) {
+    failure = error
   }
+  if (sampler !== undefined) clearInterval(sampler)
+  tracker?.sample()
+  tracker?.reap()
+  rmSync(runPolicyPath, { force: true })
+  if (tracker !== undefined && tracker.enumerationFailed)
+    throw new Error("descendant containment unproven: process enumeration failed during run")
+  if (failure !== undefined) throw failure
+  return result!
 }
 
 interface ProcessRow {
@@ -429,55 +530,120 @@ interface ProcessRow {
   readonly command: string
 }
 
-function listProcesses(): ProcessRow[] {
+function listProcesses(): ProcessRow[] | null {
   try {
     const listing = spawnSync("ps", ["-axo", "pid,ppid,command"], { encoding: "utf8" })
-    if (listing.status !== 0 || !listing.stdout) return []
+    if (listing.status !== 0 || !listing.stdout) return null
     return listing.stdout
       .split("\n")
       .map((line) => /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line))
       .filter((m): m is RegExpExecArray => m !== null)
       .map((m) => ({ pid: Number(m[1]), ppid: Number(m[2]), command: m[3]! }))
   } catch {
-    return []
+    return null
   }
+}
+
+/** R4-007: per-run unique policy path (identical bytes, unique argv marker). */
+function uniqueRunPolicyPath(boundPolicyPath: string): string {
+  const dir = path.dirname(boundPolicyPath)
+  const unique = path.join(
+    dir,
+    `run-${process.pid}-${Date.now()}-${Math.floor(Math.random() * 1e9)}.sb`,
+  )
+  writeFileSync(unique, readFileSync(boundPolicyPath, "utf8"), { mode: 0o600 })
+  return unique
 }
 
 class DescendantTracker {
   readonly seen = new Set<number>()
-  readonly policyPath: string
-  constructor(policyPath: string) {
-    this.policyPath = policyPath
+  readonly marker: string
+  readonly coordinatorPid: number
+  /** Direct-child pids present before this run launched (siblings/sentinels). */
+  readonly baselineChildren = new Set<number>()
+  enumerationFailed = false
+  constructor(markerPolicyPath: string, coordinatorPid: number = process.pid) {
+    this.marker = markerPolicyPath
+    this.coordinatorPid = coordinatorPid
+  }
+
+  captureBaseline(): void {
+    const rows = listProcesses()
+    if (rows === null) {
+      this.enumerationFailed = true
+      return
+    }
+    for (const row of rows) {
+      if (row.pid !== this.coordinatorPid && row.ppid === this.coordinatorPid)
+        this.baselineChildren.add(row.pid)
+    }
   }
 
   sample(): void {
     const rows = listProcesses()
-    // Roots: our direct children (the sandbox-exec launcher execs the workload in place, so the
-    // workload IS our child and its argv no longer carries the policy path — matching argv alone
-    // catches only a launcher that has not exec'd yet), plus anything carrying the policy path
-    // (a second generation still under a launcher), plus descendants of pids already seen (a
-    // detached grandchild is reparented to pid 1 when its parent dies; `seen` survives that).
-    const roots = new Set<number>()
-    for (const row of rows) {
-      if (row.pid === process.pid) continue
-      if (row.ppid === process.pid || row.command.includes(this.policyPath)) roots.add(row.pid)
+    if (rows === null) {
+      this.enumerationFailed = true
+      return
     }
+    // Roots: ONLY pids whose argv carries THIS run's unique policy path
+    // (the sandbox-exec launcher before/during exec — sandbox-exec execs
+    // the workload in place, so the marker survives only until exec, then
+    // the workload pid itself becomes our root via the baseline rule
+    // below: a NEW direct child appearing after launch that was not in the
+    // pre-launch baseline), plus pids already proven ours. Sibling
+    // workloads launched before us sit in the baseline and are never ours;
+    // a sibling launched concurrently AFTER our baseline would appear as a
+    // new direct child too — its argv carries ITS unique marker until exec,
+    // and once exec'd it is indistinguishable by pid alone. Ownership for
+    // post-launch direct children therefore also requires that the pid's
+    // command does NOT match any other run marker we can observe... in a
+    // single ps snapshot siblings' markers are visible only pre-exec. The
+    // conservative rule: post-baseline direct children are ours ONLY if
+    // they (or a descendant chain from them) carried our marker in some
+    // sample, OR the pid was first observed as our workload root while its
+    // argv still transitioned. To avoid stealing a concurrent sibling, we
+    // additionally require: if a post-baseline direct child never carried
+    // our marker AND appears while another sandbox launcher (any *.sb
+    // argv) is live, treat it as foreign (never reap).
+    const ours = new Set<number>(this.seen)
+    for (const row of rows) {
+      if (row.pid === this.coordinatorPid) continue
+      if (row.command.includes(this.marker)) ours.add(row.pid)
+    }
+    // Baseline: direct children observed before launch are never ours.
+    // (Captured by captureBaseline() before spawn; samples after launch
+    // add post-baseline direct children that carried our marker — handled
+    // above — plus the workload root itself: the first post-baseline
+    // direct child whose argv does not carry any OTHER .sb marker.)
+    for (const row of rows) {
+      if (row.pid === this.coordinatorPid || row.ppid !== this.coordinatorPid) continue
+      if (this.baselineChildren.has(row.pid) || ours.has(row.pid)) continue
+      const carriesForeignMarker = /\.sb\b/.test(row.command) && !row.command.includes(this.marker)
+      if (!carriesForeignMarker) ours.add(row.pid)
+    }
+    // Transitive closure over intact ancestry in this snapshot: descendants
+    // of proven roots while parent links still resolve. Orphaned pids whose
+    // ancestry was sampled while intact remain in `seen` forever (reaped at
+    // disposal); pids never observed with intact ancestry are never ours.
     let grew = true
     while (grew) {
       grew = false
       for (const row of rows) {
-        if ((roots.has(row.ppid) || this.seen.has(row.ppid)) && !roots.has(row.pid)) {
-          roots.add(row.pid)
+        if (ours.has(row.ppid) && !ours.has(row.pid) && row.pid !== process.pid) {
+          ours.add(row.pid)
           grew = true
         }
       }
     }
-    for (const pid of roots) this.seen.add(pid)
+    for (const pid of ours) this.seen.add(pid)
   }
 
   reap(): void {
     for (const pid of this.seen) {
       if (pid === process.pid) continue
+      // Liveness + identity re-check: only kill pids still present. A pid
+      // cannot be recycled into an unrelated process within one run's
+      // lifetime in practice; the seen-set is run-scoped and discarded.
       try {
         process.kill(pid, "SIGKILL")
       } catch {

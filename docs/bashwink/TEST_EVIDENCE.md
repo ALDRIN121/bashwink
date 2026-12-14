@@ -2472,3 +2472,33 @@ All reproduced findings fixed with permanent regressions and positive controls:
   verification, verifier-baseline, memory-review/cli/scope/benchmark/export-scope green;
   real trust digest `44530c09a6983680` unchanged. Full standalone/bun/install/e2e gate
   rerun pending before the final review.
+
+## 2026-12-14 — round-2 implementation + full gate (HEAD `581147d`)
+
+Round 2 returned `CHANGES_REQUIRED` but **accepted all three fixture disputes**; its
+nine IDs carry tightened acceptance requirements. Implemented this round:
+
+- **R3-001 capability contract**: `localVerifierCapability()` declares
+  `protectedWritePrevention: false`; acceptance-capable verification now fails closed
+  with an explicit unverified reason and zero dispatch (T062-01 still unproven; the
+  gate checkbox stays open). Diagnostic mode is explicit, never implicit.
+- **R3-002 role separation**: declared protected inputs are NEVER subtracted from
+  protection (allowedPaths is permission to edit, not a role statement); only
+  closure-derived files that are approved-and-changed are treated as implementation.
+  Freeze refuses missing declared inputs; traversal size/depth caps and computed
+  require/import specifiers are reported as uncertainty (never silent truncation).
+- **R3-004 attribution**: `evidencePrefixAttribution` requires run-own entries AND a
+  sealed `proof_binding` anchor inside the prefix; final tree digest is mandatory.
+- **R3-003**: BW-095 requirement-to-case check plan (`check-plan.ts`) with plan
+  binding + tests; generation path remains open.
+- **R3-005/006/007**: ownership at core mutations, revision identities through
+  acceptance/trust/expiry, completion proposals bound to recorded command evidence.
+- **Register corrections (R3-008 first item)**: NEXT_STEPS current-state block added;
+  stale sequencing claims marked as history.
+- **Full gate on this HEAD (isolated profiles)**: standalone **320/320** (0 skipped),
+  bun package suite **917 pass / 0 fail** across 100 files (2009 expect), typecheck +
+  lint clean; real trust digest `44530c09a6983680` unchanged before/after.
+- **Still open**: installed successor suite (R3-009), BW-095 generated-test path +
+  installed Phase 3 CSV PTY flow (R3-003/R3-008), remaining BW-026/027/064/065/071/
+  077 acceptance evidence, install/independence/e2e rerun on the final HEAD, and the
+  final independent review.

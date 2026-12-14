@@ -250,9 +250,19 @@ export class TeamConsole {
   private paused = false
   private cancelled = false
   readonly runId: string
+  /** BW-101: control listeners notified synchronously on every control change. */
+  private readonly listeners = new Set<(state: { paused: boolean; cancelled: boolean }) => void>()
 
   constructor(runId: string) {
     this.runId = runId
+  }
+
+  /** Subscribe to control changes (pause/resume/cancel propagation). */
+  onControl(listener: (state: { paused: boolean; cancelled: boolean }) => void): () => void {
+    this.listeners.add(listener)
+    return () => {
+      this.listeners.delete(listener)
+    }
   }
 
   /** Read-only projection; never mutates run state. */
@@ -288,7 +298,10 @@ export class TeamConsole {
     if (action === "pause") this.paused = true
     else if (action === "resume") this.paused = false
     else if (action === "cancel") this.cancelled = true
-    return { paused: this.paused, cancelled: this.cancelled }
+    const state = { paused: this.paused, cancelled: this.cancelled }
+    const listeners = Array.from(this.listeners)
+    for (const listener of listeners) listener(state)
+    return state
   }
 
   shouldSchedule(): boolean {

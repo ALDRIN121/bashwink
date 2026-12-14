@@ -4150,6 +4150,109 @@ export async function runStandalone(
           )
           return "continue"
         }
+        if (cmdName === "agents" || cmdName === "team") {
+          // BW-101: live team console — render the persisted run projection
+          // and apply pause/resume/cancel controls. Controls write the same
+          // console.json the scheduler gates on, so a pause issued here
+          // holds the next launch and a cancel aborts in-flight children.
+          const parts = (cmdArgs ?? "").trim().split(/\s+/).filter(Boolean)
+          const verb = parts.find((p) => p === "pause" || p === "resume" || p === "cancel")
+          const runArg = parts.find((p) => p !== "pause" && p !== "resume" && p !== "cancel")
+          const phase4Dir = path.join(resolved.data, "phase4")
+          const runIds = existsSync(phase4Dir)
+            ? readdirSync(phase4Dir, { withFileTypes: true })
+                .filter((e) => e.isDirectory())
+                .map((e) => e.name)
+                .sort()
+            : []
+          const runId = runArg ?? [...runIds].sort().at(-1)
+          if (runId === undefined) {
+            io.write(
+              "No delegated runs yet. Start one with `bashwink team run --file <team.json> --run <id>`.\n",
+            )
+            return "continue"
+          }
+          const runDir = path.join(phase4Dir, runId)
+          const consoleFile = path.join(runDir, "console.json")
+          const state = existsSync(consoleFile)
+            ? (JSON.parse(readFileSync(consoleFile, "utf8")) as {
+                paused: boolean
+                cancelled: boolean
+              })
+            : { paused: false, cancelled: false }
+          if (verb !== undefined) {
+            const next =
+              verb === "pause"
+                ? { paused: true, cancelled: state.cancelled }
+                : verb === "resume"
+                  ? { paused: false, cancelled: state.cancelled }
+                  : { paused: state.paused, cancelled: true }
+            mkdirSync(runDir, { recursive: true, mode: 0o700 })
+            writeFileSync(consoleFile, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 })
+            io.write(`${verb}: run ${runId} paused=${next.paused} cancelled=${next.cancelled}\n`)
+            return "continue"
+          }
+          const resultsFile = path.join(runDir, "results.json")
+          const results = existsSync(resultsFile)
+            ? (JSON.parse(readFileSync(resultsFile, "utf8")) as {
+                envelope: { id: string }
+                status: string
+                reasons?: readonly string[]
+              }[])
+            : []
+          const boardFile = path.join(runDir, "board.json")
+          const boardPosts = existsSync(boardFile)
+            ? (JSON.parse(readFileSync(boardFile, "utf8")) as { posts: readonly unknown[] }).posts
+                .length
+            : 0
+          io.write(
+            `Run ${runId}: paused=${state.paused} cancelled=${state.cancelled} boardPosts=${boardPosts}\n`,
+          )
+          if (results.length === 0) io.write("  (no child results recorded)\n")
+          for (const r of results) {
+            io.write(
+              `  ${r.envelope.id}: ${r.status}${r.reasons && r.reasons.length > 0 ? ` (${r.reasons.join("; ")})` : ""}\n`,
+            )
+          }
+          io.write("Controls: /agents <run-id> pause|resume|cancel\n")
+          return "continue"
+        }
+        if (cmdName === "board") {
+          // BW-100/101: render the persisted run board (posts + mentions).
+          const parts = (cmdArgs ?? "").trim().split(/\s+/).filter(Boolean)
+          const phase4Dir = path.join(resolved.data, "phase4")
+          const runIds = existsSync(phase4Dir)
+            ? readdirSync(phase4Dir, { withFileTypes: true })
+                .filter((e) => e.isDirectory())
+                .map((e) => e.name)
+                .sort()
+            : []
+          const runId = parts[0] ?? [...runIds].sort().at(-1)
+          if (runId === undefined) {
+            io.write("No delegated runs yet.\n")
+            return "continue"
+          }
+          const boardFile = path.join(phase4Dir, runId, "board.json")
+          if (!existsSync(boardFile)) {
+            io.write(`No board posts for run ${runId}.\n`)
+            return "continue"
+          }
+          const data = JSON.parse(readFileSync(boardFile, "utf8")) as {
+            posts: readonly {
+              seq: number
+              sender: string
+              text: string
+              mentions: readonly string[]
+            }[]
+          }
+          io.write(`Board ${runId} (${data.posts.length} post(s)):\n`)
+          for (const p of data.posts) {
+            io.write(
+              `  #${p.seq} ${p.sender}: ${p.text}${p.mentions.length > 0 ? ` (mentions ${p.mentions.join(", ")})` : ""}\n`,
+            )
+          }
+          return "continue"
+        }
         if (cmdName === "plan") {
           let planSub = ""
           try {

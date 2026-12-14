@@ -31,6 +31,7 @@ import {
 } from "./coordinator.ts"
 import type { RunLedger } from "./run-ledger.ts"
 import type { MessageBoard } from "./coordinator.ts"
+import type { TeamConsole } from "./phase4-audit.ts"
 
 export interface DelegationBrief {
   readonly childId: string
@@ -166,6 +167,8 @@ export async function runDelegated(input: {
   readonly board?: MessageBoard
   readonly executor: ChildExecutor
   readonly baseCommit?: string
+  /** BW-101 operator control propagated to the scheduler. */
+  readonly console?: TeamConsole
 }): Promise<{ readonly plan: DelegationPlan; readonly results: readonly ChildResult[] }> {
   const plan = planDelegation({
     parent: input.parent,
@@ -186,6 +189,7 @@ export async function runDelegated(input: {
     ...(input.repoDir !== undefined ? { repoDir: input.repoDir } : {}),
     ...(input.ledger !== undefined ? { ledger: input.ledger } : {}),
     ...(input.board !== undefined ? { board: input.board } : {}),
+    ...(input.console !== undefined ? { console: input.console } : {}),
     ...(input.baseCommit !== undefined ? { baseCommit: input.baseCommit } : {}),
   })
   const rejectedResults: ChildResult[] = plan.rejections.map((r) => {

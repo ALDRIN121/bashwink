@@ -49,7 +49,7 @@ export interface SlashCommandSpec {
   readonly name: string
   readonly aliases: readonly string[]
   readonly description: string
-  readonly category: "Session" | "Navigation" | "Model" | "Workspace" | "System"
+  readonly category: "Session" | "Navigation" | "Model" | "Workspace" | "System" | "Team"
   readonly shortcut?: string
   readonly argumentHint?: string
 }
@@ -106,6 +106,20 @@ export const SLASH_COMMANDS: readonly SlashCommandSpec[] = [
     aliases: [],
     description: "Inspect modified files & command outcomes in this session",
     category: "Navigation",
+  },
+  {
+    name: "agents",
+    aliases: ["team"],
+    description: "Show delegated run agents, budget and pause/cancel controls",
+    category: "Team",
+    argumentHint: "[run-id] [pause|resume|cancel]",
+  },
+  {
+    name: "board",
+    aliases: [],
+    description: "Show the run message board (posts, mentions, wakeups)",
+    category: "Team",
+    argumentHint: "[run-id]",
   },
   {
     name: "compact",

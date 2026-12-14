@@ -301,6 +301,7 @@ async function handleTeamRun(
     executor,
     ledger,
     board,
+    console: loadTeamConsole(ctx, runId),
   })
   const stateDir = phase4Dir(ctx.dataDir, runId)
   // BW-100: persist the board after the run so a later CLI invocation sees the
@@ -591,6 +592,22 @@ function openRunLedger(ctx: Phase4CliContext, runId: string): RunLedger {
   return RunLedger.create({ dir, runId, limits: DEFAULT_BUDGET })
 }
 
+/**
+ * BW-101: load the persisted operator console for a run (console.json written
+ * by `team console` and the `/agents` TUI verbs). Returns a live TeamConsole
+ * the scheduler gates on.
+ */
+function loadTeamConsole(ctx: Phase4CliContext, runId: string): TeamConsole {
+  const file = path.join(phase4Dir(ctx.dataDir, runId), "console.json")
+  const state = existsSync(file)
+    ? (readJsonFile(file) as { paused: boolean; cancelled: boolean })
+    : { paused: false, cancelled: false }
+  const teamConsole = new TeamConsole(runId)
+  if (state.paused) teamConsole.control("pause")
+  if (state.cancelled) teamConsole.control("cancel")
+  return teamConsole
+}
+
 function loadBudget(
   ctx: Phase4CliContext,
   runId: string,
@@ -678,6 +695,7 @@ async function handleTeamDelegate(
       ledger,
       board,
       executor,
+      console: loadTeamConsole(ctx, runId),
     })
     saveBoard(ctx, runId, board, boardMembers)
     const stateDir = phase4Dir(ctx.dataDir, runId)

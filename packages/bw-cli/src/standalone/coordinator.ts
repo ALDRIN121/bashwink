@@ -28,6 +28,7 @@ import { spawnSync } from "node:child_process"
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync } from "node:fs"
 import path from "node:path"
 import type { RunLedger } from "./run-ledger.ts"
+import type { TeamConsole } from "./phase4-audit.ts"
 
 export const MAX_WRITERS = 2
 export const MAX_CHILD_STEPS = 200
@@ -323,6 +324,13 @@ export interface ScheduleOptions {
    * child once its mention arrives. Optional.
    */
   readonly board?: MessageBoard
+  /**
+   * BW-101: live operator control. `shouldSchedule() === false` holds new
+   * launches (pause); `cancelled` aborts in-flight children. Checked at the
+   * launch gate and on every completion, so a pause issued mid-run takes
+   * effect before the next child dispatches — no stale action replays.
+   */
+  readonly console?: TeamConsole
 }
 
 /**
@@ -350,6 +358,8 @@ export async function scheduleChildren(
 
   const running = new Set<string>()
   const inFlight = new Map<string, Promise<void>>()
+  // BW-101: per-child abort controllers so operator cancel reaches runners.
+  const inFlightControllers = new Map<string, AbortController>()
   const runnable = () => {
     const ready: ChildEnvelope[] = []
     for (const envelope of envelopes) {
@@ -427,6 +437,7 @@ export async function scheduleChildren(
           alloc.set(envelope.id, a)
         }
         const controller = new AbortController()
+        inFlightControllers.set(envelope.id, controller)
         let timer: ReturnType<typeof setTimeout> | undefined
         // BW-100 wakeup loop: when a board post mentions this child, abort its
         // signal so a waiting executor wakes instead of polling. Event-driven
@@ -510,6 +521,7 @@ export async function scheduleChildren(
           reasons: [error instanceof Error ? error.message : String(error)],
         })
       } finally {
+        inFlightControllers.delete(envelope.id)
         running.delete(envelope.id)
         inFlight.delete(envelope.id)
       }
@@ -518,22 +530,57 @@ export async function scheduleChildren(
   }
 
   const maxWriters = options.maxWriters ?? MAX_WRITERS
-  // Deterministic loop: launch everything eligible under the caps, then await the first finish.
-  for (;;) {
-    let launched = true
-    while (launched) {
-      launched = false
-      for (const envelope of runnable()) {
-        if (envelope.mode === "write") {
-          if (runningWriters() >= maxWriters) continue
-          if (scopeConflict(envelope)) continue
+  // BW-101 cancel propagation (event-driven): subscribing to the console means
+  // a cancel issued mid-run aborts in-flight children IMMEDIATELY, not at the
+  // next completion. Unsubscribed when the run drains.
+  const stopCancelWatch =
+    options.console === undefined
+      ? undefined
+      : options.console.onControl((state) => {
+          if (state.cancelled) {
+            for (const controller of inFlightControllers.values()) controller.abort()
+          }
+        })
+  try {
+    // Deterministic loop: launch everything eligible under the caps, then await the first finish.
+    for (;;) {
+      let launched = true
+      while (launched) {
+        launched = false
+        // BW-101 pause gate: while paused, launch nothing new. In-flight work
+        // continues; a resume (same TeamConsole instance) re-opens the gate on
+        // the next completion check.
+        if (options.console !== undefined && !options.console.shouldSchedule()) break
+        for (const envelope of runnable()) {
+          if (envelope.mode === "write") {
+            if (runningWriters() >= maxWriters) continue
+            if (scopeConflict(envelope)) continue
+          }
+          launch(envelope)
+          launched = true
         }
-        launch(envelope)
-        launched = true
       }
+      if (inFlight.size === 0) {
+        // BW-101: paused with work remaining and nothing running — the operator
+        // may resume; without a resume the run waits rather than dispatching
+        // stale actions. (Fixture executors that flip the console mid-run are
+        // resumed by their own completion path.)
+        if (
+          options.console !== undefined &&
+          !options.console.shouldSchedule() &&
+          envelopes.some((e) => !results.has(e.id))
+        ) {
+          await new Promise((r) => setTimeout(r, 10))
+          continue
+        }
+        break
+      }
+      await Promise.race(inFlight.values())
+      // BW-101 cancel propagation is event-driven (onControl subscription
+      // above); the completion path needs no polling check.
     }
-    if (inFlight.size === 0) break
-    await Promise.race(inFlight.values())
+  } finally {
+    stopCancelWatch?.()
   }
   // Anything still unresolved has an unsatisfiable dependency (cycle or missing id).
   for (const envelope of envelopes) {

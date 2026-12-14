@@ -658,6 +658,11 @@ export async function scheduleChildren(
   try {
     // Deterministic loop: launch everything eligible under the caps, then await the first finish.
     for (;;) {
+      // R4-013: refresh cross-process control state before every dispatch
+      // decision. In-process consoles ignore this (no callback); the CLI's
+      // file-backed console re-reads console.json here, so a pause issued by
+      // another process holds the next launch.
+      options.console?.refresh?.()
       let launched = true
       while (launched) {
         launched = false
@@ -675,16 +680,38 @@ export async function scheduleChildren(
         }
       }
       if (inFlight.size === 0) {
-        // BW-101: paused with work remaining and nothing running — the operator
-        // may resume; without a resume the run waits rather than dispatching
-        // stale actions. (Fixture executors that flip the console mid-run are
-        // resumed by their own completion path.)
+        const pending = envelopes.filter((e) => !results.has(e.id))
+        if (pending.length === 0) break
+        const snap = options.console?.snapshot({
+          results: [...results.values()],
+          evidenceHead: null,
+          boardPosts: 0,
+          budgetUsed: { requests: 0, tokens: 0, costUsd: 0 },
+        })
+        if (snap?.cancelled) {
+          // R4-013: cancellation is terminal and BOUNDED — queued children
+          // settle as cancelled instead of waiting forever.
+          for (const envelope of pending) {
+            results.set(envelope.id, {
+              envelope,
+              status: "cancelled",
+              reasons: ["run cancelled by operator before dispatch"],
+            })
+          }
+          break
+        }
         if (
           options.console !== undefined &&
           !options.console.shouldSchedule() &&
-          envelopes.some((e) => !results.has(e.id))
+          pending.length > 0
         ) {
-          await new Promise((r) => setTimeout(r, 10))
+          // Paused with work remaining and nothing running: wait for the
+          // operator. The wait is bounded by the children's own timeouts —
+          // but with nothing in flight there is no timer, so poll the
+          // control source at a coarse interval (resume is an operator act,
+          // not a hot path).
+          await new Promise((r) => setTimeout(r, 100))
+          options.console.refresh?.()
           continue
         }
         break
@@ -831,6 +858,8 @@ export class MessageBoard {
     readonly text: string
     readonly mentions?: readonly string[]
     readonly at?: string
+    /** R4-014: persisted sequence for faithful reload (monotonic, gap-checked). */
+    readonly seq?: number
   }): BoardPost {
     const existing = this.byId.get(input.id)
     if (existing) return existing
@@ -847,13 +876,19 @@ export class MessageBoard {
     for (const mention of mentions) {
       if (!this.members.has(mention)) throw new Error(`mention of non-member '${mention}' rejected`)
     }
+    // R4-014: an explicit seq (reload) must continue the sequence exactly —
+    // gaps or rewinds mean the persisted board was tampered with.
+    if (input.seq !== undefined && input.seq !== this.seq + 1)
+      throw new Error(
+        `board sequence gap: expected seq ${this.seq + 1}, got ${input.seq} (persisted board tampered or reordered)`,
+      )
     const post: BoardPost = {
       id: input.id,
       runId: this.runId,
       sender: input.sender,
       text: input.text,
       mentions,
-      seq: this.seq + 1,
+      seq: input.seq ?? this.seq + 1,
       at: input.at ?? new Date().toISOString(),
     }
     this.seq += 1

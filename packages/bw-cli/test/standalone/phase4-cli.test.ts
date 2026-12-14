@@ -149,6 +149,31 @@ test("BW-034: team worktree allocate creates bashwink/child/<id>, release refuse
 test("BW-100: board post/list persists across invocations and rejects forged senders", async () => {
   const f = fixture()
   try {
+    // R4-014: an unauthenticated post (no token) refuses even from a member.
+    const unauthenticated = await runCli(f, [
+      "team",
+      "board",
+      "--run",
+      "board-run",
+      "post",
+      "--from",
+      "coordinator",
+      "--text",
+      "hello team",
+      "--mention",
+      "kid-1",
+      "--members",
+      "coordinator,kid-1",
+    ])
+    assert.equal(unauthenticated.code, 1)
+    assert.match(unauthenticated.err, /authentication failed/)
+    // The operator reads the minted token from the run's token file (0600)
+    // and presents it — identity is proven, not merely named.
+    const tokenFile = path.join(f.home, "data", "phase4", "board-run", "board-tokens.json")
+    assert.equal(existsSync(tokenFile), true)
+    const coordinatorToken = (
+      JSON.parse(readFileSync(tokenFile, "utf8")) as { tokens: Record<string, string> }
+    ).tokens["coordinator"]!
     const posted = await runCli(f, [
       "team",
       "board",
@@ -157,6 +182,8 @@ test("BW-100: board post/list persists across invocations and rejects forged sen
       "post",
       "--from",
       "coordinator",
+      "--token",
+      coordinatorToken,
       "--text",
       "hello team",
       "--mention",
@@ -177,6 +204,20 @@ test("BW-100: board post/list persists across invocations and rejects forged sen
       "forged",
     ])
     assert.equal(forged.code, 1)
+    const wrongToken = await runCli(f, [
+      "team",
+      "board",
+      "--run",
+      "board-run",
+      "post",
+      "--from",
+      "kid-1",
+      "--token",
+      coordinatorToken,
+      "--text",
+      "impersonation",
+    ])
+    assert.equal(wrongToken.code, 1, "another actor's token must not authenticate")
     const listed = await runCli(f, ["team", "board", "--run", "board-run", "list"])
     assert.equal(listed.code, 0)
     assert.match(listed.out, /hello team/)

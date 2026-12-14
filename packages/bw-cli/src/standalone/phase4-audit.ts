@@ -307,6 +307,14 @@ export class TeamConsole {
   shouldSchedule(): boolean {
     return !this.paused && !this.cancelled
   }
+
+  /**
+   * R4-013: re-read an external control source (cross-process file). The
+   * in-process console is already current — no-op. File-backed subclasses
+   * override to pull in another process's pause/cancel and notify listeners
+   * on change (so in-flight abort propagation stays event-driven).
+   */
+  refresh(): void {}
 }
 
 // ---------------------------------------------------------------------------

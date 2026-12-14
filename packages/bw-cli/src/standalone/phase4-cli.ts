@@ -36,10 +36,12 @@
  */
 
 import { spawnSync } from "node:child_process"
+import { createHash } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import {
   MessageBoard,
+  type BoardPost,
   allocateWorktree,
   integrateChildren,
   patchDigest,
@@ -676,6 +678,7 @@ function loadBoard(ctx: Phase4CliContext, runId: string, members: readonly strin
       sender: string
       text: string
       mentions: readonly string[]
+      seq?: number
       at?: string
     }[]
   }
@@ -687,6 +690,7 @@ function loadBoard(ctx: Phase4CliContext, runId: string, members: readonly strin
       text: p.text,
       mentions: p.mentions,
       ...(p.at !== undefined ? { at: p.at } : {}),
+      ...(p.seq !== undefined ? { seq: p.seq } : {}),
     })
   return board
 }
@@ -697,12 +701,80 @@ function saveBoard(
   board: MessageBoard,
   members: readonly string[],
 ): void {
-  writeJsonFile(path.join(phase4Dir(ctx.dataDir, runId), "board.json"), {
+  // R4-014: merge-on-save — reload what's on disk and union by post id, so a
+  // scheduler finishing after a CLI post cannot clobber it (and vice versa).
+  // Sequence numbers are preserved; a genuine conflict (same id, different
+  // content) is an error, never a silent overwrite.
+  const file = path.join(phase4Dir(ctx.dataDir, runId), "board.json")
+  const byId = new Map<string, BoardPost>()
+  if (existsSync(file)) {
+    const disk = readJsonFile(file) as { posts?: readonly BoardPost[] }
+    for (const p of disk.posts ?? []) byId.set(p.id, p)
+  }
+  for (const p of board.all()) {
+    const existing = byId.get(p.id)
+    if (existing !== undefined && JSON.stringify(existing) !== JSON.stringify(p))
+      throw new Error(
+        `board post '${p.id}' conflicts with the persisted copy (refusing to overwrite)`,
+      )
+    byId.set(p.id, p)
+  }
+  const merged = [...byId.values()].sort((a, b) => a.seq - b.seq)
+  // R4-014: sequence must be gapless 1..N after merge.
+  for (let i = 0; i < merged.length; i += 1) {
+    if (merged[i]!.seq !== i + 1)
+      throw new Error(`board sequence corrupted after merge at index ${i} (seq ${merged[i]!.seq})`)
+  }
+  writeJsonFile(file, {
     members,
-    posts: board
-      .all()
-      .map((p) => ({ id: p.id, sender: p.sender, text: p.text, mentions: p.mentions, at: p.at })),
+    posts: merged.map((p) => ({
+      id: p.id,
+      sender: p.sender,
+      text: p.text,
+      mentions: p.mentions,
+      seq: p.seq,
+      at: p.at,
+    })),
   })
+}
+
+/**
+ * R4-014: per-actor board tokens. Created with the board (0600 file); a CLI
+ * post must present the sender's token — `--from mallory` alone proves
+ * nothing. Tokens are bearer credentials for this run only.
+ */
+function boardTokensFile(ctx: Phase4CliContext, runId: string): string {
+  return path.join(phase4Dir(ctx.dataDir, runId), "board-tokens.json")
+}
+
+function ensureBoardTokens(
+  ctx: Phase4CliContext,
+  runId: string,
+  members: readonly string[],
+): Map<string, string> {
+  const file = boardTokensFile(ctx, runId)
+  if (existsSync(file)) {
+    const data = readJsonFile(file) as { tokens: Record<string, string> }
+    return new Map(Object.entries(data.tokens))
+  }
+  const tokens = new Map<string, string>()
+  for (const m of members)
+    tokens.set(
+      m,
+      `tok-${createHash("sha256").update(`${runId}:${m}:${Date.now()}`).digest("hex").slice(0, 32)}`,
+    )
+  mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
+  writeFileSync(file, `${JSON.stringify({ tokens: Object.fromEntries(tokens) }, null, 2)}\n`, {
+    mode: 0o600,
+  })
+  return tokens
+}
+
+function boardTokenFor(ctx: Phase4CliContext, runId: string, actor: string): string | undefined {
+  const file = boardTokensFile(ctx, runId)
+  if (!existsSync(file)) return undefined
+  const data = readJsonFile(file) as { tokens: Record<string, string> }
+  return data.tokens[actor]
 }
 
 async function handleTeamBoard(
@@ -738,9 +810,22 @@ async function handleTeamBoard(
     const id = readFlag(args, "--id") ?? `post-${board.all().length + 1}`
     if (!from || !text) {
       io.writeError(
-        "usage: bashwink team board --run <id> post --from <member> --text <text> [--mention <member>]... [--members a,b,c]\n",
+        "usage: bashwink team board --run <id> post --from <member> --token <token> --text <text> [--mention <member>]... [--members a,b,c]\n",
       )
       return 2
+    }
+    // R4-014: sender identity is authenticated by the run's per-actor token,
+    // not by naming a member. First post mints tokens for the member set.
+    const tokens = ensureBoardTokens(ctx, runId, members)
+    const expected = tokens.get(from) ?? boardTokenFor(ctx, runId, from)
+    const presented = readFlag(args, "--token")
+    if (expected === undefined) {
+      io.writeError(`unknown board actor '${from}' (not a member of run '${runId}')\n`)
+      return 1
+    }
+    if (presented === undefined || presented !== expected) {
+      io.writeError(`board authentication failed for '${from}': missing or wrong token\n`)
+      return 1
     }
     try {
       const post = board.post({ id, sender: from, text, mentions: readRepeated(args, "--mention") })
@@ -861,19 +946,54 @@ function openRunLedger(ctx: Phase4CliContext, runId: string, parent?: ParentGran
 }
 
 /**
- * BW-101: load the persisted operator console for a run (console.json written
- * by `team console` and the `/agents` TUI verbs). Returns a live TeamConsole
- * the scheduler gates on.
+ * BW-101: load the persisted operator console for a run as a LIVE control
+ * source (R4-013): `refresh()` re-reads console.json so pauses/cancels
+ * issued by other CLI processes (or the TUI) gate this scheduler's next
+ * dispatch and abort in-flight children via onControl notification.
  */
+class FileTeamConsole extends TeamConsole {
+  private readonly file: string
+  private lastSeen = ""
+
+  constructor(runId: string, file: string) {
+    super(runId)
+    this.file = file
+    this.refresh()
+  }
+
+  override refresh(): void {
+    let raw = ""
+    try {
+      raw = readFileSync(this.file, "utf8")
+    } catch {
+      return
+    }
+    if (raw === this.lastSeen) return
+    this.lastSeen = raw
+    let state: { paused?: boolean; cancelled?: boolean }
+    try {
+      state = JSON.parse(raw) as { paused?: boolean; cancelled?: boolean }
+    } catch {
+      return
+    }
+    // Reconcile through control() so listeners fire on change — but only
+    // fire when the effective state actually changed (control() with the
+    // same value would spuriously notify).
+    const before = this.snapshot({
+      results: [],
+      evidenceHead: null,
+      boardPosts: 0,
+      budgetUsed: { requests: 0, tokens: 0, costUsd: 0 },
+    })
+    if (state.paused === true && !before.paused) this.control("pause")
+    else if (state.paused === false && before.paused) this.control("resume")
+    if (state.cancelled === true && !before.cancelled) this.control("cancel")
+  }
+}
+
 function loadTeamConsole(ctx: Phase4CliContext, runId: string): TeamConsole {
   const file = path.join(phase4Dir(ctx.dataDir, runId), "console.json")
-  const state = existsSync(file)
-    ? (readJsonFile(file) as { paused: boolean; cancelled: boolean })
-    : { paused: false, cancelled: false }
-  const teamConsole = new TeamConsole(runId)
-  if (state.paused) teamConsole.control("pause")
-  if (state.cancelled) teamConsole.control("cancel")
-  return teamConsole
+  return new FileTeamConsole(runId, file)
 }
 
 function loadBudget(

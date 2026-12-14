@@ -122,7 +122,7 @@ try {
     })
     const contract = approveActiveContract(dirs.data, candidateDir, 'successor')
     sealRun({workspace: candidateDir, contract, runId: 'succ-1'})
-    const baseline = freezeVerificationSnapshot(baseDir, ['a.test.cjs', 'value.cjs', 'expected.cjs'], ['expected.cjs'])
+    const baseline = freezeVerificationSnapshot(baseDir, ['a.test.cjs', 'value.cjs', 'expected.cjs'], ['a.test.cjs', 'expected.cjs'], {'value.cjs': 'implementation'})
     const baselineFile = join(root, 'baseline1.json')
     writeFileSync(baselineFile, JSON.stringify(baseline) + '\n')
     const r = cli(['proof', 'independent', baseDir, '--baseline', baselineFile, '--candidate', candidateDir], candidateDir)
@@ -191,7 +191,7 @@ try {
     })
     const contract = approveActiveContract(dirs.data, candidateDir, 'successor')
     sealRun({workspace: candidateDir, contract, runId: 'succ-2'})
-    const baseline = freezeVerificationSnapshot(baseDir, ['a.test.cjs', 'value.cjs', 'expected.cjs'], ['expected.cjs'])
+    const baseline = freezeVerificationSnapshot(baseDir, ['a.test.cjs', 'value.cjs', 'expected.cjs'], ['a.test.cjs', 'expected.cjs'], {'value.cjs': 'implementation'})
     const baselineFile = join(root, 'baseline2.json')
     writeFileSync(baselineFile, JSON.stringify(baseline) + '\n')
     const r = cli(['proof', 'independent', baseDir, '--baseline', baselineFile, '--candidate', candidateDir], candidateDir)
@@ -210,7 +210,7 @@ try {
     })
     const contract = approveActiveContract(dirs.data, candidateDir, 'successor')
     sealRun({workspace: candidateDir, contract, runId: 'succ-3'})
-    const baseline = freezeVerificationSnapshot(baseDir, ['a.test.cjs', 'value.cjs', 'expected.cjs'], ['expected.cjs'])
+    const baseline = freezeVerificationSnapshot(baseDir, ['a.test.cjs', 'value.cjs', 'expected.cjs'], ['a.test.cjs', 'expected.cjs'], {'value.cjs': 'implementation'})
     const baselineFile = join(root, 'baseline3.json')
     writeFileSync(baselineFile, JSON.stringify(baseline) + '\n')
     writeFileSync(join(baseDir, 'value.cjs'), 'module.exports=9\n') // drift AFTER freeze
@@ -230,7 +230,7 @@ try {
     })
     approveActiveContract(dirs.data, candidateDir, 'successor')
     // no run record for this workspace/contract/tree pair
-    const baseline = freezeVerificationSnapshot(baseDir, ['a.test.cjs', 'value.cjs', 'expected.cjs'], ['expected.cjs'])
+    const baseline = freezeVerificationSnapshot(baseDir, ['a.test.cjs', 'value.cjs', 'expected.cjs'], ['a.test.cjs', 'expected.cjs'], {'value.cjs': 'implementation'})
     const baselineFile = join(root, 'baseline4.json')
     writeFileSync(baselineFile, JSON.stringify(baseline) + '\n')
     const r = cli(['proof', 'independent', baseDir, '--baseline', baselineFile, '--candidate', candidateDir], candidateDir)
@@ -269,7 +269,7 @@ try {
       // marker by name only — no sealed manifest, no anchor
       proofPack: {binding: {finalTreeDigest: digest}, checks: [], unverifiedReasons: []},
     })
-    const baseline = freezeVerificationSnapshot(baseDir, ['a.test.cjs', 'value.cjs', 'expected.cjs'], ['expected.cjs'])
+    const baseline = freezeVerificationSnapshot(baseDir, ['a.test.cjs', 'value.cjs', 'expected.cjs'], ['a.test.cjs', 'expected.cjs'], {'value.cjs': 'implementation'})
     const baselineFile = join(root, 'baseline1b.json')
     writeFileSync(baselineFile, JSON.stringify(baseline) + '\n')
     const r = cli(['proof', 'independent', baseDir, '--baseline', baselineFile, '--candidate', candidateDir], candidateDir)
@@ -289,7 +289,7 @@ try {
     const contract = approveActiveContract(dirs.data, candidateDir, 'successor')
     sealRun({workspace: candidateDir, contract, runId: 'succ-1c-a'})
     sealRun({workspace: candidateDir, contract, runId: 'succ-1c-b'})
-    const baseline = freezeVerificationSnapshot(baseDir, ['a.test.cjs', 'value.cjs', 'expected.cjs'], ['expected.cjs'])
+    const baseline = freezeVerificationSnapshot(baseDir, ['a.test.cjs', 'value.cjs', 'expected.cjs'], ['a.test.cjs', 'expected.cjs'], {'value.cjs': 'implementation'})
     const baselineFile = join(root, 'baseline1c.json')
     writeFileSync(baselineFile, JSON.stringify(baseline) + '\n')
     const ambiguous = cli(['proof', 'independent', baseDir, '--baseline', baselineFile, '--candidate', candidateDir], candidateDir)

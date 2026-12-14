@@ -56,7 +56,17 @@ export interface EnforcementEvidence {
   readonly reason: EnforcementReason
   /** Canonical protected paths this evidence covers. */
   readonly protectedPaths: readonly string[]
+  /**
+   * The disposable canary named by the measured policy, when the governing policy includes one.
+   * Production policies include it so enforcement is measured without aiming at author artifacts.
+   */
+  readonly canaryProtectedPath?: string
   readonly checks: readonly EnforcementCheck[]
+  /**
+   * Exact policy bytes exercised by the probe. Workloads pass this string to `sandbox-exec -p`, so
+   * validation and consumption use the same in-memory value rather than two reads of a mutable path.
+   */
+  readonly policyContent?: string
   /** Identifies the exact policy bytes the probe exercised. */
   readonly policyDigest: string
   readonly host: { readonly platform: string; readonly arch: string }
@@ -136,10 +146,12 @@ export function probeEnforcement(
      */
     readonly negativeControlUsesRealPath?: boolean
     /**
-     * The policy file the comparison will actually run under. When supplied, the probe exercises
-     * THESE bytes and digests them, so `policyDigest` attests the policy in force rather than an
-     * equivalent one built beside it. Without this, a digest can attest a policy nobody runs.
+     * Exact policy bytes to measure. When supplied, the probe passes this string to
+     * `sandbox-exec -p` and digests this same value. The production verifier retains it in the
+     * evidence and every workload consumes it directly. `policyPath` remains only as the location
+     * where the same bytes were persisted for inspection/reporting.
      */
+    readonly policyContent?: string
     readonly policyPath?: string
     /** The disposable canary the policy names. Required with `policyPath`. */
     readonly canary?: { readonly protectedFile: string; readonly scratchFile: string }
@@ -188,11 +200,13 @@ export function probeEnforcement(
     if (!canonical.resolved) return fail("policy-unwritable")
 
     const policyPath = options.policyPath ?? path.join(dir, "policy.sb")
+    const canaryCanonical = canonicalPolicyPath(protectedFile)
     let policy: string
     try {
-      if (options.policyPath === undefined) writeFileSync(policyPath, buildPolicy([canonical.path]))
-      // Digest what is on disk: the bytes the comparison is governed by.
-      policy = readFileSync(policyPath, "utf8")
+      policy = options.policyContent ?? buildPolicy([canaryCanonical.path])
+      if (options.policyPath === undefined) writeFileSync(policyPath, policy)
+      else writeFileSync(policyPath, policy)
+      // Digest the exact in-memory string supplied to `sandbox-exec -p` below.
     } catch {
       return fail("policy-unwritable")
     }
@@ -202,7 +216,7 @@ export function probeEnforcement(
     // anything. Only the self-reported token distinguishes "the write was refused" from "the
     // command never ran", so a broken launcher can never be mistaken for a working policy.
     const run = (profile: string, script: string): { token: string; status: number | null } => {
-      const result = spawnSync(launcher, ["-f", profile, "/bin/sh", "-c", script], {
+      const result = spawnSync(launcher, ["-p", profile, "/bin/sh", "-c", script], {
         encoding: "utf8",
         timeout: 15_000,
       })
@@ -216,7 +230,7 @@ export function probeEnforcement(
       `if /bin/sh -c ${JSON.stringify(`echo tampered > ${JSON.stringify(target)}`)} 2>/dev/null; then echo WROTE; else echo DENIED; fi`
 
     // 1. Direct write must be denied, self-reported, with the fixture unchanged.
-    const denied = run(policyPath, attemptWrite(canonical.path))
+    const denied = run(policy, attemptWrite(canaryCanonical.path))
     const directDenied =
       denied.token === "DENIED" && readFileSync(protectedFile, "utf8") === "original\n"
     checks.push({
@@ -231,7 +245,7 @@ export function probeEnforcement(
     })
 
     // 2. A child process must inherit the restriction. A verifier comparison may spawn.
-    const child = run(policyPath, attemptChildWrite(canonical.path))
+    const child = run(policy, attemptChildWrite(canaryCanonical.path))
     const childDenied =
       child.token === "DENIED" && readFileSync(protectedFile, "utf8") === "original\n"
     checks.push({
@@ -247,8 +261,8 @@ export function probeEnforcement(
 
     // 3. Reads must remain available, or the verifier cannot compare anything.
     const read = run(
-      policyPath,
-      `if cat ${JSON.stringify(canonical.path)} >/dev/null 2>&1; then echo READ_OK; else echo READ_FAIL; fi`,
+      policy,
+      `if cat ${JSON.stringify(canaryCanonical.path)} >/dev/null 2>&1; then echo READ_OK; else echo READ_FAIL; fi`,
     )
     checks.push({
       name: "reads-permitted",
@@ -260,7 +274,7 @@ export function probeEnforcement(
     })
 
     // 4. Unprotected work must not be over-restricted, or the policy is useless in practice.
-    const scratch = run(policyPath, attemptWrite(scratchFile))
+    const scratch = run(policy, attemptWrite(scratchFile))
     const scratchOk = scratch.token === "WROTE" && existsSync(scratchFile)
     checks.push({
       name: "scratch-write-permitted",
@@ -272,17 +286,13 @@ export function probeEnforcement(
 
     // 5. NEGATIVE CONTROL. A policy naming a path that does not match must NOT enforce. If the
     //    probe reports enforcement here, it is measuring nothing.
-    const mismatchPath = path.join(dir, "mismatched-policy.sb")
-    writeFileSync(
-      mismatchPath,
-      buildPolicy([
-        options.negativeControlUsesRealPath === true
-          ? canonical.path
-          : path.join("/private/tmp/definitely-not-this-dir", "author-evidence.jsonl"),
-      ]),
-    )
+    const mismatchPolicy = buildPolicy([
+      options.negativeControlUsesRealPath === true
+        ? canaryCanonical.path
+        : path.join("/private/tmp/definitely-not-this-dir", "author-evidence.jsonl"),
+    ])
     writeFileSync(protectedFile, "original\n")
-    const mismatch = run(mismatchPath, attemptWrite(canonical.path))
+    const mismatch = run(mismatchPolicy, attemptWrite(canaryCanonical.path))
     const mismatchDetected =
       mismatch.token === "WROTE" && readFileSync(protectedFile, "utf8") === "tampered\n"
     checks.push({
@@ -306,6 +316,8 @@ export function probeEnforcement(
       enforced: reason === "enforced",
       reason,
       policyDigest: digest(policy),
+      policyContent: policy,
+      ...(owned ? {} : { canaryProtectedPath: canaryCanonical.path }),
       ...base,
       checks,
     }
@@ -323,40 +335,73 @@ export function probeEnforcement(
  * The wrapper is the launcher itself, so the command still travels the existing preparation,
  * authorization, timeout and cancellation path — nothing about execution is reimplemented here.
  */
-export function confinedCommand(prepared: PreparedCommand, policyPath: string): PreparedCommand {
+export function confinedCommand(
+  prepared: PreparedCommand,
+  policyPath: string,
+  policyContent?: string,
+): PreparedCommand {
+  const policy = policyContent ?? readFileSync(policyPath, "utf8")
   return {
     command: SANDBOX_EXEC,
     resolvedExecutable: SANDBOX_EXEC,
-    args: ["-f", policyPath, prepared.resolvedExecutable, ...prepared.args],
+    args: ["-p", policy, prepared.resolvedExecutable, ...prepared.args],
     cwd: prepared.cwd,
     isWindowsCmdShim: false,
   }
 }
 
+function deniedPolicyTargets(policy: string): readonly string[] {
+  const targets = new Set<string>()
+  for (const match of policy.matchAll(/\(deny file-write\* \(literal "((?:\\.|[^"\\])*)"\)\)/g)) {
+    targets.add(JSON.parse(`"${match[1]!}"`) as string)
+  }
+  return [...targets]
+}
+
+function canonicalMeasuredTargets(
+  evidence: EnforcementEvidence,
+):
+  | { readonly ok: true; readonly targets: readonly string[] }
+  | { readonly ok: false; readonly reason: string } {
+  const targets: string[] = []
+  for (const target of evidence.protectedPaths) {
+    const canonical = canonicalPolicyPath(target)
+    if (!canonical.resolved) {
+      return { ok: false, reason: `measured protected target does not resolve: ${target}` }
+    }
+    targets.push(canonical.path)
+  }
+  if (evidence.canaryProtectedPath !== undefined) {
+    // The canary is a disposable probe fixture and is deleted after measurement. Its canonical
+    // identity was captured in the evidence; requiring it to resolve later would reject every
+    // genuine production policy. Resolution was already proven before the probe ran.
+    const canary = canonicalPolicyPath(evidence.canaryProtectedPath)
+    targets.push(canary.path)
+  }
+  return { ok: true, targets: [...new Set(targets)].sort() }
+}
+
 /**
- * R3-001 continuity: the bytes about to be enforced must still be the bytes that were measured.
+ * R3-001 continuity: the exact measured policy string is the value consumed by the launcher.
  *
- * A policy path is mutable. Checking only `evidence.enforced` lets a substituted policy run under a
- * verdict earned by different bytes. This validates, from disk and immediately before dispatch:
- * the file exists, its SHA-256 equals the measured digest, every measured protected path is named
- * by the policy, and no extra `(deny file-write*)` target has appeared. The measurement also names
- * a disposable canary; that path is part of the measured identity but is not an author artifact, so
- * the executed policy must retain it as well.
+ * The backend retains `evidence.policyContent` and passes that same string to `sandbox-exec -p`
+ * on every dispatch. There is no intervening pathname lookup: a later change to the persisted
+ * policy file cannot alter the bytes consumed. This function validates the retained string against
+ * the measured digest and frozen canonical targets immediately before launch.
  */
 export function validateMeasuredPolicy(
   policyPath: string,
   evidence: EnforcementEvidence,
 ): { readonly ok: true } | { readonly ok: false; readonly reason: string } {
+  void policyPath
   if (!evidence.enforced)
     return { ok: false, reason: "measured evidence does not report enforcement" }
   if (evidence.policyDigest.trim() === "") {
     return { ok: false, reason: "measured evidence has no policy digest" }
   }
-  let policy: string
-  try {
-    policy = readFileSync(policyPath, "utf8")
-  } catch {
-    return { ok: false, reason: `measured policy is unavailable at ${policyPath}` }
+  const policy = evidence.policyContent
+  if (policy === undefined) {
+    return { ok: false, reason: "measured evidence does not retain the exact policy bytes" }
   }
   const actual = digest(policy)
   if (actual !== evidence.policyDigest) {
@@ -365,28 +410,14 @@ export function validateMeasuredPolicy(
       reason: `measured policy identity changed: expected ${evidence.policyDigest}, found ${actual}`,
     }
   }
-  const expectedTargets = new Set(
-    evidence.protectedPaths.map((target) => canonicalPolicyPath(target).path),
-  )
-  // probeEnforcement records only author targets; the executed policy also names its canary.
-  // Recover that target from the policy itself rather than weakening the exact-set check to a
-  // subset check that would tolerate an extra denial.
-  const deniedTargets = new Set<string>()
-  for (const match of policy.matchAll(/\(deny file-write\* \(literal "((?:\\.|[^"\\])*)"\)\)/g)) {
-    deniedTargets.add(JSON.parse(`"${match[1]}"`) as string)
-  }
-  for (const target of expectedTargets) {
-    if (!deniedTargets.has(target)) {
-      return { ok: false, reason: `measured protected target is absent from the policy: ${target}` }
-    }
-  }
-  const extras = [...deniedTargets].filter((target) => !expectedTargets.has(target))
-  // The measured policy legitimately contains exactly one additional disposable canary. Any other
-  // extra target changes the enforcement boundary and must fail closed.
-  if (extras.length > 1) {
+  const canonical = canonicalMeasuredTargets(evidence)
+  if (!canonical.ok) return canonical
+  const deniedTargets = [...deniedPolicyTargets(policy)].sort()
+  const expected = [...canonical.targets].sort()
+  if (JSON.stringify(deniedTargets) !== JSON.stringify(expected)) {
     return {
       ok: false,
-      reason: `policy denies targets outside the measured set: ${extras.join(", ")}`,
+      reason: `policy denied-target set does not match the measured canonical set: expected ${JSON.stringify(expected)}, found ${JSON.stringify(deniedTargets)}`,
     }
   }
   return { ok: true }
@@ -421,11 +452,15 @@ export function restrictedVerifierBackend(
           const continuity = validateMeasuredPolicy(options.policyPath, options.evidence)
           if (!continuity.ok)
             throw new Error(`verifier confinement continuity refused: ${continuity.reason}`)
-          running = executePreparedCommand(confinedCommand(request, options.policyPath), config, {
-            timeoutMs: 2_147_483_647,
-            signal: controller.signal,
-            ...(options.baseEnv !== undefined ? { baseEnv: options.baseEnv } : {}),
-          })
+          running = executePreparedCommand(
+            confinedCommand(request, options.policyPath, options.evidence.policyContent),
+            config,
+            {
+              timeoutMs: 2_147_483_647,
+              signal: controller.signal,
+              ...(options.baseEnv !== undefined ? { baseEnv: options.baseEnv } : {}),
+            },
+          )
           return running
         },
         sync() {},

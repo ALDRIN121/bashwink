@@ -16,8 +16,10 @@ import {
   buildPolicy,
   canonicalPolicyPath,
   probeEnforcement,
+  restrictedVerifierBackend,
   validateMeasuredPolicy,
 } from "../../src/standalone/verifier-sandbox.ts"
+import { runWithBackend } from "../../src/standalone/execution-backend.ts"
 import { compareVerificationTrees } from "../../src/standalone/verification-plan.ts"
 
 function fixture(value: string): { root: string; dir: string } {
@@ -74,6 +76,105 @@ test("a confined comparison still classifies a real red-to-green fix", async () 
     assert.equal(cmp.candidate.exitCode, 0)
   } finally {
     rmSync(base.root, { recursive: true, force: true })
+    rmSync(candidate.root, { recursive: true, force: true })
+  }
+})
+
+test("a confined comparison classifies a real red-to-green fix across a repeated candidate", async () => {
+  const base = fixture("-1")
+  const candidate = fixture("5")
+  const scratch = path.join(candidate.root, "verifier-scratch")
+  mkdirSync(scratch, { recursive: true })
+  try {
+    const cmp = await compareVerificationTrees({
+      testPath: "calc.test.js",
+      command: [nodeExe, "calc.test.js"],
+      baseDir: base.dir,
+      candidateDir: candidate.dir,
+      candidateRepeats: 2,
+      authority: { actor: "fixture", baseDir: base.dir, candidateDir: candidate.dir },
+      confinement: {
+        protectedTargets: [
+          path.join(base.dir, "calc.test.js"),
+          path.join(candidate.dir, "calc.test.js"),
+        ],
+        scratchDir: scratch,
+      },
+    })
+    assert.equal(cmp.classification, "fixed", JSON.stringify(cmp.reasons))
+    assert.equal(cmp.base.exitCode, 1)
+    assert.equal(cmp.candidate.exitCode, 0)
+    assert.ok(cmp.enforcement?.policyDigest, "repeated dispatch must publish its measured identity")
+  } finally {
+    rmSync(base.root, { recursive: true, force: true })
+    rmSync(candidate.root, { recursive: true, force: true })
+  }
+})
+
+test("the restricted backend refuses a mutated measured policy after a successful dispatch", async () => {
+  const candidate = fixture("5")
+  const scratch = path.join(candidate.root, "verifier-scratch")
+  mkdirSync(scratch, { recursive: true })
+  try {
+    const protectedTarget = path.join(candidate.dir, "calc.test.js")
+    const measuredPolicyContent = buildPolicy([
+      canonicalPolicyPath(protectedTarget).path,
+      canonicalPolicyPath(path.join(scratch, "policy-canary.jsonl")).path,
+    ])
+    const policyPath = path.join(scratch, "measured.sb")
+    writeFileSync(policyPath, measuredPolicyContent)
+    const canary = {
+      protectedFile: path.join(scratch, "policy-canary.jsonl"),
+      scratchFile: path.join(scratch, "policy-scratch.txt"),
+    }
+    const measured = probeEnforcement([protectedTarget], {
+      policyPath,
+      policyContent: measuredPolicyContent,
+      canary,
+    })
+    assert.equal(measured.enforced, true)
+
+    const prepared = {
+      command: nodeExe,
+      resolvedExecutable: nodeExe,
+      args: ["calc.test.js"],
+      cwd: candidate.dir,
+      isWindowsCmdShim: false,
+    }
+    const config = {
+      version: 1 as const,
+      endpointType: "local" as const,
+      baseURL: "http://127.0.0.1:8080/v1",
+      model: "verification-plan",
+      credential: { kind: "env" as const, variable: "BW_VERIFICATION_UNUSED" },
+      updatedAt: new Date().toISOString(),
+    }
+    const firstBackend = restrictedVerifierBackend(config, {
+      policyPath,
+      evidence: measured,
+    })
+    const first = await runWithBackend(firstBackend, prepared, {
+      authorize: async () => true,
+      timeoutMs: 60_000,
+    })
+    assert.equal(first.outcome, "completed")
+    assert.equal(first.value?.exitCode, 0)
+
+    const mutatedEvidence = {
+      ...measured,
+      policyContent: `${measured.policyContent}\n; mutated-after-first-dispatch\n`,
+    }
+    const secondBackend = restrictedVerifierBackend(config, {
+      policyPath,
+      evidence: mutatedEvidence,
+    })
+    const second = await runWithBackend(secondBackend, prepared, {
+      authorize: async () => true,
+      timeoutMs: 60_000,
+    })
+    assert.equal(second.outcome, "failed")
+    assert.match(second.detail ?? "", /continuity refused|identity changed/)
+  } finally {
     rmSync(candidate.root, { recursive: true, force: true })
   }
 })
@@ -158,15 +259,17 @@ test("a policy mutated after measurement is refused before either workload dispa
       protectedFile: path.join(scratch, "policy-canary.jsonl"),
       scratchFile: path.join(scratch, "policy-scratch.txt"),
     }
+    const measuredPolicyContent = buildPolicy([
+      ...protectedTargets.map((target) => canonicalPolicyPath(target).path),
+      canonicalPolicyPath(canary.protectedFile).path,
+    ])
     const policyPath = path.join(scratch, "measured.sb")
-    writeFileSync(
+    writeFileSync(policyPath, measuredPolicyContent)
+    const evidence = probeEnforcement(protectedTargets, {
       policyPath,
-      buildPolicy([
-        ...protectedTargets.map((target) => canonicalPolicyPath(target).path),
-        canonicalPolicyPath(canary.protectedFile).path,
-      ]),
-    )
-    const evidence = probeEnforcement(protectedTargets, { policyPath, canary })
+      policyContent: measuredPolicyContent,
+      canary,
+    })
     assert.equal(evidence.enforced, true, "the measured policy must enforce before mutation")
     assert.equal(validateMeasuredPolicy(policyPath, evidence).ok, true)
 
@@ -180,12 +283,9 @@ test("a policy mutated after measurement is refused before either workload dispa
         protectedTargets,
         scratchDir: scratch,
         policyPath,
-        evidence,
-        onBeforeDispatch: () => {
-          writeFileSync(
-            policyPath,
-            `${readFileSync(policyPath, "utf8")}\n; mutated-after-measurement\n`,
-          )
+        evidence: {
+          ...evidence,
+          policyContent: `${measuredPolicyContent}\n; mutated-after-measurement\n`,
         },
       },
     })
@@ -218,15 +318,17 @@ test("a supplied policy whose measured set differs from the requested canonical 
       protectedFile: path.join(scratch, "policy-canary.jsonl"),
       scratchFile: path.join(scratch, "policy-scratch.txt"),
     }
+    const measuredPolicyContent = buildPolicy([
+      canonicalPolicyPath(measuredTarget).path,
+      canonicalPolicyPath(canary.protectedFile).path,
+    ])
     const policyPath = path.join(scratch, "measured.sb")
-    writeFileSync(
+    writeFileSync(policyPath, measuredPolicyContent)
+    const evidence = probeEnforcement([measuredTarget], {
       policyPath,
-      buildPolicy([
-        canonicalPolicyPath(measuredTarget).path,
-        canonicalPolicyPath(canary.protectedFile).path,
-      ]),
-    )
-    const evidence = probeEnforcement([measuredTarget], { policyPath, canary })
+      policyContent: measuredPolicyContent,
+      canary,
+    })
     assert.equal(evidence.enforced, true)
 
     const cmp = await compareVerificationTrees({

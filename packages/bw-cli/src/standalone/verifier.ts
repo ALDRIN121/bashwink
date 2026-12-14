@@ -918,24 +918,28 @@ export async function runIndependentVerification(
         protectedFile: path.join(scratch, "policy-canary.jsonl"),
         scratchFile: path.join(scratch, "policy-scratch.txt"),
       }
-      writeFileSync(
-        confinementPolicy,
-        buildPolicy([
-          ...isolationTargets.map((target) => canonicalPolicyPath(target).path),
-          canonicalPolicyPath(canary.protectedFile).path,
-        ]),
-      )
-      const measured = probeEnforcement(isolationTargets, { policyPath: confinementPolicy, canary })
+      const measuredPolicyContent = buildPolicy([
+        ...isolationTargets.map((target) => canonicalPolicyPath(target).path),
+        canonicalPolicyPath(canary.protectedFile).path,
+      ])
+      writeFileSync(confinementPolicy, measuredPolicyContent)
+      const measured = probeEnforcement(isolationTargets, {
+        policyPath: confinementPolicy,
+        policyContent: measuredPolicyContent,
+        canary,
+      })
       if (measured.enforced) {
         evidence = measured
         confinementScratch = scratch
         if (input.simulatePolicyMutationAfterMeasurement === true) {
-          // Controlled test-only identity change after measurement. The plan/backend must refuse
-          // rather than execute under these substituted bytes.
-          writeFileSync(
-            confinementPolicy,
-            `${readFileSync(confinementPolicy, "utf8")}\n; continuity-mutation\n`,
-          )
+          // Controlled test-only identity change after measurement. Mutate the retained measured
+          // bytes (the value later passed to sandbox-exec -p), not merely the persisted copy. The
+          // production continuity check must refuse before any workload dispatch.
+          evidence = {
+            ...measured,
+            policyContent: `${measured.policyContent}\n; continuity-mutation\n`,
+          }
+          writeFileSync(confinementPolicy, evidence.policyContent ?? "")
         }
       }
     } catch {

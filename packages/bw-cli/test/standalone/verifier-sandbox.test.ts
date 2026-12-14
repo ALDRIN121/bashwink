@@ -75,7 +75,10 @@ test("a protected path is confined for the comparison command itself", () => {
     )
 
     assert.equal(confined.resolvedExecutable, "/usr/bin/sandbox-exec")
-    assert.deepEqual(confined.args.slice(0, 2), ["-f", policyPath])
+    assert.deepEqual(confined.args.slice(0, 2), [
+      "-p",
+      buildPolicy([canonicalPolicyPath(protectedFile).path]),
+    ])
     assert.equal(confined.cwd, dir, "the working directory must be preserved")
   } finally {
     rmSync(dir, { recursive: true, force: true })

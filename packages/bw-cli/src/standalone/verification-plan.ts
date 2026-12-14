@@ -650,11 +650,16 @@ export async function compareVerificationTrees(
         scratchFile: path.join(input.confinement.scratchDir, "policy-scratch.txt"),
       }
       try {
-        writeFileSync(
+        const measuredPolicyContent = buildPolicy([
+          ...targets.canonical,
+          canonicalPolicyPath(canary.protectedFile).path,
+        ])
+        writeFileSync(policyPath, measuredPolicyContent)
+        evidence = probeEnforcement(targets.canonical, {
           policyPath,
-          buildPolicy([...targets.canonical, canonicalPolicyPath(canary.protectedFile).path]),
-        )
-        evidence = probeEnforcement(targets.canonical, { policyPath, canary })
+          policyContent: measuredPolicyContent,
+          canary,
+        })
       } catch (error) {
         return refuse([
           `verifier confinement refused: policy could not be written (${String(error)})`,

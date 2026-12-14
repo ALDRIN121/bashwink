@@ -51,6 +51,25 @@ const MAX_COMMAND_OUTPUT_BYTES = 32 * 1024
 const COMMAND_HEAD_BYTES = 12 * 1024
 const COMMAND_TAIL_BYTES = 20 * 1024
 
+/**
+ * R4-009: capability-gated tool registry. `execute_code` is exposed ONLY
+ * when the qualified native backend can actually run it (darwin Seatbelt
+ * launcher present). On unavailable hosts the registry has exactly the
+ * four classic tools and forged execute_code calls refuse as unknown.
+ * Instructions and dispatch consult this one selector — never the raw list.
+ */
+export function selectToolDefinitions(capabilities: {
+  readonly executeCodeAvailable: boolean
+}): readonly ToolDefinition[] {
+  return capabilities.executeCodeAvailable
+    ? BUILTIN_TOOL_DEFINITIONS
+    : BUILTIN_TOOL_DEFINITIONS.filter((d) => d.name !== "execute_code")
+}
+
+export function executeCodeAvailable(): boolean {
+  return process.platform === "darwin" && existsSync("/usr/bin/sandbox-exec")
+}
+
 export const BUILTIN_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
   {
     name: "list_files",

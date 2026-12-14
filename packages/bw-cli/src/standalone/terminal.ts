@@ -5143,6 +5143,30 @@ export async function runStandalone(
                         io.write(
                           `  ${style.yellow("┃")} ${style.bold("execute_code")} ${sanitizeTerminalText(sanitizeSecretText(req.programId, cred.secret))} digest=${req.programDigest.slice(0, 16)}…\n`,
                         )
+                        // R4-009: show the ACTUAL reviewed source + enforced limits,
+                        // bound by the digest above — never an opaque program.
+                        if (req.programText !== undefined) {
+                          const shown = sanitizeTerminalText(
+                            sanitizeSecretText(req.programText, cred.secret),
+                          )
+                            .split("\n")
+                            .slice(0, 40)
+                            .join("\n")
+                          io.write(
+                            `  ${style.muted("Program\n")}${shown
+                              .split("\n")
+                              .map((l) => `    ${l}`)
+                              .join("\n")}\n`,
+                          )
+                          if (req.programText.split("\n").length > 40)
+                            io.write(
+                              `  ${style.muted("    … (truncated; full source bound by digest)")}\n`,
+                            )
+                        }
+                        if (req.timeoutMs !== undefined)
+                          io.write(
+                            `  ${style.muted(`Timeout  ${req.timeoutMs}ms (capped by remaining run budget)`)}\n`,
+                          )
                         io.write(
                           `  ${style.yellow("┃")} ${style.muted(`Warning  ${req.sandboxWarning}`)}\n`,
                         )

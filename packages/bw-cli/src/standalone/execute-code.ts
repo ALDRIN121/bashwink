@@ -27,6 +27,7 @@ import {
   createProbeScratch,
   digest,
   probeNativeBackend,
+  disposeProbePolicy,
   type NativeEvidence,
 } from "./native-backend.ts"
 import type { PreparedCommand } from "./tools.ts"
@@ -64,6 +65,17 @@ export interface ExecuteCodeInput {
   readonly workDir?: string
   readonly scratchDir?: string
   readonly activeSecret?: string
+  /** R4-008/R4-009: parent cancellation propagated into probing + execution. */
+  readonly signal?: AbortSignal
+  /**
+   * R4-008: guest→host broker channel. When supplied, the guest's ONLY tool
+   * path is the injected `brokerRequest` helper (program text may call it);
+   * requests are pumped concurrently with the sandboxed run and every
+   * request is answered exclusively through the ProgramBroker. When absent,
+   * the guest runs with no host-tool channel (direct filesystem access only
+   * inside the Seatbelt boundary).
+   */
+  readonly broker?: import("./program-broker.ts").ProgramBroker
 }
 
 const MAX_PROGRAM_BYTES = 256_000
@@ -127,20 +139,57 @@ export async function executeCodeIsolated(input: ExecuteCodeInput): Promise<Prog
     )
   }
 
+  let evidenceRef: NativeEvidence | undefined
   try {
     const evidence: NativeEvidence = await probeNativeBackend({
       workDir,
       scratchDir,
       runtimePath: input.runtimePath,
     })
+    evidenceRef = evidence
     if (!evidence.enforced)
       return fail("denied", "native probe did not observe enforcement; refusing to run unconfined")
 
     const programPath = path.join(scratchDir, "program.cjs")
     writeFileSync(programPath, input.programText, { mode: 0o600 })
+    // R4-008: guest broker channel. The wrapper injects a `brokerRequest`
+    // helper that writes one NDJSON line to fd 3(?) — instead, guests that
+    // want host tools use the documented channel file protocol: the wrapper
+    // defines globalThis.brokerRequest which appends a line to
+    // `.bw-broker-requests.ndjson` in scratch and busy-reads the response
+    // file `.bw-broker-response-<seq>.json`. The host pump (below) processes
+    // lines as they appear and writes responses. No other host path exists:
+    // the Seatbelt policy grants no network and writes only to scratch.
+    const wrapperPath = path.join(scratchDir, "guest-wrapper.cjs")
+    const wrapperSource = [
+      "const fs = require('node:fs');",
+      "const path = require('node:path');",
+      `const scratch = ${JSON.stringify(realpathSync(scratchDir))};`,
+      "let __seq = 0;",
+      "globalThis.brokerRequest = async (tool, input) => {",
+      "  __seq += 1;",
+      "  const seq = __seq;",
+      "  const line = JSON.stringify({ seq, tool, input }) + String.fromCharCode(10);",
+      "  fs.appendFileSync(path.join(scratch, '.bw-broker-requests.ndjson'), line);",
+      "  const respFile = path.join(scratch, '.bw-broker-response-' + seq + '.json');",
+      "  const deadline = Date.now() + 30000;",
+      "  while (Date.now() < deadline) {",
+      "    try { return JSON.parse(fs.readFileSync(respFile, 'utf8')); } catch {}",
+      "    const end = Date.now() + 5; while (Date.now() < end) {}",
+      "  }",
+      "  throw new Error('broker channel timeout');",
+      "};",
+      "require(" + JSON.stringify("./program.cjs") + ");",
+      "",
+    ].join(String.fromCharCode(10))
+    writeFileSync(wrapperPath, wrapperSource, { mode: 0o600 })
+    const pump =
+      input.broker !== undefined
+        ? startGuestBrokerPump(scratchDir, input.broker, input.signal)
+        : undefined
     // Seatbelt compares literal paths: the policy grants the canonical scratch path, so the
     // workload argument must name the file by that same canonical path or its read is denied.
-    const canonicalProgramPath = realpathSync(programPath)
+    void programPath
 
     const backend = nativeCommandBackend(input.config, {
       evidence,
@@ -148,17 +197,20 @@ export async function executeCodeIsolated(input: ExecuteCodeInput): Promise<Prog
       ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
       ...(input.activeSecret !== undefined ? { activeSecret: input.activeSecret } : {}),
     })
+    const canonicalWrapperPath = realpathSync(wrapperPath)
     const prepared: PreparedCommand = {
       command: input.runtimePath,
       resolvedExecutable: input.runtimePath,
-      args: [canonicalProgramPath],
+      args: [canonicalWrapperPath],
       cwd: scratchDir,
       isWindowsCmdShim: false,
     }
     const result = await runWithBackend(backend, prepared, {
       authorize: () => true,
       timeoutMs: input.timeoutMs ?? 30_000,
+      ...(input.signal !== undefined ? { signal: input.signal } : {}),
     })
+    await pump?.stop()
     if (result.outcome !== "completed") {
       const outcome: ProgramOutcome =
         result.outcome === "timed_out"
@@ -197,7 +249,70 @@ export async function executeCodeIsolated(input: ExecuteCodeInput): Promise<Prog
       return { ...fail("unavailable", error.reason), policyDigest: null }
     return fail("failed", error instanceof Error ? error.message : String(error))
   } finally {
+    if (evidenceRef !== undefined) disposeProbePolicy(evidenceRef)
     if (ownedScratch && scratch !== undefined) scratch.dispose()
+  }
+}
+
+/**
+ * R4-008: pump guest broker requests from the scratch NDJSON channel to the
+ * ProgramBroker and write responses back. Polls the request file while the
+ * guest runs (bounded by guest lifetime; stopped when the run settles).
+ * Every request goes through `broker.handle` — there is no other host path.
+ */
+function startGuestBrokerPump(
+  scratchDir: string,
+  broker: import("./program-broker.ts").ProgramBroker,
+  signal?: AbortSignal,
+): { stop(): Promise<void> } {
+  const reqFile = path.join(scratchDir, ".bw-broker-requests.ndjson")
+  let offset = 0
+  let stopped = false
+  let timer: ReturnType<typeof setInterval> | undefined
+  const tick = async (): Promise<void> => {
+    if (stopped) return
+    let text = ""
+    try {
+      text = readFileSync(reqFile, "utf8")
+    } catch {
+      return
+    }
+    if (text.length <= offset) return
+    const chunk = text.slice(offset)
+    offset = text.length
+    for (const line of chunk.split("\n")) {
+      if (line.trim() === "") continue
+      let parsed: { seq?: number; tool?: string; input?: Record<string, unknown> }
+      try {
+        parsed = JSON.parse(line) as typeof parsed
+      } catch {
+        continue
+      }
+      if (typeof parsed.seq !== "number" || typeof parsed.tool !== "string") continue
+      const result = signal?.aborted
+        ? { ok: false, output: "", reason: "cancelled", tool: parsed.tool, assessment: "block" }
+        : await broker.handle({ tool: parsed.tool, input: parsed.input ?? {} })
+      try {
+        writeFileSync(
+          path.join(scratchDir, `.bw-broker-response-${parsed.seq}.json`),
+          JSON.stringify(result),
+          { mode: 0o600 },
+        )
+      } catch {
+        // Guest gone; nothing to deliver.
+      }
+    }
+  }
+  timer = setInterval(() => {
+    void tick()
+  }, 10)
+  timer.unref()
+  return {
+    async stop() {
+      stopped = true
+      if (timer !== undefined) clearInterval(timer)
+      await tick()
+    },
   }
 }
 

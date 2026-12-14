@@ -142,6 +142,16 @@ test("BW-098 broker: edit requires operator confirmation; decline leaves the fil
       input: { path: "a.txt", oldText: "alpha", newText: "CHANGED" },
     })
     assert.equal(result.ok, true, result.reason ?? "broker call failed")
+    // R4-008: guest edits are proposals — nothing is applied until the host
+    // explicitly applies the proposal (stale-target revalidated at apply).
+    assert.ok(result.proposal !== undefined, "edit must return a proposal, not apply directly")
+    assert.match(
+      readFileSync(path.join(approved.workspace, "a.txt"), "utf8"),
+      /^alpha/m,
+      "proposal alone must not modify the file",
+    )
+    const applied = approved.broker.applyProposal(result.proposal)
+    assert.equal(applied.ok, true, applied.reason ?? "apply failed")
     assert.match(readFileSync(path.join(approved.workspace, "a.txt"), "utf8"), /CHANGED/)
     assert.ok(approved.confirmCalls.includes("edit_file"))
   } finally {

@@ -69,6 +69,8 @@ import {
 import {
   applyPreparedEdit,
   BUILTIN_TOOL_DEFINITIONS,
+  executeCodeAvailable,
+  selectToolDefinitions,
   executeListFiles,
   executeReadFile,
   prepareEditFile,
@@ -78,7 +80,8 @@ import {
   type PreparedEdit,
 } from "./tools.ts"
 import { localCommandBackend, runWithBackend, type ExecutionBackend } from "./execution-backend.ts"
-import { executeCodeIsolated, nodeBinaryPath } from "./execute-code.ts"
+import { executeCodeIsolated, nodeBinaryPath, runtimeAvailable } from "./execute-code.ts"
+import { ProgramBroker } from "./program-broker.ts"
 import { verifiedFailureMemory, resolveProjectIdentity } from "./memory.ts"
 import type { MemoryCandidate } from "./memory-candidates.ts"
 import { queuePath, readQueue, writeQueue, type QueuedCandidate } from "./memory-review.ts"
@@ -204,6 +207,10 @@ export type ApprovalRequest =
       readonly callId: string
       readonly programId: string
       readonly programDigest: string
+      /** R4-009: exact reviewed source (shown in the approval card, digest-bound). */
+      readonly programText?: string
+      /** R4-009: enforced limits shown + bound at approval. */
+      readonly timeoutMs?: number
       readonly sandboxWarning: string
       readonly allowAlways?: boolean
       readonly suggestedPattern?: string
@@ -284,6 +291,20 @@ function escapeTrustAttr(text: string): string {
   return text.replace(/["&<>\r\n\0]/g, "_")
 }
 
+/** R4-009: one capability-gated registry for instructions, dispatch, and unknown-tool refusals. */
+function gatedToolDefinitions(): readonly (typeof BUILTIN_TOOL_DEFINITIONS)[number][] {
+  return selectToolDefinitions({
+    executeCodeAvailable: executeCodeAvailable() && runtimeAvailable(nodeBinaryPath()),
+  }) as typeof BUILTIN_TOOL_DEFINITIONS
+}
+
+function availableToolNames(permissionMode: PermissionMode, trusted: boolean): string[] {
+  const all = gatedToolDefinitions().map((d) => d.name)
+  if (permissionMode === "ask") return all.filter((n) => n === "list_files" || n === "read_file")
+  if (!trusted) return all.filter((n) => n === "list_files" || n === "read_file")
+  return all
+}
+
 function buildSystemPrompt(
   workspace: string,
   trusted: boolean,
@@ -299,7 +320,7 @@ function buildSystemPrompt(
 ): string {
   const approvalGuidance =
     permissionMode === "ask"
-      ? "Workspace mode is 'ask' (read-only): list_files and read_file are available; edit_file and run_command are disabled."
+      ? "Workspace mode is 'ask' (read-only): list_files and read_file are available; edit_file, run_command and execute_code are disabled."
       : !trusted
         ? canUnlockEdits
           ? "Workspace trust is not yet granted: list_files and read_file run immediately; proposing edit_file will ask the user interactively to trust the workspace and apply (run_command remains disabled until trusted)."
@@ -315,7 +336,7 @@ function buildSystemPrompt(
     "You are Bashwink, a focused local coding assistant.",
     `Workspace directory: ${workspace}`,
     approvalGuidance,
-    "Available tools: list_files, read_file, edit_file, run_command.",
+    `Available tools: ${availableToolNames(permissionMode, trusted).join(", ")}.`,
     "For code reviews, inspect package layout before choosing paths. Use the captured Git baseline for initial status. If a read fails, locate the file and retry. Follow workspace instructions.",
     "Read relevant files before proposing edits. Keep changes minimal. Never claim a command or test passed unless an observed tool result in this session confirms exitCode 0.",
     "Share concise findings as you investigate. Give each edit or command a brief purpose. For each task, identify expected outcomes and run suitable checks on the final result, creating focused tests when useful. For applications, exercise available user flows. If a check cannot run, report the blocker and what remains for the user. Distinguish inspected code from executed checks and summarize completed work, results and limitations honestly.",
@@ -365,7 +386,7 @@ function buildSystemPrompt(
 
 function estimateRequestInputTokens(messages: readonly ChatMessage[]): number {
   const bytes = Buffer.byteLength(
-    JSON.stringify({ messages, tools: BUILTIN_TOOL_DEFINITIONS }),
+    JSON.stringify({ messages, tools: gatedToolDefinitions() }),
     "utf8",
   )
   return Math.ceil(bytes / 3)
@@ -1726,7 +1747,7 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
           completion = await completeFn({
             config: input.config,
             messages,
-            tools: BUILTIN_TOOL_DEFINITIONS,
+            tools: gatedToolDefinitions(),
             env,
             ...(deps.onEvent
               ? {
@@ -2009,9 +2030,11 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
           continue
         }
 
-        const isKnown = BUILTIN_TOOL_DEFINITIONS.some((d) => d.name === call.name)
+        const isKnown = gatedToolDefinitions().some((d) => d.name === call.name)
         if (!isKnown) {
-          const msg = `Unknown tool '${call.name}'. Built-in tools are list_files, read_file, edit_file, run_command.`
+          const msg = `Unknown tool '${call.name}'. Built-in tools are ${gatedToolDefinitions()
+            .map((d) => d.name)
+            .join(", ")}.`
           recorder.recordTool("denied", ref, { input: call.input, note: msg })
           const res: ToolDispatchResult = {
             callId: call.id,
@@ -2875,6 +2898,8 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
               callId: call.id,
               programId,
               programDigest,
+              programText,
+              timeoutMs: requestedTimeout,
               sandboxWarning,
               ...meta,
             }),
@@ -2919,13 +2944,57 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
             source: auth.source,
           })
           const startedAt = performance.now()
+          // R4-009: remaining parent limits propagate — the program timeout
+          // is capped by the run's remaining elapsed budget, and the guest
+          // broker grant is intersected from the parent's remaining
+          // tool-call budget (never a fresh allowance).
+          const remainingElapsedMs =
+            budgets.maxElapsedMs !== undefined
+              ? Math.max(1, budgets.maxElapsedMs - (Date.now() - runStartedMs))
+              : undefined
+          const effectiveTimeoutMs =
+            remainingElapsedMs !== undefined
+              ? Math.min(requestedTimeout, remainingElapsedMs)
+              : requestedTimeout
+          const remainingToolCalls =
+            budgets.maxToolCalls !== undefined
+              ? Math.max(0, budgets.maxToolCalls - totalToolCalls)
+              : 50
+          const guestBroker = new ProgramBroker(
+            {
+              programId,
+              actorId: "parent",
+              runId,
+              tools: ["list_files", "read_file", "edit_file", "run_command"],
+              maxRequests: remainingToolCalls,
+              maxTokens:
+                budgets.maxTotalTokens !== undefined
+                  ? Math.max(0, budgets.maxTotalTokens - totalTokens)
+                  : 200_000,
+            },
+            {
+              boundary,
+              config: input.config,
+              policyContext: {
+                workspace: boundary.workspace,
+                trusted: boundary.trusted,
+                mode: permissionMode,
+              },
+              confirm: async () => false,
+              timeoutMs: Math.min(effectiveTimeoutMs, budgets.commandTimeoutMs ?? 30_000),
+              ...(input.signal !== undefined ? { signal: input.signal } : {}),
+              ...(activeSecret ? { activeSecret } : {}),
+            },
+          )
           const record = await executeCodeIsolated({
             config: input.config,
             programId,
             programText,
             runtimePath: nodeBinaryPath(),
-            timeoutMs: requestedTimeout,
+            timeoutMs: effectiveTimeoutMs,
             ...(activeSecret ? { activeSecret } : {}),
+            ...(input.signal !== undefined ? { signal: input.signal } : {}),
+            broker: guestBroker,
           })
           const durationMs = performance.now() - startedAt
           const ok = record.outcome === "completed" && record.exitCode === 0
@@ -2936,6 +3005,12 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
             record.outputDigest !== null ? `outputDigest: ${record.outputDigest}` : "",
             record.policyDigest !== null ? `policyDigest: ${record.policyDigest}` : "",
             record.detail,
+            // R4-009: bounded captured output delivered to the parent (the
+            // runner already bounds to 64KiB and scrubs the active secret;
+            // sanitize again at this boundary with the run secret).
+            ...(record.output !== undefined && record.output !== ""
+              ? [`output:\n${sanitizeSecretText(record.output, activeSecret)}`]
+              : []),
           ]
             .filter(Boolean)
             .join("\n")

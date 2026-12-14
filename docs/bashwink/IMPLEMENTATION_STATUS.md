@@ -7,7 +7,10 @@ His E2E pass with the #131 harness overlay is a different tree. The current bran
 already contains that harness; its Windows behavior is not qualified here. See
 [review evidence](TEST_EVIDENCE.md#2026-12-14--balaji-platform-follow-up-and-pr-review).
 The original bundle was subsequently recovered and experimental candidate `1ea4e70`
-passed four macOS checks. It remains unqualified on Windows.
+passed four macOS checks. Balaji reports that all four checks passed on native Windows
+and WSL2 for both tested Node versions. The intermittent snapshot failure and the
+untested split-UTF-8 edge case remain open; his raw logs have not been independently
+inspected. These candidate-specific results do not complete broader qualification.
 
 The standalone provider aborts connection setup when an in-flight model
 request is cancelled or times out. Local regression tests verify that a delayed

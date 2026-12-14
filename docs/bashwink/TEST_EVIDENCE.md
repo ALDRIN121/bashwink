@@ -2662,3 +2662,22 @@ and a false changed-file report for unchanged `a.txt`; the focused declined-edit
 exited 1. The normal-Git control exited 0. Partial observation remains marked
 unobservable and proof is inconclusive, but changed-file and scope reporting can be
 misleading. This timing path and the original intermittent failures remain open.
+
+## 2026-12-14 — candidate 1ea4e70 external test report
+
+In [email](https://mail.google.com/mail/u/?authuser=aldrinjoseph7890%40gmail.com#all/1a2736421b774644),
+Balaji reports verifying the bundle checksum, `git bundle verify`, and the exact
+candidate commit in a disposable clone without local patches. Native Windows 11 x64
+standalone, install, ConPTY E2E and independence each exited 0 on Node 22.13.0 and
+22.23.5; standalone reported 135 passed and seven Python PTY skips per version.
+WSL2 reports all four checks passed on both Node versions, including 142 standalone
+tests and 12/12 E2E scenarios per version. The intermittent independence failure did
+not recur; the split-UTF-8 edge case was not specifically exercised. Attached raw
+logs were not independently inspected, and the report does not establish a fix for
+the intermittent failure or broader cross-platform qualification.
+
+The owner requested recording these results on #136, closing that completed testing
+request and tracking the snapshot issue separately. GitHub's connected integration
+returned HTTP 403 `Resource not accessible by integration` for issue creation and
+comment creation. Neither was written, and #136 remains open. Balaji was informed
+of the results, remaining PR findings and access limitation by email.

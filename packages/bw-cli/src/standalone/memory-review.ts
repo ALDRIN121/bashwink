@@ -193,7 +193,8 @@ export function applyDecision(
     return {
       queue,
       store,
-      reason: "review context has no project identity; refusing to decide a project-owned candidate",
+      reason:
+        "review context has no project identity; refusing to decide a project-owned candidate",
     }
   }
   if (candidate.projectKey === undefined || candidate.projectKey.trim() === "") {

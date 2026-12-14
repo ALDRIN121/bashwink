@@ -2,14 +2,17 @@
 
 **14 December platform follow-up:** The original `5e77ec8` bundle was recovered and
 verified. Experimental candidate `1ea4e70` contains only its #131 harness overlay
-and passed the four local macOS checks; it still needs native Windows qualification.
+and passed the four local macOS checks. Balaji reports all four checks passed on
+native Windows and WSL2 on both tested Node versions; attached raw logs have not
+been independently inspected.
 Review the #131 harness's split-UTF-8 decoding and process
 startup configuration on Windows. Investigate the intermittent Windows independence
 failure separately; a passing rerun does not erase a failure. Resolve #138's proof
 driver false-success path and validate #139's fixes; see the latest
 [review evidence](TEST_EVIDENCE.md#2026-12-14--balaji-platform-follow-up-and-pr-review).
-After explicit owner authorization, the candidate bundle and Windows retest request
-were emailed to Balaji. Await his results before assessing Windows qualification.
+Record the reported results on #136 and close the completed verification request,
+then open a separate tracker for the snapshot timeout. Both GitHub writes returned
+403 from the connected integration; the issue remains open. Balaji was informed by email.
 The current Phase 3 gate is open on protected-write prevention (T062-01); the
 round-2 state block below is historical, not the latest review verdict.
 

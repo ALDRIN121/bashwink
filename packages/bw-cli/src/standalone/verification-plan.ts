@@ -35,8 +35,16 @@
 
 import { createHash } from "node:crypto"
 import { existsSync, readFileSync } from "node:fs"
+import { writeFileSync } from "node:fs"
 import path from "node:path"
 import { localCommandBackend, runWithBackend, type BackendResult } from "./execution-backend.ts"
+import {
+  buildPolicy,
+  probeEnforcement,
+  restrictedVerifierBackend,
+  verifyPolicyTargets,
+  type EnforcementEvidence,
+} from "./verifier-sandbox.ts"
 import { createBoundaryContext, isWorkspaceTrusted } from "./security.ts"
 import {
   isTestRunnerInvocation,
@@ -105,6 +113,20 @@ export interface VerificationPlanInput {
    * inconclusive instead of crediting a weakened assertion.
    */
   readonly protectedPaths?: readonly string[]
+  /**
+   * BW-062/T062-01: confine comparison writes to a verifier-only policy.
+   *
+   * When supplied, both tree runs execute under one Seatbelt policy that denies writes to
+   * `protectedTargets` — the author's evidence, the frozen baseline, and the pinned tests. The
+   * policy is proven by a runtime denial control before anything is dispatched; if that control
+   * cannot demonstrate enforcement, nothing runs and the comparison is inconclusive.
+   *
+   * Absent, behaviour is unchanged: local execution with detection only.
+   */
+  readonly confinement?: {
+    readonly protectedTargets: readonly string[]
+    readonly scratchDir: string
+  }
   /** The exact command tokens to run in each tree (no shell). */
   readonly command: readonly string[]
   readonly baseDir: string
@@ -243,12 +265,36 @@ function defaultConfig(): StandaloneConfig {
   }
 }
 
+interface AppliedConfinement {
+  readonly policyPath: string
+  readonly evidence: EnforcementEvidence
+}
+
+/** A tree that was never executed. Used when confinement refuses before dispatch. */
+function absent(tree: "base" | "candidate", testBytesDigest?: string): TreeRunObservation {
+  return {
+    tree,
+    label: tree,
+    exitCode: null,
+    timedOut: false,
+    cancelled: false,
+    executionUncertain: true,
+    ...(testBytesDigest !== undefined ? { testBytesDigest } : {}),
+    observed: null,
+    cause: "setup",
+    failingCases: [],
+    passingCases: [],
+    outputDigest: digestOf(Buffer.from("not dispatched: verifier confinement refused")),
+  }
+}
+
 async function runOnce(
   tree: "base" | "candidate",
   dir: string,
   input: VerificationPlanInput,
   label: string,
   testBytesDigest?: string,
+  confinement?: AppliedConfinement,
 ): Promise<TreeRunObservation> {
   const timeoutMs = input.timeoutMs ?? 60_000
   const [exe, ...args] = input.command
@@ -311,7 +357,15 @@ async function runOnce(
       outputDigest: digestOf(Buffer.from(preparedPrep.reason)),
     }
   }
-  const backend = localCommandBackend(config, { baseEnv: env })
+  // The reporting backend is the one that actually executes: capability comes from the confinement
+  // in force here, never from a caller-supplied flag.
+  const backend = confinement
+    ? restrictedVerifierBackend(config, {
+        policyPath: confinement.policyPath,
+        evidence: confinement.evidence,
+        baseEnv: env,
+      })
+    : localCommandBackend(config, { baseEnv: env })
   const result: BackendResult<CommandRunResult> = await runWithBackend(
     backend,
     preparedPrep.prepared,
@@ -503,13 +557,53 @@ export async function compareVerificationTrees(
     }
   }
 
-  const base = await runOnce("base", input.baseDir, input, "base", baseDigest)
+  // Prove enforcement once, under the exact policy both runs will use, before dispatching either.
+  let confinement: AppliedConfinement | undefined
+  if (input.confinement !== undefined) {
+    const targets = verifyPolicyTargets(input.confinement.protectedTargets)
+    const refuse = (reasons: readonly string[]) => ({
+      version: 1 as const,
+      classification: "inconclusive" as const,
+      testPath: input.testPath,
+      testBytesDigest,
+      command: input.command.join(" "),
+      base: absent("base", testBytesDigest),
+      candidate: absent("candidate", testBytesDigest),
+      reasons: [...reasons],
+    })
+    if (!targets.ok) {
+      return refuse([
+        "verifier confinement refused: protected targets are not resolvable",
+        ...targets.problems,
+      ])
+    }
+    const policyPath = path.join(input.confinement.scratchDir, "verifier-confinement.sb")
+    try {
+      writeFileSync(policyPath, buildPolicy(targets.canonical))
+    } catch (error) {
+      return refuse([
+        `verifier confinement refused: policy could not be written (${String(error)})`,
+      ])
+    }
+    const evidence = probeEnforcement(targets.canonical)
+    if (!evidence.enforced) {
+      const failed = evidence.checks.filter((c) => !c.ok).map((c) => `${c.name}: ${c.detail}`)
+      return refuse([
+        `verifier confinement refused: the runtime denial control could not demonstrate enforcement (${evidence.reason})`,
+        ...failed,
+      ])
+    }
+    confinement = { policyPath, evidence }
+  }
+
+  const base = await runOnce("base", input.baseDir, input, "base", baseDigest, confinement)
   const candidate = await runOnce(
     "candidate",
     input.candidateDir,
     input,
     "candidate",
     candidateDigest,
+    confinement,
   )
   const repeats = Math.max(1, input.candidateRepeats ?? 1)
   const candidateRuns: TreeRunObservation[] = [candidate]

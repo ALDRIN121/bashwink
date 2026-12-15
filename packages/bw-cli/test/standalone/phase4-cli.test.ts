@@ -811,7 +811,12 @@ function ledgerSeed(runDir: string, runId: string, actorIds: readonly string[]):
       { id: `${actorId}:seed`, tool: "seed", sessionID: runId },
       { status: "completed", note: "fixture evidence" },
     )
-    ledger.linkActorHead(actorId, path.join(runDir, `evidence-${actorId}.jsonl`), recorder.head, recorder.length)
+    ledger.linkActorHead(
+      actorId,
+      path.join(runDir, `evidence-${actorId}.jsonl`),
+      recorder.head,
+      recorder.length,
+    )
     ledger.bindActorSession(actorId, runId)
   }
 }

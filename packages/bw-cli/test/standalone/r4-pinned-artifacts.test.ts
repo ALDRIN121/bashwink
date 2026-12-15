@@ -155,7 +155,10 @@ test("R4-010: nonzero worker exit with passing checks never yields done; depende
     assert.ok(ran.results.length > 0, `${ran.out}\n${ran.err}`)
     const kid1 = ran.results.find((r) => r.envelope.id === "kid-1")!
     const kid2 = ran.results.find((r) => r.envelope.id === "kid-2")!
-    assert.ok(kid1 !== undefined && kid2 !== undefined, JSON.stringify(ran.results.map((r) => r.envelope.id)))
+    assert.ok(
+      kid1 !== undefined && kid2 !== undefined,
+      JSON.stringify(ran.results.map((r) => r.envelope.id)),
+    )
     assert.equal(kid1.status, "failed", ran.out)
     assert.equal(kid1.artifact?.claim, "failed")
     assert.match((kid1.artifact?.knownRisks ?? []).join(" "), /worker exit 3/)

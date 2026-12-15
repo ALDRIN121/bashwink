@@ -177,11 +177,17 @@ test("BW-036: a false 'done' claim fails the artifact gate", () => {
     /per-check exit records/,
   )
   assert.match(
-    validateChildArtifact(envelope(), artifact({ checkRecords: [{ check: "node --test", exitCode: 1 }] })).join(" "),
+    validateChildArtifact(
+      envelope(),
+      artifact({ checkRecords: [{ check: "node --test", exitCode: 1 }] }),
+    ).join(" "),
     /recorded exit 1/,
   )
   assert.match(
-    validateChildArtifact(envelope(), artifact({ checkRecords: [{ check: "other", exitCode: 0 }] })).join(" "),
+    validateChildArtifact(
+      envelope(),
+      artifact({ checkRecords: [{ check: "other", exitCode: 0 }] }),
+    ).join(" "),
     /has no recorded exit code/,
   )
 })
@@ -395,7 +401,12 @@ test("BW-034: duplicate worktree allocation for one child refuses", () => {
 test("BW-100: board rejects forged senders, dedupes posts, targets wakeups", async () => {
   const board = new MessageBoard("run-1", new Set(["coord", "child-a", "child-b"]))
   const first = board.post({ id: "p1", sender: "child-a", text: "question?", mentions: ["coord"] })
-  const duplicate = board.post({ id: "p1", sender: "child-a", text: "question?", mentions: ["coord"] })
+  const duplicate = board.post({
+    id: "p1",
+    sender: "child-a",
+    text: "question?",
+    mentions: ["coord"],
+  })
   assert.equal(duplicate.seq, first.seq)
   assert.equal(board.all().length, 1)
   assert.throws(() => board.post({ id: "p2", sender: "mallory", text: "hi" }), /forged authority/)

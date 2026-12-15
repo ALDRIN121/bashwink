@@ -3113,7 +3113,12 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
                 budgetExhausted:
                   (budgets.maxRequests !== undefined && requests >= budgets.maxRequests) ||
                   (budgets.maxTotalTokens !== undefined && totalTokens >= budgets.maxTotalTokens),
-                ...(planScope ? { planScope, ...(approvedPlan?.id !== undefined ? { planId: approvedPlan.id } : {}) } : {}),
+                ...(planScope
+                  ? {
+                      planScope,
+                      ...(approvedPlan?.id !== undefined ? { planId: approvedPlan.id } : {}),
+                    }
+                  : {}),
                 ...(boundary.maxFiles !== undefined
                   ? { maxFiles: boundary.maxFiles, cumulativePaths: [...changedFilesSet] }
                   : {}),
@@ -3138,8 +3143,7 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
                   // R4-008 (round 5): authorize the COMPLETE prepared
                   // effect -- real executable + argv for commands.
                   const nestedPrepared = req.prepared as
-                    | PreparedEdit
-                    | import("./tools.ts").PreparedCommand
+                    PreparedEdit | import("./tools.ts").PreparedCommand
                   const nestedArgv =
                     nestedTool === "run_command" && "args" in nestedPrepared
                       ? [...(nestedPrepared as import("./tools.ts").PreparedCommand).args]
@@ -3179,9 +3183,7 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
               timeoutMs: Math.min(effectiveTimeoutMs, budgets.commandTimeoutMs ?? 30_000),
               ...(input.signal !== undefined ? { signal: input.signal } : {}),
               ...(activeSecret ? { activeSecret } : {}),
-              ...(deps.commandBackend !== undefined
-                ? { commandBackend: deps.commandBackend }
-                : {}),
+              ...(deps.commandBackend !== undefined ? { commandBackend: deps.commandBackend } : {}),
             },
           )
           const record = await executeCodeIsolated({

@@ -91,7 +91,10 @@ test("R4-002: barrier-synchronized processes — exactly one wins the last unit"
     // R4-002: wait for BOTH explicit readiness acknowledgements (handles
     // open), then release together -- no timing assumption.
     const readyDeadline = Date.now() + 15_000
-    while (!(existsSync(path.join(readyDir, "worker-a.ready")) && existsSync(path.join(readyDir, "worker-b.ready")))) {
+    while (!(
+      existsSync(path.join(readyDir, "worker-a.ready")) &&
+      existsSync(path.join(readyDir, "worker-b.ready"))
+    )) {
       if (Date.now() > readyDeadline) throw new Error("barrier workers never became ready")
       await new Promise((r) => setTimeout(r, 20))
     }

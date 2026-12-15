@@ -437,10 +437,7 @@ function startGuestBrokerPump(
         // newline-terminated frames. Decoding each read independently
         // corrupts a multibyte character split across reads
         // (cafe\u0301 -> replacement chars).
-        pendingBytes = Buffer.concat([
-          pendingBytes,
-          Buffer.from(buf.subarray(0, got)),
-        ])
+        pendingBytes = Buffer.concat([pendingBytes, Buffer.from(buf.subarray(0, got))])
         if (discardingOversized) {
           // Skip everything through the oversized frame's delimiter; the
           // bytes after it (if any) resume normal framing.
@@ -452,10 +449,7 @@ function startGuestBrokerPump(
           pendingBytes = Buffer.from(pendingBytes.subarray(nl + 1))
           discardingOversized = false
         }
-        if (
-          pendingBytes.length > MAX_BROKER_FRAME_BYTES &&
-          !pendingBytes.includes(0x0a)
-        ) {
+        if (pendingBytes.length > MAX_BROKER_FRAME_BYTES && !pendingBytes.includes(0x0a)) {
           // Oversized unterminated frame: enter discard-through-delimiter
           // mode. The guest's request is dropped, never dispatched; a
           // suffix after the delimiter is framed normally.
@@ -511,7 +505,9 @@ function startGuestBrokerPump(
           }
           if (
             parsed.input !== undefined &&
-            (parsed.input === null || typeof parsed.input !== "object" || Array.isArray(parsed.input))
+            (parsed.input === null ||
+              typeof parsed.input !== "object" ||
+              Array.isArray(parsed.input))
           ) {
             refuse(seq, tool, "broker request input must be a plain object")
             continue

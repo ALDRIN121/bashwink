@@ -146,9 +146,7 @@ export interface BrokerDeps {
      * PreparedCommand, and this is where they come from.
      */
     readonly prepared:
-      | import("./tools.ts").PreparedEdit
-      | import("./tools.ts").PreparedCommand
-      | null
+      import("./tools.ts").PreparedEdit | import("./tools.ts").PreparedCommand | null
   }) => Promise<boolean>
   readonly timeoutMs?: number
   readonly signal?: AbortSignal
@@ -201,8 +199,10 @@ export class ProgramBroker {
   constructor(grant: BrokerGrant, deps: BrokerDeps) {
     // R4-008: refuse ledger-less construction -- guest dispatch requires
     // durable shared reservations bound to the parent run.
-    if (deps.ledger === undefined || (typeof deps.ledger !== "object" || deps.ledger === null))
-      throw new Error("ProgramBroker requires a durable run ledger (refusing ledger-less guest dispatch)")
+    if (deps.ledger === undefined || typeof deps.ledger !== "object" || deps.ledger === null)
+      throw new Error(
+        "ProgramBroker requires a durable run ledger (refusing ledger-less guest dispatch)",
+      )
     // R4-008 (round 6): the ledger must be an ACTUAL RunLedger instance
     // (not merely a matching object) bound to THIS grant's run -- a
     // duck-typed impostor fails the instanceof and refuses here.
@@ -302,10 +302,7 @@ export class ProgramBroker {
     // R4-008 (round 5): reserve the ACTUAL remaining ceiling, never a
     // floor above what remains -- a 3-token grant admits one reference
     // byte of output, charged exactly, with no free marker bytes.
-    const tokenCharge = Math.min(
-      this.grant.tokensPerRequest ?? 8192,
-      remainingTokens,
-    )
+    const tokenCharge = Math.min(this.grant.tokensPerRequest ?? 8192, remainingTokens)
     if (remainingTokens < 1)
       return refuse("guest token budget exhausted (remaining < 1 token)", assessment.decision)
     // R4-008 (round 5): reserve the FULL remaining ceiling upper bound
@@ -324,7 +321,10 @@ export class ProgramBroker {
     // reservation/dispatch -- a zero-token reservation would otherwise
     // dispatch and only refuse the response afterwards.
     if (ledgerRemaining < 1)
-      return refuse("shared ledger token balance exhausted (remaining < 1 token; refusing before dispatch)", assessment.decision)
+      return refuse(
+        "shared ledger token balance exhausted (remaining < 1 token; refusing before dispatch)",
+        assessment.decision,
+      )
     const ledgerTokenReserve =
       this.grant.maxTokens >= 0
         ? Math.min(remainingTokens, ledgerRemaining)
@@ -402,8 +402,7 @@ export class ProgramBroker {
       // (tokenCharge, already added to usedTokens at claim time) -- the
       // earlier `maxTokens - usedTokens` read zero after its own claim and
       // starved every tiny-grant first response. 4 bytes per token.
-      const maxOutputBytes =
-        this.grant.maxTokens >= 0 ? Math.max(0, tokenCharge * 4) : 32 * 1024
+      const maxOutputBytes = this.grant.maxTokens >= 0 ? Math.max(0, tokenCharge * 4) : 32 * 1024
       const boundedUtf8 = Buffer.from(raw.output, "utf8")
       // R4-008 (round 5): the COMPLETE serialized response is bounded --
       // truncation marker bytes are themselves charged output, so they
@@ -612,7 +611,8 @@ export class ProgramBroker {
         if (this.deps.commandBackend === undefined)
           return {
             ok: false,
-            output: "nested run_command refused: no confined command backend wired (host fallback forbidden)",
+            output:
+              "nested run_command refused: no confined command backend wired (host fallback forbidden)",
           }
         if (this.deps.commandBackend !== undefined) {
           const { runWithBackend } = await import("./execution-backend.ts")
@@ -626,12 +626,18 @@ export class ProgramBroker {
               ok: false,
               output: `confined command ${backendResult.outcome}: ${backendResult.detail ?? "not executed"}`,
             }
-          return { ok: backendResult.value.exitCode === 0, output: scrub(backendResult.value.output) }
+          return {
+            ok: backendResult.value.exitCode === 0,
+            output: scrub(backendResult.value.output),
+          }
         }
         // Unreachable: the no-backend refusal above returns first. Kept as
         // a fail-closed guard so a future refactor cannot silently revive
         // host execution.
-        return { ok: false, output: "nested run_command refused: confined backend missing (fail-closed)" }
+        return {
+          ok: false,
+          output: "nested run_command refused: confined backend missing (fail-closed)",
+        }
       }
     }
     void tool

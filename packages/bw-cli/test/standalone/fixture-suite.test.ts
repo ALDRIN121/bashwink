@@ -37,7 +37,13 @@ const parent: ParentGrant = {
   readablePaths: ["."],
   network: false,
   credentials: [],
-  budget: { maxRequests: 1_000, maxTokens: 10_000_000, maxSteps: 200, maxCostUsd: 100, timeoutMs: 60_000 },
+  budget: {
+    maxRequests: 1_000,
+    maxTokens: 10_000_000,
+    maxSteps: 200,
+    maxCostUsd: 100,
+    timeoutMs: 60_000,
+  },
   model: "test-model",
 }
 

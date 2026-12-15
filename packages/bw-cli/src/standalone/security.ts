@@ -310,8 +310,14 @@ export function scrubbedChildEnv(
     const val = base[key]
     if (val === undefined) continue
     if (
-      (key === "BASHWINK_BOARD_RUN" || key === "BASHWINK_BOARD_ACTOR" || key === "BASHWINK_BOARD_TOKEN") &&
-      !(base["BASHWINK_BOARD_RUN"] !== undefined && base["BASHWINK_BOARD_ACTOR"] !== undefined && base["BASHWINK_BOARD_TOKEN"] !== undefined)
+      (key === "BASHWINK_BOARD_RUN" ||
+        key === "BASHWINK_BOARD_ACTOR" ||
+        key === "BASHWINK_BOARD_TOKEN") &&
+      !(
+        base["BASHWINK_BOARD_RUN"] !== undefined &&
+        base["BASHWINK_BOARD_ACTOR"] !== undefined &&
+        base["BASHWINK_BOARD_TOKEN"] !== undefined
+      )
     )
       continue
     out[key] = val

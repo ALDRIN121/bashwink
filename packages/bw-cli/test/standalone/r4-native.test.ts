@@ -11,7 +11,15 @@
  */
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs"
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { test } from "node:test"
@@ -229,8 +237,19 @@ test(
       assert.equal(existsSync(lateB), true, "sibling B never produced its own direct effect")
       // Liveness by signal, not exitCode alone (a zombie/exited child can
       // pin exitCode null until reaped in some runtimes).
-      const sentinelAlive = (() => { try { process.kill(sentinel.pid as number, 0); return true } catch { return false } })()
-      assert.equal(sentinelAlive && sentinel.exitCode === null, true, "independent sentinel not alive after both retirements")
+      const sentinelAlive = (() => {
+        try {
+          process.kill(sentinel.pid as number, 0)
+          return true
+        } catch {
+          return false
+        }
+      })()
+      assert.equal(
+        sentinelAlive && sentinel.exitCode === null,
+        true,
+        "independent sentinel not alive after both retirements",
+      )
       // Sentinel must still be alive after A fully retired.
       assert.equal(sentinel.exitCode, null, "independent sentinel was killed by sibling retirement")
       // B still running: its descendant is not ours to reap yet. Cancel B via timeout is long;
@@ -322,7 +341,11 @@ test(
         assert.equal(postSentinel.exitCode, null, "post-baseline sentinel was adopted/killed")
         await new Promise((r) => setTimeout(r, 1300))
         assert.equal(existsSync(late), false, "workload descendant acted after retirement")
-        assert.equal(postSentinel.exitCode, null, "post-baseline sentinel died during retirement window")
+        assert.equal(
+          postSentinel.exitCode,
+          null,
+          "post-baseline sentinel died during retirement window",
+        )
       } finally {
         postSentinel.kill("SIGKILL")
       }

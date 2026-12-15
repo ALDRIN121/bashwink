@@ -8,7 +8,16 @@
  */
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { existsSync, lstatSync as fsLstat, mkdirSync, mkdtempSync, readFileSync, readlinkSync as fsReadlink, rmSync, writeFileSync } from "node:fs"
+import {
+  existsSync,
+  lstatSync as fsLstat,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readlinkSync as fsReadlink,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import test from "node:test"
@@ -53,7 +62,12 @@ function seedRunLedger(runDir: string, runId: string, actorIds: readonly string[
       { id: `${actorId}:seed`, tool: "seed", sessionID: runId },
       { status: "completed", note: "fixture evidence" },
     )
-    ledger.linkActorHead(actorId, path.join(runDir, `evidence-${actorId}.jsonl`), recorder.head, recorder.length)
+    ledger.linkActorHead(
+      actorId,
+      path.join(runDir, `evidence-${actorId}.jsonl`),
+      recorder.head,
+      recorder.length,
+    )
     ledger.bindActorSession(actorId, runId)
   }
 }
@@ -104,7 +118,9 @@ function fixture() {
       if (st.isSymbolicLink()) chunks.push(`U ${rel} symlink -> ${fsReadlink(abs)}`)
       else if (st.isFile()) {
         const bytes = readFileSync(abs)
-        chunks.push(`U ${rel} mode=${(st.mode & 0o777).toString(8)} bytes=${bytes.length} sha=${patchDigest(bytes.toString("latin1"))}`)
+        chunks.push(
+          `U ${rel} mode=${(st.mode & 0o777).toString(8)} bytes=${bytes.length} sha=${patchDigest(bytes.toString("latin1"))}`,
+        )
       } else chunks.push(`U ${rel} non-file mode=${(st.mode & 0o777).toString(8)}`)
     }
     return chunks.join("\n")
@@ -268,7 +284,17 @@ test("R4-011: caller-supplied --base mismatching the recorded base refuses (stal
   try {
     const io = fakeIo()
     const code = await runStandalone(
-      ["team", "integrate", "--run", "run-011", "--base", "0".repeat(40), "--repo", f.repo, "--preview"],
+      [
+        "team",
+        "integrate",
+        "--run",
+        "run-011",
+        "--base",
+        "0".repeat(40),
+        "--repo",
+        f.repo,
+        "--preview",
+      ],
       { cwd: f.repo, env: f.env, io },
     )
     assert.equal(code, 1)

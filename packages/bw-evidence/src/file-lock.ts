@@ -147,7 +147,11 @@ export function acquireFileLock(lockPath: string, options: FileLockOptions = {})
 
   for (;;) {
     try {
-      const fd = openSync(lockPath, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600)
+      const fd = openSync(
+        lockPath,
+        constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY,
+        0o600,
+      )
       try {
         writeSync(fd, `${token}\n`, null, "utf8")
         fsyncSync(fd)

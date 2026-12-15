@@ -37,8 +37,7 @@
 
 import { spawnSync } from "node:child_process"
 import { createHash, randomBytes } from "node:crypto"
-import { constants as fsConstants,
-} from "node:fs"
+import { constants as fsConstants } from "node:fs"
 import {
   accessSync,
   statSync,
@@ -76,10 +75,7 @@ import {
 } from "./coordinator.ts"
 import { acquireFileLock } from "../../../bw-evidence/src/file-lock.ts"
 import { executeCodeIsolated, nodeBinaryPath } from "./execute-code.ts"
-import {
-  NativeBackendUnavailable,
-  runConfinedCommand,
-} from "./native-backend.ts"
+import { NativeBackendUnavailable, runConfinedCommand } from "./native-backend.ts"
 import {
   HypothesisLedger,
   PersistentDebugLedger,
@@ -206,7 +202,10 @@ function grantSchemaProblems(label: string, raw: unknown): string[] {
     if (!Array.isArray(v) || v.some((x) => typeof x !== "string" || (x as string).length === 0))
       problems.push(`${label} ${field} must be an array of non-empty strings`)
   }
-  strArray("tools"); strArray("writablePaths"); strArray("readablePaths"); strArray("credentials")
+  strArray("tools")
+  strArray("writablePaths")
+  strArray("readablePaths")
+  strArray("credentials")
   if (typeof g["network"] !== "boolean") problems.push(`${label} network must be a boolean`)
   if (typeof g["model"] !== "string" || (g["model"] as string).length === 0)
     problems.push(`${label} model must be a non-empty string`)
@@ -233,23 +232,49 @@ function envelopeSchemaProblems(raw: unknown): string[] {
   if (raw === null || typeof raw !== "object" || Array.isArray(raw))
     return ["envelope must be a JSON object"]
   const e = raw as Record<string, unknown>
-  if (typeof e["id"] !== "string" || (e["id"] as string).length === 0) problems.push("envelope id is required")
-  else if (!RUN_ID_SAFE.test(e["id"] as string)) problems.push(`envelope id '${String(e["id"])}' is not a canonical identifier`)
-  if (typeof e["goal"] !== "string" || (e["goal"] as string).trim().length === 0) problems.push("envelope goal is required")
-  if (e["mode"] !== "read" && e["mode"] !== "write") problems.push(`child mode '${String(e["mode"])}' must be 'write' or 'read'`)
+  if (typeof e["id"] !== "string" || (e["id"] as string).length === 0)
+    problems.push("envelope id is required")
+  else if (!RUN_ID_SAFE.test(e["id"] as string))
+    problems.push(`envelope id '${String(e["id"])}' is not a canonical identifier`)
+  if (typeof e["goal"] !== "string" || (e["goal"] as string).trim().length === 0)
+    problems.push("envelope goal is required")
+  if (e["mode"] !== "read" && e["mode"] !== "write")
+    problems.push(`child mode '${String(e["mode"])}' must be 'write' or 'read'`)
   for (const f of ["tools", "readablePaths", "writablePaths", "credentials", "testChecks"]) {
     const v = e[f]
     // R4-001 (round 5): empty strings refuse (an empty scope would
     // normalize to the whole workspace downstream).
-    if (!Array.isArray(v) || v.some((x) => typeof x !== "string" || (x as string).trim().length === 0))
+    if (
+      !Array.isArray(v) ||
+      v.some((x) => typeof x !== "string" || (x as string).trim().length === 0)
+    )
       problems.push(`envelope ${f} must be an array of non-empty strings`)
   }
-  if (typeof e["model"] !== "string" || (e["model"] as string).length === 0) problems.push("envelope model is required")
+  if (typeof e["model"] !== "string" || (e["model"] as string).length === 0)
+    problems.push("envelope model is required")
   if (typeof e["network"] !== "boolean") problems.push("envelope network must be a boolean")
   if (typeof e["cancellable"] !== "boolean") problems.push("envelope cancellable must be a boolean")
   if (!Number.isSafeInteger(e["depth"]) || (e["depth"] as number) !== 0)
     problems.push(`envelope depth must be exactly 0 (got ${String(e["depth"])})`)
-  problems.push(...grantSchemaProblems("envelope", { tools: e["tools"], writablePaths: e["writablePaths"], readablePaths: e["readablePaths"], credentials: e["credentials"], network: e["network"], model: e["model"], budget: e["budget"] }).filter((x) => !x.startsWith("envelope tools") && !x.startsWith("envelope writablePaths") && !x.startsWith("envelope readablePaths") && !x.startsWith("envelope credentials") && !x.startsWith("envelope network") && !x.startsWith("envelope model")))
+  problems.push(
+    ...grantSchemaProblems("envelope", {
+      tools: e["tools"],
+      writablePaths: e["writablePaths"],
+      readablePaths: e["readablePaths"],
+      credentials: e["credentials"],
+      network: e["network"],
+      model: e["model"],
+      budget: e["budget"],
+    }).filter(
+      (x) =>
+        !x.startsWith("envelope tools") &&
+        !x.startsWith("envelope writablePaths") &&
+        !x.startsWith("envelope readablePaths") &&
+        !x.startsWith("envelope credentials") &&
+        !x.startsWith("envelope network") &&
+        !x.startsWith("envelope model"),
+    ),
+  )
   return problems
 }
 
@@ -464,7 +489,11 @@ async function confinedShell(
   env: Record<string, string>,
   timeoutMs: number,
   signal?: AbortSignal,
-): Promise<{ readonly exitCode: number | null; readonly output: string; readonly policyDigest: string }> {
+): Promise<{
+  readonly exitCode: number | null
+  readonly output: string
+  readonly policyDigest: string
+}> {
   if (ctx.config === undefined)
     throw new Error("team dispatch requires a saved config (refusing to invent authority)")
   const writableRoots = envelope.writablePaths.map((rel) => path.resolve(worktree, rel))
@@ -504,7 +533,11 @@ async function confinedShell(
     // (process-group kill + descendant retirement), never a fire-and-forget race.
     ...(signal !== undefined ? { signal } : {}),
   })
-  return { exitCode: resolved.exitCode, output: resolved.output, policyDigest: resolved.policyDigest }
+  return {
+    exitCode: resolved.exitCode,
+    output: resolved.output,
+    policyDigest: resolved.policyDigest,
+  }
 }
 
 async function handleTeamRun(
@@ -521,14 +554,18 @@ async function handleTeamRun(
   // R4-001 (round 5): an empty team refuses before any state creation --
   // `[].every(...)` vacuously succeeding is not a successful run.
   if (!Array.isArray(spec.children) || spec.children.length === 0) {
-    io.writeError("team spec declares no children; refusing (empty teams produce no work and no state)\n")
+    io.writeError(
+      "team spec declares no children; refusing (empty teams produce no work and no state)\n",
+    )
     return 1
   }
   // R4-001: complete child schemas before ANY authority logic or spawn.
   for (const c of spec.children) {
     const schemaProblems = envelopeSchemaProblems(c)
     if (schemaProblems.length > 0)
-      throw new Error(`envelope '${(c as Partial<ChildEnvelope>).id ?? "?"}' malformed: ${schemaProblems.join("; ")}`)
+      throw new Error(
+        `envelope '${(c as Partial<ChildEnvelope>).id ?? "?"}' malformed: ${schemaProblems.join("; ")}`,
+      )
   }
   // R4-001/R4-022 (round 5): executor shape validates BEFORE any state
   // creation or allocation -- a malformed executor never leaves a ledger
@@ -546,7 +583,7 @@ async function handleTeamRun(
       (ex.args as unknown[]).every((a) => typeof a === "string")
     if (!hasProgram && !hasShell) {
       io.writeError(
-        "spec executor refused: provide --executor-program <file> or executor {kind:\"shell\", command, args} in the spec (validated before allocation)\n",
+        'spec executor refused: provide --executor-program <file> or executor {kind:"shell", command, args} in the spec (validated before allocation)\n',
       )
       return 1
     }
@@ -565,7 +602,12 @@ async function handleTeamRun(
   // `team budget` reads the same file. A resumed run reopens it (pending
   // holds survive; nothing is double-spent).
   const runId = readFlag(args, "--run") ?? `team-${Date.now()}`
-  const ledger = openRunLedger(ctx, runId, parent, spec.children.map((c) => c.id))
+  const ledger = openRunLedger(
+    ctx,
+    runId,
+    parent,
+    spec.children.map((c) => c.id),
+  )
   // BW-100: persisted board with the coordinator + child ids as members.
   const boardMembers = ["coordinator", "parent", ...spec.children.map((c) => c.id)]
   const board = loadFileBoard(ctx, runId, boardMembers)
@@ -605,8 +647,7 @@ async function handleTeamRun(
       // only), so changed paths come from the worktree observation; the
       // program's own exit is NOT the test result — declared checks run
       // against the resulting tree.
-      const changedPaths =
-        worktree !== null ? observedChangedPaths(worktree, pinnedBase) : []
+      const changedPaths = worktree !== null ? observedChangedPaths(worktree, pinnedBase) : []
       const checks =
         worktree !== null
           ? await runChecksAndReobserve(
@@ -639,17 +680,19 @@ async function handleTeamRun(
       const artifact: ChildArtifact = {
         childId: envelope.id,
         changedPaths,
-        patchId:
-          worktree !== null ? patchDigest(observedDiffText(worktree, pinnedBase)) : null,
+        patchId: worktree !== null ? patchDigest(observedDiffText(worktree, pinnedBase)) : null,
         commitId: null,
-        testExitCode:
-          checks === null ? null : checks.failedCheck === null ? 0 : checks.exitCode,
+        testExitCode: checks === null ? null : checks.failedCheck === null ? 0 : checks.exitCode,
         ...(checks !== null ? { checkRecords: checks.checkRecords } : {}),
         ...(checks !== null ? { observedTreeDigest: checks.observedTreeDigest } : {}),
         knownRisks: [
           ...(programOk ? [] : [`program exit ${String(record.exitCode)}`]),
-          ...(checksPassed ? [] : [`declared check failed: ${checks?.failedCheck ?? "(no worktree)"}`]),
-          ...(checks?.drifted ? ["declared check modified the tested tree (re-observation drift)"] : []),
+          ...(checksPassed
+            ? []
+            : [`declared check failed: ${checks?.failedCheck ?? "(no worktree)"}`]),
+          ...(checks?.drifted
+            ? ["declared check modified the tested tree (re-observation drift)"]
+            : []),
         ],
         claim: programOk && checksPassed ? "done" : "failed",
         // R4-005: measured usage -- one request, the program's own output
@@ -715,8 +758,7 @@ async function handleTeamRun(
         recordChildEvent(ledger, envelope.id, "shell-refused", { reason, launches: 0 })
         throw new Error(reason)
       }
-      const changedPaths =
-        worktree !== null ? observedChangedPaths(worktree, pinnedBase) : []
+      const changedPaths = worktree !== null ? observedChangedPaths(worktree, pinnedBase) : []
       // R4-010: the worker's own exit is work evidence, not the test result.
       // Declared checks run independently against the resulting tree, then
       // the tree is re-observed -- a check that modified it invalidates
@@ -751,16 +793,18 @@ async function handleTeamRun(
         changedPaths,
         // R4-010: exact patch identity over the observed diff bytes (paths
         // alone never satisfy the writer gate).
-        patchId:
-          worktree !== null ? patchDigest(observedDiffText(worktree, pinnedBase)) : null,
+        patchId: worktree !== null ? patchDigest(observedDiffText(worktree, pinnedBase)) : null,
         commitId: null,
-        testExitCode:
-          checks === null ? null : checks.failedCheck === null ? 0 : checks.exitCode,
+        testExitCode: checks === null ? null : checks.failedCheck === null ? 0 : checks.exitCode,
         ...(checks !== null ? { checkRecords: checks.checkRecords } : {}),
         ...(checks !== null ? { observedTreeDigest: checks.observedTreeDigest } : {}),
         knownRisks: [
-          ...(checksPassed ? [] : [`declared check failed: ${checks?.failedCheck ?? "(no worktree)"}`]),
-          ...(checks?.drifted ? ["declared check modified the tested tree (re-observation drift)"] : []),
+          ...(checksPassed
+            ? []
+            : [`declared check failed: ${checks?.failedCheck ?? "(no worktree)"}`]),
+          ...(checks?.drifted
+            ? ["declared check modified the tested tree (re-observation drift)"]
+            : []),
           ...(r.status === 0
             ? []
             : [`worker exit ${String(r.status)}: ${(r.stdout ?? "").slice(0, 300)}`]),
@@ -795,7 +839,8 @@ async function handleTeamRun(
           throw new Error(
             `child '${envelope.id}' lacks execute_code in its own grant (program executor refused; parent grant alone never suffices)`,
           )
-        if (ctx.config === undefined) throw new Error("team run requires a saved config for execute_code")
+        if (ctx.config === undefined)
+          throw new Error("team run requires a saved config for execute_code")
         // Source loads now (zero-launch if missing) rather than after claim.
         readFileSync(path.resolve(ctx.cwd, executorProgram), "utf8")
       } else if (spec.executor?.kind === "shell") {
@@ -875,7 +920,6 @@ function recordChildEvent(
   ledger.bindActorSession(childId, ledger.runId)
 }
 
-
 /**
  * R4-004/R4-010: coordinator-authored evidence for children that never
  * dispatched (blocked dependency, rejected envelope, cancelled). Without
@@ -889,10 +933,7 @@ function recordChildEvent(
  * invocation; the new attempt's records win only for children it actually
  * re-ran (fresh status this invocation).
  */
-function writeResultsPreservingPrior(
-  stateDir: string,
-  results: readonly ChildResult[],
-): void {
+function writeResultsPreservingPrior(stateDir: string, results: readonly ChildResult[]): void {
   const file = path.join(stateDir, "results.json")
   let merged = [...results]
   if (existsSync(file)) {
@@ -904,11 +945,7 @@ function writeResultsPreservingPrior(
         // Prior SUCCEEDED outcomes are terminal evidence -- a resume that
         // re-ran nothing for this child (still blocked/rejected shape)
         // keeps the prior success + artifact.
-        if (
-          prev !== undefined &&
-          prev.status === "succeeded" &&
-          r.status !== "succeeded"
-        )
+        if (prev !== undefined && prev.status === "succeeded" && r.status !== "succeeded")
           return prev
         return r
       })
@@ -923,18 +960,13 @@ function writeResultsPreservingPrior(
   writeJsonFile(file, merged)
 }
 
-function recordUndispatchedOutcomes(
-  ledger: RunLedger,
-  results: readonly ChildResult[],
-): void {
+function recordUndispatchedOutcomes(ledger: RunLedger, results: readonly ChildResult[]): void {
   for (const r of results) {
     if (r.artifact !== undefined) continue
     // R4-004 (round 5): launches derive from the LEDGER's dispatch proof,
     // never a hardcoded 0 -- an artifact-less outcome after a real start
     // (dispatch exception) records launches truthfully.
-    const rec = ledger
-      .reservations()
-      .find((x) => x.callId.endsWith(`:${r.envelope.id}:reserve`))
+    const rec = ledger.reservations().find((x) => x.callId.endsWith(`:${r.envelope.id}:reserve`))
     const launches = rec?.dispatchedAt !== undefined ? 1 : 0
     recordChildEvent(ledger, r.envelope.id, `undispatched:${r.status}`, {
       status: r.status,
@@ -1119,7 +1151,9 @@ function observedDiffText(worktree: string, baseCommit: string): string {
         chunks.push(`U ${rel} symlink -> ${readlinkSync(abs)}`)
       } else if (st.isFile()) {
         const bytes = readFileSync(abs)
-        chunks.push(`U ${rel} mode=${(st.mode & 0o777).toString(8)} bytes=${bytes.length} sha=${patchDigest(bytes.toString("latin1"))}`)
+        chunks.push(
+          `U ${rel} mode=${(st.mode & 0o777).toString(8)} bytes=${bytes.length} sha=${patchDigest(bytes.toString("latin1"))}`,
+        )
       } else {
         chunks.push(`U ${rel} non-file mode=${(st.mode & 0o777).toString(8)}`)
       }
@@ -1214,7 +1248,8 @@ function verifyChildPatch(
       `recorded base ${result.baseCommit.slice(0, 12)} != run base ${recordedBase.slice(0, 12)} (stale selection refused)`,
     )
   const artifact = result.artifact
-  if (artifact === undefined) return { ok: false, problems: [...problems, "result records no artifact"] }
+  if (artifact === undefined)
+    return { ok: false, problems: [...problems, "result records no artifact"] }
   const ancestor = gitOut(repoDir, ["merge-base", "--is-ancestor", recordedBase, result.branch])
   if (ancestor.status !== 0)
     problems.push(
@@ -1230,7 +1265,9 @@ function verifyChildPatch(
     try {
       observed = observedChangedPaths(wt, recordedBase)
     } catch (error) {
-      problems.push(`worktree changed-path collection failed: ${error instanceof Error ? error.message : String(error)}`)
+      problems.push(
+        `worktree changed-path collection failed: ${error instanceof Error ? error.message : String(error)}`,
+      )
       return { ok: false, problems }
     }
   } else {
@@ -1241,7 +1278,11 @@ function verifyChildPatch(
       )
       return { ok: false, problems }
     }
-    observed = diff.stdout.split("\0").map((l) => l.trim()).filter(Boolean).sort()
+    observed = diff.stdout
+      .split("\0")
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .sort()
   }
   const claimed = [...(artifact.changedPaths ?? [])].sort()
   if (JSON.stringify(observed) !== JSON.stringify(claimed))
@@ -1256,15 +1297,25 @@ function verifyChildPatch(
   if (worktree !== undefined && existsSync(worktree)) {
     try {
       const currentDiffDigest = patchDigest(observedDiffText(worktree, recordedBase))
-      if (artifact.patchId !== null && artifact.patchId !== undefined && artifact.patchId !== currentDiffDigest)
-        problems.push("patch identity mismatch: recorded patchId != current observed diff (content drifted since the run)")
+      if (
+        artifact.patchId !== null &&
+        artifact.patchId !== undefined &&
+        artifact.patchId !== currentDiffDigest
+      )
+        problems.push(
+          "patch identity mismatch: recorded patchId != current observed diff (content drifted since the run)",
+        )
       if (artifact.observedTreeDigest !== undefined) {
         const currentTreeDigest = observedTreeDigestOf(worktree, recordedBase)
         if (artifact.observedTreeDigest !== currentTreeDigest)
-          problems.push("tree drift: recorded observedTreeDigest != current tree (content changed since the run)")
+          problems.push(
+            "tree drift: recorded observedTreeDigest != current tree (content changed since the run)",
+          )
       }
     } catch (error) {
-      problems.push(`re-observation failed: ${error instanceof Error ? error.message : String(error)}`)
+      problems.push(
+        `re-observation failed: ${error instanceof Error ? error.message : String(error)}`,
+      )
     }
   } else if (worktree !== undefined) {
     // R4-011 (round 3): worktree gone. The recorded patchId was taken over
@@ -1272,9 +1323,17 @@ function verifyChildPatch(
     // branch diff CANNOT reproduce -- comparing different representations
     // proved nothing. Refuse unless the branch diff (same --binary form)
     // reproduces the recorded digest exactly (fully committed content).
-    const branchDiff = gitOut(repoDir, ["diff", "--binary", "--no-color", recordedBase, result.branch])
+    const branchDiff = gitOut(repoDir, [
+      "diff",
+      "--binary",
+      "--no-color",
+      recordedBase,
+      result.branch,
+    ])
     if (branchDiff.status !== 0) {
-      problems.push("worktree gone and branch diff unavailable (cannot reproduce recorded patch identity)")
+      problems.push(
+        "worktree gone and branch diff unavailable (cannot reproduce recorded patch identity)",
+      )
     } else if (artifact.patchId !== null && artifact.patchId !== undefined) {
       const branchDigest = patchDigest(branchDiff.stdout)
       if (artifact.patchId !== branchDigest)
@@ -1329,7 +1388,6 @@ async function handleTeamIntegrate(
     }
   }
 
-
   // R4-011: the run's recorded pinned base is authoritative. A
   // caller-supplied --base must match it exactly; otherwise the whole
   // integration refuses (stale selections never merge).
@@ -1338,10 +1396,14 @@ async function handleTeamIntegrate(
   // R4-011 (round 5): EVERY result must record a repository -- a mixed
   // set discards nothing; any missing or foreign value refuses.
   if (results.some((r) => typeof r.repoDir !== "string" || r.repoDir.length === 0)) {
-    io.writeError("results include records with no repository; refusing integration (incomplete metadata)\n")
+    io.writeError(
+      "results include records with no repository; refusing integration (incomplete metadata)\n",
+    )
     return 1
   }
-  const recordedRepos = [...new Set(results.map((r) => r.repoDir).filter((q): q is string => typeof q === "string"))]
+  const recordedRepos = [
+    ...new Set(results.map((r) => r.repoDir).filter((q): q is string => typeof q === "string")),
+  ]
   if (recordedRepos.length > 0) {
     const canonRepo = (() => {
       try {
@@ -1366,13 +1428,19 @@ async function handleTeamIntegrate(
       }
     }
   }
-  const recordedBases = [...new Set(results.map((r) => r.baseCommit).filter((b): b is string => typeof b === "string"))]
+  const recordedBases = [
+    ...new Set(results.map((r) => r.baseCommit).filter((b): b is string => typeof b === "string")),
+  ]
   if (recordedBases.length === 0) {
-    io.writeError("results record no pinned base; refusing integration (results predate pinned-base recording)\n")
+    io.writeError(
+      "results record no pinned base; refusing integration (results predate pinned-base recording)\n",
+    )
     return 1
   }
   if (recordedBases.length > 1) {
-    io.writeError(`results record multiple pinned bases (${recordedBases.join(", ")}); refusing integration\n`)
+    io.writeError(
+      `results record multiple pinned bases (${recordedBases.join(", ")}); refusing integration\n`,
+    )
     return 1
   }
   const base = recordedBases[0]!
@@ -1458,7 +1526,11 @@ async function handleTeamIntegrate(
   // R4-011 step 2: run the approved children's declared checks in the
   // integrated tree. A failing check prevents success (tree stays for
   // inspection; nothing is force-applied to the main checkout).
-  const checkFailures: { readonly childId: string; readonly check: string; readonly exitCode: number | null }[] = []
+  const checkFailures: {
+    readonly childId: string
+    readonly check: string
+    readonly exitCode: number | null
+  }[] = []
   for (const r of mergeable) {
     if (!integration.merged.includes(r.envelope.id)) continue
     const checks = await runChecksAndReobserve(
@@ -1469,7 +1541,11 @@ async function handleTeamIntegrate(
       r.envelope.budget.timeoutMs,
     )
     if (checks.failedCheck !== null)
-      checkFailures.push({ childId: r.envelope.id, check: checks.failedCheck, exitCode: checks.exitCode })
+      checkFailures.push({
+        childId: r.envelope.id,
+        check: checks.failedCheck,
+        exitCode: checks.exitCode,
+      })
   }
   // R4-011: capture the integrated tree identity + actual outcomes.
   let integratedTreeDigest: string | null = null
@@ -1481,7 +1557,9 @@ async function handleTeamIntegrate(
   // R4-011 (round 5): an unavailable integrated-tree digest forces
   // failure -- integrated identity is never optional.
   if (integratedTreeDigest === null) {
-    io.writeError("integrated tree digest unavailable; refusing to record a successful integration\n")
+    io.writeError(
+      "integrated tree digest unavailable; refusing to record a successful integration\n",
+    )
     return 1
   }
   const stateDir = phase4Dir(ctx.dataDir, runId)
@@ -1620,14 +1698,18 @@ function readBoardDisk(file: string, runId: string): BoardDiskState | null {
   if (!existsSync(file)) return null
   const data = readJsonFile(file) as PersistedBoard & { posts?: unknown }
   if (data.version !== 1 || data.runId !== runId)
-    throw new Error(`persisted board at ${file} does not belong to run '${runId}' (refusing foreign/legacy board)`)
+    throw new Error(
+      `persisted board at ${file} does not belong to run '${runId}' (refusing foreign/legacy board)`,
+    )
   if (!Array.isArray(data.members) || !Array.isArray(data.posts))
     throw new Error(`persisted board at ${file} is malformed (members/posts must be arrays)`)
   const posts = data.posts as BoardPost[]
   for (let i = 0; i < posts.length; i += 1) {
     const post = posts[i] as BoardPost
     if (post.seq !== i + 1)
-      throw new Error(`persisted board sequence corrupted at index ${i} (seq ${post.seq}, expected ${i + 1})`)
+      throw new Error(
+        `persisted board sequence corrupted at index ${i} (seq ${post.seq}, expected ${i + 1})`,
+      )
   }
   return { members: data.members, posts }
 }
@@ -1639,7 +1721,11 @@ function readBoardDisk(file: string, runId: string): BoardDiskState | null {
 function persistBoardDisk(file: string, record: PersistedBoard): void {
   mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
   const tmp = `${file}.tmp-${process.pid}-${Date.now()}-${randomBytes(4).toString("hex")}`
-  const fd = openSync(tmp, fsConstants2.O_CREAT | fsConstants2.O_WRONLY | fsConstants2.O_TRUNC, 0o600)
+  const fd = openSync(
+    tmp,
+    fsConstants2.O_CREAT | fsConstants2.O_WRONLY | fsConstants2.O_TRUNC,
+    0o600,
+  )
   try {
     writeSync(fd, `${JSON.stringify(record, null, 2)}\n`, null, "utf8")
     fsyncSync(fd)
@@ -1669,7 +1755,12 @@ function appendBoardPost(
   ctx: Phase4CliContext,
   runId: string,
   members: readonly string[],
-  input: { readonly id: string; readonly sender: string; readonly text: string; readonly mentions?: readonly string[] },
+  input: {
+    readonly id: string
+    readonly sender: string
+    readonly text: string
+    readonly mentions?: readonly string[]
+  },
 ): BoardPost {
   const file = boardFileOf(ctx, runId)
   const token = acquireBoardLock(file)
@@ -1680,7 +1771,12 @@ function appendBoardPost(
     // run against a scratch board seeded from disk -- one authority.
     const board = new MessageBoard(runId, memberSet)
     for (const p of disk?.posts ?? []) board.ingest(p)
-    const post = board.post({ id: input.id, sender: input.sender, text: input.text, mentions: input.mentions ?? [] })
+    const post = board.post({
+      id: input.id,
+      sender: input.sender,
+      text: input.text,
+      mentions: input.mentions ?? [],
+    })
     const record: PersistedBoard = {
       version: 1,
       runId,
@@ -1741,13 +1837,17 @@ function saveBoard(
       const canonical = { ...p, text: sanitizeSecretText(p.text) }
       const existing = byId.get(p.id)
       if (existing !== undefined && !boardPostEqual(existing, canonical))
-        throw new Error(`board post '${p.id}' conflicts with the persisted copy (refusing to overwrite)`)
+        throw new Error(
+          `board post '${p.id}' conflicts with the persisted copy (refusing to overwrite)`,
+        )
       byId.set(p.id, canonical)
     }
     const merged = [...byId.values()].sort((a, b) => a.seq - b.seq)
     for (let i = 0; i < merged.length; i += 1)
       if (merged[i]!.seq !== i + 1)
-        throw new Error(`board sequence corrupted after merge at index ${i} (seq ${merged[i]!.seq})`)
+        throw new Error(
+          `board sequence corrupted after merge at index ${i} (seq ${merged[i]!.seq})`,
+        )
     const memberSet = new Set<string>([...members, ...(disk?.members ?? [])])
     const record: PersistedBoard = {
       version: 1,
@@ -1797,15 +1897,18 @@ function ensureBoardTokens(
       }
       if (extended) {
         mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
-        writeFileSync(file, `${JSON.stringify({ tokens: Object.fromEntries(tokens) }, null, 2)}\n`, {
-          mode: 0o600,
-        })
+        writeFileSync(
+          file,
+          `${JSON.stringify({ tokens: Object.fromEntries(tokens) }, null, 2)}\n`,
+          {
+            mode: 0o600,
+          },
+        )
       }
       return tokens
     }
     const tokens = new Map<string, string>()
-    for (const m of members)
-      tokens.set(m, `tok-${randomBytes(24).toString("hex")}`)
+    for (const m of members) tokens.set(m, `tok-${randomBytes(24).toString("hex")}`)
     mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
     writeFileSync(file, `${JSON.stringify({ tokens: Object.fromEntries(tokens) }, null, 2)}\n`, {
       mode: 0o600,
@@ -2115,7 +2218,11 @@ class FileMessageBoard extends MessageBoard {
   }
 }
 
-function loadFileBoard(ctx: Phase4CliContext, runId: string, members: readonly string[]): MessageBoard {
+function loadFileBoard(
+  ctx: Phase4CliContext,
+  runId: string,
+  members: readonly string[],
+): MessageBoard {
   // R4-014 (round 4): tokens are provisioned ATOMICALLY with the board
   // at run creation -- workers receive their own token in env from the
   // first dispatch, instead of whichever CLI post happens to mint it.
@@ -2161,7 +2268,9 @@ async function handleTeamDelegate(
   // R4-001 (round 6): an empty team refuses in delegate too -- `[].every()`
   // is a vacuous success, not a run.
   if (!Array.isArray(spec.children) || spec.children.length === 0) {
-    io.writeError("team spec declares no children; refusing (empty teams produce no work and no state)\n")
+    io.writeError(
+      "team spec declares no children; refusing (empty teams produce no work and no state)\n",
+    )
     return 1
   }
   // R4-001 (round 6): executor shape validates before preview or state
@@ -2170,15 +2279,19 @@ async function handleTeamDelegate(
     const ex = spec.executor as { kind?: unknown; command?: unknown; args?: unknown } | undefined
     if (ex !== undefined) {
       if (ex.kind !== "shell") {
-        io.writeError("spec executor kind must be \"shell\" (validated before preview/allocation)\n")
+        io.writeError('spec executor kind must be "shell" (validated before preview/allocation)\n')
         return 1
       }
       if (typeof ex.command !== "string" || (ex.command as string).length === 0) {
-        io.writeError("spec executor command must be a non-empty string (validated before preview/allocation)\n")
+        io.writeError(
+          "spec executor command must be a non-empty string (validated before preview/allocation)\n",
+        )
         return 1
       }
       if (!Array.isArray(ex.args) || ex.args.some((a) => typeof a !== "string")) {
-        io.writeError("spec executor args must be an array of strings (missing or non-string args refused before preview/allocation)\n")
+        io.writeError(
+          "spec executor args must be an array of strings (missing or non-string args refused before preview/allocation)\n",
+        )
         return 1
       }
     }
@@ -2186,7 +2299,9 @@ async function handleTeamDelegate(
   for (const c of spec.children) {
     const schemaProblems = envelopeSchemaProblems(c)
     if (schemaProblems.length > 0)
-      throw new Error(`envelope '${(c as Partial<ChildEnvelope>).id ?? "?"}' malformed: ${schemaProblems.join("; ")}`)
+      throw new Error(
+        `envelope '${(c as Partial<ChildEnvelope>).id ?? "?"}' malformed: ${schemaProblems.join("; ")}`,
+      )
   }
   const parent = intersectParent(trustedParentFor(ctx), spec.parent)
   const runId = readFlag(args, "--run")
@@ -2210,7 +2325,12 @@ async function handleTeamDelegate(
       }
       return plan.rejections.length > 0 ? 1 : 0
     }
-    const ledger = openRunLedger(ctx, runId, parent, spec.children.map((c) => c.id))
+    const ledger = openRunLedger(
+      ctx,
+      runId,
+      parent,
+      spec.children.map((c) => c.id),
+    )
     const boardMembers = ["coordinator", "parent", ...spec.children.map((c) => c.id)]
     const board = loadFileBoard(ctx, runId, boardMembers)
     const repoDir = path.resolve(ctx.cwd, readFlag(args, "--repo") ?? ".")
@@ -2300,15 +2420,20 @@ async function handleTeamDelegate(
         childId: input.envelope.id,
         changedPaths,
         patchId:
-          input.worktree !== null ? patchDigest(observedDiffText(input.worktree, pinnedBase)) : null,
+          input.worktree !== null
+            ? patchDigest(observedDiffText(input.worktree, pinnedBase))
+            : null,
         commitId: null,
-        testExitCode:
-          checks === null ? null : checks.failedCheck === null ? 0 : checks.exitCode,
+        testExitCode: checks === null ? null : checks.failedCheck === null ? 0 : checks.exitCode,
         ...(checks !== null ? { checkRecords: checks.checkRecords } : {}),
         ...(checks !== null ? { observedTreeDigest: checks.observedTreeDigest } : {}),
         knownRisks: [
-          ...(checksPassed ? [] : [`declared check failed: ${checks?.failedCheck ?? "(no worktree)"}`]),
-          ...(checks?.drifted ? ["declared check modified the tested tree (re-observation drift)"] : []),
+          ...(checksPassed
+            ? []
+            : [`declared check failed: ${checks?.failedCheck ?? "(no worktree)"}`]),
+          ...(checks?.drifted
+            ? ["declared check modified the tested tree (re-observation drift)"]
+            : []),
           ...(r.status === 0
             ? []
             : [`worker exit ${String(r.status)}: ${(r.stdout ?? "").slice(0, 300)}`]),
@@ -2379,7 +2504,9 @@ async function handleTeamBudget(
 ): Promise<number> {
   const runId = readFlag(args, "--run")
   if (!runId) {
-    io.writeError("usage: bashwink team budget --run <id> reserve|settle|release|show|reconcile ...\n")
+    io.writeError(
+      "usage: bashwink team budget --run <id> reserve|settle|release|show|reconcile ...\n",
+    )
     return 2
   }
   const sub = args.find((a) => ["reserve", "settle", "release", "show", "reconcile"].includes(a))
@@ -2432,7 +2559,9 @@ async function handleTeamBudget(
       // R4-005: under a hard cost cap, omitted --cost is unknown pricing,
       // never free. An explicitly priced 0 (--cost 0, local models) books.
       if (costRaw === undefined && ledger.snapshot().limits.maxCostUsd >= 0) {
-        io.writeError("refusing reserve without --cost under a hard cost cap (unknown pricing is not free)\n")
+        io.writeError(
+          "refusing reserve without --cost under a hard cost cap (unknown pricing is not free)\n",
+        )
         return 1
       }
       const result = ledger.reserve({
@@ -2461,7 +2590,9 @@ async function handleTeamBudget(
       if (costRaw === undefined && ledger.snapshot().limits.maxCostUsd >= 0) {
         const rec = ledger.reservations().find((r) => r.callId === id)
         if (rec !== undefined && rec.reserved.costUsd > 0) {
-          io.writeError("refusing settle without --cost for a cost-reserved call (unknown pricing is not free)\n")
+          io.writeError(
+            "refusing settle without --cost for a cost-reserved call (unknown pricing is not free)\n",
+          )
           return 1
         }
       }
@@ -2491,34 +2622,36 @@ async function handleTeamBudget(
       io.write(`released ${id}\n`)
       return 0
     }
-      if (sub === "reconcile") {
-    // R4-003: recovery view. Dispatched-but-unsettled holds are the
-    // crash-after-effect set: they keep their holds until reconciled
-    // (settle with measured usage or markUncertain) and are NEVER
-    // silently freed or re-dispatched. Undispatched pending holds are
-    // safe to release with a confirmation.
-    try {
-      const dir2 = phase4Dir(ctx.dataDir, runId)
-      if (!RunLedger.exists(dir2)) {
-        io.writeError(`no ledger for run '${runId}'\n`)
+    if (sub === "reconcile") {
+      // R4-003: recovery view. Dispatched-but-unsettled holds are the
+      // crash-after-effect set: they keep their holds until reconciled
+      // (settle with measured usage or markUncertain) and are NEVER
+      // silently freed or re-dispatched. Undispatched pending holds are
+      // safe to release with a confirmation.
+      try {
+        const dir2 = phase4Dir(ctx.dataDir, runId)
+        if (!RunLedger.exists(dir2)) {
+          io.writeError(`no ledger for run '${runId}'\n`)
+          return 1
+        }
+        const reconcileLedger = RunLedger.open({ dir: dir2 })
+        const uncertain = reconcileLedger.uncertainHolds()
+        const pending = reconcileLedger.undispatched()
+        io.write(`uncertain holds (reconcile before resuming): ${uncertain.length}\n`)
+        for (const r of uncertain)
+          io.write(
+            `  ${r.callId} actor=${r.actorId} state=${r.state} reserved=${JSON.stringify(r.reserved)} dispatchedAt=${r.dispatchedAt ?? "?"}\n`,
+          )
+        io.write(`pending undispatched (safe to release with confirmation): ${pending.length}\n`)
+        for (const r of pending)
+          io.write(`  ${r.callId} actor=${r.actorId} reserved=${JSON.stringify(r.reserved)}\n`)
+        return 0
+      } catch (error) {
+        io.writeError(`${error instanceof Error ? error.message : String(error)}\n`)
         return 1
       }
-      const reconcileLedger = RunLedger.open({ dir: dir2 })
-      const uncertain = reconcileLedger.uncertainHolds()
-      const pending = reconcileLedger.undispatched()
-      io.write(`uncertain holds (reconcile before resuming): ${uncertain.length}\n`)
-      for (const r of uncertain)
-        io.write(`  ${r.callId} actor=${r.actorId} state=${r.state} reserved=${JSON.stringify(r.reserved)} dispatchedAt=${r.dispatchedAt ?? "?"}\n`)
-      io.write(`pending undispatched (safe to release with confirmation): ${pending.length}\n`)
-      for (const r of pending)
-        io.write(`  ${r.callId} actor=${r.actorId} reserved=${JSON.stringify(r.reserved)}\n`)
-      return 0
-    } catch (error) {
-      io.writeError(`${error instanceof Error ? error.message : String(error)}\n`)
-      return 1
     }
-  }
-if (sub === "show") {
+    if (sub === "show") {
       const reservations = ledger.reservations().map((r) => ({
         id: r.callId,
         childId: r.actorId,
@@ -2592,8 +2725,7 @@ async function handleHandoff(
         openRisks: readRepeated(args, "--risk"),
       })
       const out =
-        readFlag(args, "--out") ??
-        path.join(phase4Dir(ctx.dataDir, runId), "handoff.json")
+        readFlag(args, "--out") ?? path.join(phase4Dir(ctx.dataDir, runId), "handoff.json")
       writeHandoff(out, baton)
       io.write(`handoff written to ${out} (digest ${baton.digest.slice(0, 16)}…)\n`)
       return 0
@@ -2637,7 +2769,9 @@ async function handleHandoff(
           ? path.join(phase4Dir(ctx.dataDir, runId), "handoff.json")
           : undefined
     if (target === undefined || runId === undefined) {
-      io.writeError("usage: bashwink handoff consume --run <id> [--file <baton.json>] [--repo <dir>]\n")
+      io.writeError(
+        "usage: bashwink handoff consume --run <id> [--file <baton.json>] [--repo <dir>]\n",
+      )
       return 2
     }
     try {
@@ -2684,7 +2818,9 @@ function corroborateProgramRun(
   // filesystem lookup. Shared identifier guard + containment before any
   // path construction.
   if (typeof run.programId !== "string" || !idSafeToken(run.programId))
-    throw new Error(`program id '${String(run.programId)}' is not a canonical identifier (lookup refused)`)
+    throw new Error(
+      `program id '${String(run.programId)}' is not a canonical identifier (lookup refused)`,
+    )
   const stored = loadRunRecord(ctx.dataDir, run.programId)
   // R4-018 (round 4): existence is not corroboration -- parse the stored
   // team results and require THIS program identity among completed
@@ -2695,15 +2831,22 @@ function corroborateProgramRun(
     const resultsFile = path.resolve(phase4Root, run.programId, "results.json")
     const rel = path.relative(phase4Root, resultsFile)
     if (rel.startsWith("..") || path.isAbsolute(rel))
-      throw new Error(`program id '${run.programId}' escapes the phase4 state root (lookup refused)`)
+      throw new Error(
+        `program id '${run.programId}' escapes the phase4 state root (lookup refused)`,
+      )
     if (existsSync(resultsFile)) {
       const parsed = JSON.parse(readFileSync(resultsFile, "utf8")) as unknown
       if (Array.isArray(parsed)) {
         phase4Run = parsed.some((r) => {
           if (r === null || typeof r !== "object") return false
-          const rec = r as { status?: unknown; envelope?: { id?: unknown }; artifact?: { childId?: unknown } }
+          const rec = r as {
+            status?: unknown
+            envelope?: { id?: unknown }
+            artifact?: { childId?: unknown }
+          }
           const identity =
-            (rec.envelope?.id as string | undefined) ?? (rec.artifact?.childId as string | undefined)
+            (rec.envelope?.id as string | undefined) ??
+            (rec.artifact?.childId as string | undefined)
           return identity === run.programId && rec.status === "succeeded"
         })
       }
@@ -3050,7 +3193,13 @@ async function handleSkillStore(
           // handwritten "succeeded" record resolves nothing.
           const succeededIds = parsed
             .filter(
-              (r): r is { status: string; envelope?: { id?: unknown }; artifact?: { childId?: unknown } } =>
+              (
+                r,
+              ): r is {
+                status: string
+                envelope?: { id?: unknown }
+                artifact?: { childId?: unknown }
+              } =>
                 r !== null &&
                 typeof r === "object" &&
                 (r as { status?: unknown }).status === "succeeded",
@@ -3218,7 +3367,9 @@ async function handleDebug(
       {
         const t = ledger.all().find((h) => h.id === id)
         if (t === undefined || t.runId !== runIdFlag || t.workspace !== debugWorkspaceKey(ctx)) {
-          io.writeError(`hypothesis '${id}' is not in run '${runIdFlag}' scope (foreign-run operation refused)\n`)
+          io.writeError(
+            `hypothesis '${id}' is not in run '${runIdFlag}' scope (foreign-run operation refused)\n`,
+          )
           return 1
         }
       }
@@ -3240,14 +3391,22 @@ async function handleDebug(
     if (sub === "confirm") {
       const id = readFlag(args, "--id")
       if (!id) {
-        io.writeError("usage: bashwink debug ledger confirm --id <id> [--test <distinguishing test>]\n")
+        io.writeError(
+          "usage: bashwink debug ledger confirm --id <id> [--test <distinguishing test>]\n",
+        )
         return 2
       }
       // R4-019 (round 4): operations are scoped to the requested run --
       // a hypothesis from another run/workspace refuses here.
       const target = ledger.all().find((h) => h.id === id)
-      if (target === undefined || target.runId !== runIdFlag || target.workspace !== debugWorkspaceKey(ctx)) {
-        io.writeError(`hypothesis '${id}' is not in run '${runIdFlag}' scope (foreign-run operation refused)\n`)
+      if (
+        target === undefined ||
+        target.runId !== runIdFlag ||
+        target.workspace !== debugWorkspaceKey(ctx)
+      ) {
+        io.writeError(
+          `hypothesis '${id}' is not in run '${runIdFlag}' scope (foreign-run operation refused)\n`,
+        )
         return 1
       }
       // The auto-opened triggering hypothesis carries no distinguishing
@@ -3269,7 +3428,9 @@ async function handleDebug(
       {
         const t = ledger.all().find((h) => h.id === id)
         if (t === undefined || t.runId !== runIdFlag || t.workspace !== debugWorkspaceKey(ctx)) {
-          io.writeError(`hypothesis '${id}' is not in run '${runIdFlag}' scope (foreign-run operation refused)\n`)
+          io.writeError(
+            `hypothesis '${id}' is not in run '${runIdFlag}' scope (foreign-run operation refused)\n`,
+          )
           return 1
         }
       }
@@ -3281,7 +3442,10 @@ async function handleDebug(
     if (sub === "root-cause") {
       // R4-019 (round 6): root-cause resolves ONLY over this run+workspace
       // scope -- hypotheses from other scopes never participate.
-      const declared = ledger.declareRootCause({ runId: runIdFlag, workspace: debugWorkspaceKey(ctx) })
+      const declared = ledger.declareRootCause({
+        runId: runIdFlag,
+        workspace: debugWorkspaceKey(ctx),
+      })
       io.write(`${JSON.stringify(declared, null, 2)}\n`)
       return declared.rootCauseId !== null ? 0 : 1
     }

@@ -19,7 +19,12 @@ import { createHash } from "node:crypto"
 import { spawnSync } from "node:child_process"
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
-import { probeNativeBackend, disposeProbePolicy, type NativeCheck, type NativeEvidence } from "./native-backend.ts"
+import {
+  probeNativeBackend,
+  disposeProbePolicy,
+  type NativeCheck,
+  type NativeEvidence,
+} from "./native-backend.ts"
 import type { StandaloneConfig } from "./types.ts"
 import { createProbeScratch } from "./native-backend.ts"
 
@@ -232,7 +237,6 @@ export function parseHandoff(jsonText: string): HandoffBaton {
   return baton
 }
 
-
 /**
  * R4-003: consume a handoff baton during recovery. The baton must belong
  * to this run, be bound to this repository (when bound), and its evidence
@@ -270,7 +274,9 @@ export function consumeHandoff(
     )
   if (expected.baseCommit !== undefined) {
     if (baton.baseCommit === undefined)
-      throw new Error("handoff baton carries no base commit but the run pinned one (unbound baton refused)")
+      throw new Error(
+        "handoff baton carries no base commit but the run pinned one (unbound baton refused)",
+      )
     if (baton.baseCommit !== expected.baseCommit)
       throw new Error(
         `handoff baton base ${baton.baseCommit.slice(0, 12)} != run base ${expected.baseCommit.slice(0, 12)} (stale baton refused)`,
@@ -285,7 +291,9 @@ export function consumeHandoff(
       `handoff evidence head mismatch: baton=${baton.evidenceHead.slice(0, 12)} current=${String(expected.evidenceHead).slice(0, 12)} (stale baton refused)`,
     )
   if (expected.evidenceHead !== undefined && baton.evidenceHead === null)
-    throw new Error("handoff baton carries no evidence head but this run has evidence (unbound baton refused)")
+    throw new Error(
+      "handoff baton carries no evidence head but this run has evidence (unbound baton refused)",
+    )
   return {
     pending: baton.pending,
     nextActions: baton.nextActions,

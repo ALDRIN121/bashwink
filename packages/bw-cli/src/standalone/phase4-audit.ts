@@ -269,20 +269,21 @@ export class HypothesisLedger {
    * either refuted or still distinguishably open with the confirmed one's evidence separating
    * them. Returns the confirmed id or a reason it cannot be declared.
    */
-  declareRootCause(scope?: {
-    readonly runId?: string
-    readonly workspace?: string
-  }): { readonly rootCauseId: string | null; readonly reason: string } {
+  declareRootCause(scope?: { readonly runId?: string; readonly workspace?: string }): {
+    readonly rootCauseId: string | null
+    readonly reason: string
+  } {
     // R4-019 (round 6): optional run/workspace scope -- when given, only
     // hypotheses inside that scope can be confirmed, rival or root cause.
     const allInScope = [...this.byId.values()]
-    const all = scope === undefined
-      ? allInScope
-      : allInScope.filter(
-          (h) =>
-            (scope.runId === undefined || h.runId === scope.runId) &&
-            (scope.workspace === undefined || h.workspace === scope.workspace),
-        )
+    const all =
+      scope === undefined
+        ? allInScope
+        : allInScope.filter(
+            (h) =>
+              (scope.runId === undefined || h.runId === scope.runId) &&
+              (scope.workspace === undefined || h.workspace === scope.workspace),
+          )
     const confirmed = all.filter((h) => h.status === "confirmed")
     if (confirmed.length === 0) return { rootCauseId: null, reason: "no hypothesis is confirmed" }
     if (confirmed.length > 1)

@@ -211,7 +211,11 @@ test("BW-097 T097-02: per-actor chains verify even interleaved; substituted chai
       const link = (actor: string, text: string) => {
         const f = path.join(samePathDir, `evidence-${actor}.jsonl`)
         const rec = sp.actorRecorder(actor)
-        rec.recordTool("after", { id: `${actor}:t`, tool: "fixture", sessionID: "run-sp" }, { input: text })
+        rec.recordTool(
+          "after",
+          { id: `${actor}:t`, tool: "fixture", sessionID: "run-sp" },
+          { input: text },
+        )
         const v = verifyEvidenceFile(f)
         assert.equal(v.ok, true)
         if (v.ok) sp.linkActorHead(actor, f, v.head, v.entries)
@@ -237,7 +241,10 @@ test("BW-097 T097-02: per-actor chains verify even interleaved; substituted chai
       // verifyActors (the finalize/export gate) still refuses the
       // substituted chain.
       const reopened = RunLedger.open({ dir: samePathDir })
-      assert.throws(() => reopened.verifyActors(), /head mismatch|belongs to session|invalid|canonical|not addressed to this actor/)
+      assert.throws(
+        () => reopened.verifyActors(),
+        /head mismatch|belongs to session|invalid|canonical|not addressed to this actor/,
+      )
       // Caller-supplied expected set differing from the persisted set refuses.
       assert.throws(() => sp.verifyActors(["kid-1"]), /expected actor set mismatch/)
       // Redeclaring a different expected set refuses.

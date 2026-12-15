@@ -272,14 +272,13 @@ export function caseIdentities(output: string, kind: "pass" | "fail"): readonly 
   return [...names].sort()
 }
 
-/** Extract stable failing case identities from TAP output. */
-export /**
+/**
  * R4-020: fingerprint of WHAT assertion failed, not just which case.
  * Uses the first assertion-style line (AssertionError / expected /
  * actual / not ok detail) plus the failing case set, so same-case
  * different-assertion failures never share an identity.
  */
-function assertionIdentityOf(output: string, failingCases: readonly string[]): string {
+function assertionIdentityOf(output: string): string {
   const lines = output.split("\n")
   // R4-020 (round 4): identity binds the DIAGNOSTIC BLOCK OF EVERY
   // failing case (case name + its AssertionError/expected/actual/stack
@@ -292,11 +291,16 @@ function assertionIdentityOf(output: string, failingCases: readonly string[]): s
     const name = caseNameOf(trimmed.replace(/^not ok\s+\d*\s*/, ""))
     const window = lines.slice(i, i + 14)
     const diag = window.filter((l) =>
-      /AssertionError|ERR_ASSERTION|expected|actual|deepStrictEqual|strictEqual|Error:|at\s/i.test(l),
+      /AssertionError|ERR_ASSERTION|expected|actual|deepStrictEqual|strictEqual|Error:|at\s/i.test(
+        l,
+      ),
     )
     const fingerprint =
       diag.length > 0
-        ? diag.map((l) => l.trim()).join(" ").slice(0, 240)
+        ? diag
+            .map((l) => l.trim())
+            .join(" ")
+            .slice(0, 240)
         : "(no diagnostic)"
     blocks.push(`${name}=${fingerprint}`)
   }
@@ -487,15 +491,16 @@ async function runOnce(
     // R4-020: truncation is uncertainty, carried into the observation.
     ...(outputTruncated ? { truncated: true } : {}),
     cause,
-    ...(cause === "assertion"
-      ? { assertionIdentity: assertionIdentityOf(output, failingCasesList) }
-      : {}),
+    ...(cause === "assertion" ? { assertionIdentity: assertionIdentityOf(output) } : {}),
     failingCases: failingCasesList,
     passingCases: passingCaseIdentities(output),
     // R3-003: total executed cases. A displaced/absent case changes this
     // count even when TAP numbering shifts a duplicate into its place.
     ...(observed !== null
-      ? { totalCases: observed.passes + observed.failures + observed.skipped, skippedCases: observed.skipped }
+      ? {
+          totalCases: observed.passes + observed.failures + observed.skipped,
+          skippedCases: observed.skipped,
+        }
       : {}),
     outputDigest: digestOf(Buffer.from(output)),
   }

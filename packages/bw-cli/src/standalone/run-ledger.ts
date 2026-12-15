@@ -204,9 +204,14 @@ export class RunLedger {
     for (const a of input.expectedActors ?? []) {
       if (!idSafe.test(a)) throw new Error(`invalid actor id '${a}'`)
       if (a === "coordinator" || a === "parent" || a === "integration")
-        throw new Error(`actor id '${a}' is reserved (coordinator/parent/integration are not child actors)`)
+        throw new Error(
+          `actor id '${a}' is reserved (coordinator/parent/integration are not child actors)`,
+        )
     }
-    if (input.expectedActors !== undefined && new Set(input.expectedActors).size !== input.expectedActors.length)
+    if (
+      input.expectedActors !== undefined &&
+      new Set(input.expectedActors).size !== input.expectedActors.length
+    )
       throw new Error(`expectedActors contain duplicates: [${input.expectedActors.join(", ")}]`)
     mkdirSync(input.dir, { recursive: true, mode: 0o700 })
     const ledger = new RunLedger(
@@ -260,7 +265,9 @@ export class RunLedger {
     for (const a of actorIds) {
       if (!idSafe.test(a)) throw new Error(`invalid actor id '${a}'`)
       if (a === "coordinator" || a === "parent" || a === "integration")
-        throw new Error(`actor id '${a}' is reserved (coordinator/parent/integration are not child actors)`)
+        throw new Error(
+          `actor id '${a}' is reserved (coordinator/parent/integration are not child actors)`,
+        )
     }
     this.mutate((index) => {
       const want = [...actorIds].sort()
@@ -277,8 +284,12 @@ export class RunLedger {
     const file = RunLedger.indexPath(input.dir)
     if (!existsSync(file)) throw new Error(`run ledger not found: ${file}`)
     let index: RunLedgerIndex
-    try { index = JSON.parse(readFileSync(file, "utf8")) as RunLedgerIndex } catch (e) {
-      throw new Error(`run ledger index malformed at ${file}: ${e instanceof Error ? e.message : String(e)}`)
+    try {
+      index = JSON.parse(readFileSync(file, "utf8")) as RunLedgerIndex
+    } catch (e) {
+      throw new Error(
+        `run ledger index malformed at ${file}: ${e instanceof Error ? e.message : String(e)}`,
+      )
     }
     RunLedger.validateIndex(index, file)
     // R4-003 (round 3): open is RECOVERY, not finalization. A crash after
@@ -333,34 +344,56 @@ export class RunLedger {
     }
     if (index === null || typeof index !== "object" || Array.isArray(index)) bad("not an object")
     if (index.version !== 1) bad(`version=${String(index.version)}`)
-    if (typeof index.runId !== "string" || !idSafe.test(index.runId)) bad(`runId='${String(index.runId)}'`)
+    if (typeof index.runId !== "string" || !idSafe.test(index.runId))
+      bad(`runId='${String(index.runId)}'`)
     const L = index.limits as SharedBudgetLimits | undefined
     if (L === null || L === undefined || typeof L !== "object") bad("limits missing")
     const limits = L as SharedBudgetLimits
     for (const f of ["maxRequests", "maxTokens"] as const) {
       const v = limits[f]
-      if (typeof v !== "number" || !Number.isSafeInteger(v) || v < 0) bad(`limits.${f}='${String(v)}'`)
+      if (typeof v !== "number" || !Number.isSafeInteger(v) || v < 0)
+        bad(`limits.${f}='${String(v)}'`)
     }
-    if (typeof limits.maxCostUsd !== "number" || !Number.isFinite(limits.maxCostUsd) || limits.maxCostUsd < -1)
+    if (
+      typeof limits.maxCostUsd !== "number" ||
+      !Number.isFinite(limits.maxCostUsd) ||
+      limits.maxCostUsd < -1
+    )
       bad(`limits.maxCostUsd='${String(limits.maxCostUsd)}'`)
-    if (index.reservations === null || typeof index.reservations !== "object" || Array.isArray(index.reservations))
+    if (
+      index.reservations === null ||
+      typeof index.reservations !== "object" ||
+      Array.isArray(index.reservations)
+    )
       bad("reservations missing")
     for (const [callId, rec] of Object.entries(index.reservations)) {
       if (rec === null || typeof rec !== "object") bad(`reservation '${callId}' not an object`)
-      if (rec.callId !== callId) bad(`reservation key '${callId}' != record callId '${String(rec.callId)}'`)
-      if (typeof rec.actorId !== "string" || !idSafe.test(rec.actorId)) bad(`reservation '${callId}' actorId`)
+      if (rec.callId !== callId)
+        bad(`reservation key '${callId}' != record callId '${String(rec.callId)}'`)
+      if (typeof rec.actorId !== "string" || !idSafe.test(rec.actorId))
+        bad(`reservation '${callId}' actorId`)
       // actionDigest is optional on legacy records; when present it must be a real digest.
-      if (rec.actionDigest !== undefined && (typeof rec.actionDigest !== "string" || rec.actionDigest.length === 0))
+      if (
+        rec.actionDigest !== undefined &&
+        (typeof rec.actionDigest !== "string" || rec.actionDigest.length === 0)
+      )
         bad(`reservation '${callId}' actionDigest`)
-      if (!["pending", "settled", "released", "uncertain"].includes(rec.state)) bad(`reservation '${callId}' state='${String(rec.state)}'`)
+      if (!["pending", "settled", "released", "uncertain"].includes(rec.state))
+        bad(`reservation '${callId}' state='${String(rec.state)}'`)
       const amt = rec.reserved as ReservationAmount | undefined
-      if (amt === null || amt === undefined || typeof amt !== "object") bad(`reservation '${callId}' amount missing`)
+      if (amt === null || amt === undefined || typeof amt !== "object")
+        bad(`reservation '${callId}' amount missing`)
       const amount = amt as ReservationAmount
       for (const f of ["requests", "tokens"] as const) {
         const v = amount[f]
-        if (typeof v !== "number" || !Number.isSafeInteger(v) || v < 0) bad(`reservation '${callId}' amount.${f}`)
+        if (typeof v !== "number" || !Number.isSafeInteger(v) || v < 0)
+          bad(`reservation '${callId}' amount.${f}`)
       }
-      if (typeof amount.costUsd !== "number" || !Number.isFinite(amount.costUsd) || amount.costUsd < 0)
+      if (
+        typeof amount.costUsd !== "number" ||
+        !Number.isFinite(amount.costUsd) ||
+        amount.costUsd < 0
+      )
         bad(`reservation '${callId}' amount.costUsd`)
       // R4-002 (round 5): complete persisted-state validation -- settledActual
       // shape, state-transition invariants, timestamps and actor links.
@@ -374,7 +407,8 @@ export class RunLedger {
           bad(`reservation '${callId}' ${label}.costUsd`)
       }
       if (rec.state === "settled") {
-        if (rec.settledActual === undefined) bad(`reservation '${callId}' settled without settledActual`)
+        if (rec.settledActual === undefined)
+          bad(`reservation '${callId}' settled without settledActual`)
         checkAmount("settledActual", rec.settledActual)
         if (typeof rec.settledAt !== "string" || rec.settledAt.length === 0)
           bad(`reservation '${callId}' settledAt missing`)
@@ -383,28 +417,43 @@ export class RunLedger {
       }
       if (typeof rec.createdAt !== "string" || rec.createdAt.length === 0)
         bad(`reservation '${callId}' createdAt missing`)
-      if (rec.dispatchedAt !== undefined && (typeof rec.dispatchedAt !== "string" || rec.dispatchedAt.length === 0))
+      if (
+        rec.dispatchedAt !== undefined &&
+        (typeof rec.dispatchedAt !== "string" || rec.dispatchedAt.length === 0)
+      )
         bad(`reservation '${callId}' dispatchedAt malformed`)
       // NOTE: settled/uncertain without dispatchedAt is legal -- settle()
       // on a pending record is itself the terminal transition (existing
       // fixtures and the broker settle pending directly). The invariant
       // that matters is shape, not path.
     }
-    if (index.actors === null || typeof index.actors !== "object" || Array.isArray(index.actors)) bad("actors missing")
+    if (index.actors === null || typeof index.actors !== "object" || Array.isArray(index.actors))
+      bad("actors missing")
     for (const [key, link] of Object.entries(index.actors)) {
       if (link === null || typeof link !== "object") bad(`actor link '${key}' not an object`)
       const l = link as ActorLink
       if (l.actorId !== key) bad(`actor link key '${key}' != actorId '${String(l.actorId)}'`)
-      if (typeof l.evidenceFile !== "string" || l.evidenceFile.length === 0) bad(`actor '${key}' evidenceFile missing`)
+      if (typeof l.evidenceFile !== "string" || l.evidenceFile.length === 0)
+        bad(`actor '${key}' evidenceFile missing`)
       if (typeof l.head !== "string" || l.head.length === 0) bad(`actor '${key}' head missing`)
-      if (typeof l.seq !== "number" || !Number.isSafeInteger(l.seq) || l.seq < 0) bad(`actor '${key}' seq malformed`)
-      if (l.sessionID !== undefined && (typeof l.sessionID !== "string" || l.sessionID.length === 0))
+      if (typeof l.seq !== "number" || !Number.isSafeInteger(l.seq) || l.seq < 0)
+        bad(`actor '${key}' seq malformed`)
+      if (
+        l.sessionID !== undefined &&
+        (typeof l.sessionID !== "string" || l.sessionID.length === 0)
+      )
         bad(`actor '${key}' sessionID malformed`)
     }
-    if (typeof index.boardSeq !== "number" || !Number.isSafeInteger(index.boardSeq) || index.boardSeq < 0)
+    if (
+      typeof index.boardSeq !== "number" ||
+      !Number.isSafeInteger(index.boardSeq) ||
+      index.boardSeq < 0
+    )
       bad(`boardSeq='${String(index.boardSeq)}'`)
-    if (typeof index.createdAt !== "string" || index.createdAt.length === 0) bad("createdAt missing")
-    if (typeof index.updatedAt !== "string" || index.updatedAt.length === 0) bad("updatedAt missing")
+    if (typeof index.createdAt !== "string" || index.createdAt.length === 0)
+      bad("createdAt missing")
+    if (typeof index.updatedAt !== "string" || index.updatedAt.length === 0)
+      bad("updatedAt missing")
     const seenExpected = new Set<string>()
     for (const a of index.expectedActors ?? []) {
       if (typeof a !== "string" || !idSafe.test(a)) bad(`expectedActors entry '${String(a)}'`)
@@ -426,12 +475,18 @@ export class RunLedger {
     const file = RunLedger.indexPath(this.dir)
     if (!existsSync(file)) throw new Error(`run ledger index missing during transaction: ${file}`)
     let index: RunLedgerIndex
-    try { index = JSON.parse(readFileSync(file, "utf8")) as RunLedgerIndex } catch (e) {
-      throw new Error(`run ledger index malformed at ${file}: ${e instanceof Error ? e.message : String(e)}`)
+    try {
+      index = JSON.parse(readFileSync(file, "utf8")) as RunLedgerIndex
+    } catch (e) {
+      throw new Error(
+        `run ledger index malformed at ${file}: ${e instanceof Error ? e.message : String(e)}`,
+      )
     }
     RunLedger.validateIndex(index, file)
     if (index.runId !== this.runId)
-      throw new Error(`run ledger index mismatch at ${file} (runId=${String(index.runId)}, expected runId=${this.runId})`)
+      throw new Error(
+        `run ledger index mismatch at ${file} (runId=${String(index.runId)}, expected runId=${this.runId})`,
+      )
     // R4-002 (round 5): persisted limits are immutable per run.
     if (
       index.limits.maxRequests !== this.expectedLimits.maxRequests ||
@@ -444,7 +499,9 @@ export class RunLedger {
     if (
       JSON.stringify(index.expectedActors ?? []) !== JSON.stringify(this.index.expectedActors ?? [])
     )
-      throw new Error(`run ledger expected actors changed on disk at ${file} (immutable membership refusal)`)
+      throw new Error(
+        `run ledger expected actors changed on disk at ${file} (immutable membership refusal)`,
+      )
     this.index = index
   }
 
@@ -459,7 +516,16 @@ export class RunLedger {
       closeSync(fd)
     }
     renameSync(tmp, RunLedger.indexPath(this.dir))
-    try { const dfd = openSync(this.dir, "r"); try { fsyncSync(dfd) } finally { closeSync(dfd) } } catch { /* dir fsync unsupported */ }
+    try {
+      const dfd = openSync(this.dir, "r")
+      try {
+        fsyncSync(dfd)
+      } finally {
+        closeSync(dfd)
+      }
+    } catch {
+      /* dir fsync unsupported */
+    }
   }
 
   private mutate(fn: (index: RunLedgerIndex) => RunLedgerIndex): void {
@@ -472,7 +538,12 @@ export class RunLedger {
       // previous cache intact and the mutation visibly failed.
       const prev = this.index
       this.index = next
-      try { this.persist() } catch (e) { this.index = prev; throw e }
+      try {
+        this.persist()
+      } catch (e) {
+        this.index = prev
+        throw e
+      }
     } finally {
       this.releaseLock()
     }
@@ -686,7 +757,11 @@ export class RunLedger {
         existing.actionDigest !== undefined &&
         actionDigest !== existing.actionDigest
       ) {
-        result = { ok: false, alreadyDispatched: true, reason: `call id '${callId}' action digest mismatch — changed action bytes refused` }
+        result = {
+          ok: false,
+          alreadyDispatched: true,
+          reason: `call id '${callId}' action digest mismatch — changed action bytes refused`,
+        }
         return index
       }
       if (existing.dispatchedAt !== undefined || existing.state !== "pending") {
@@ -794,7 +869,9 @@ export class RunLedger {
     // canonical file (its link is still checked below) -- but production
     // team runs always declare, so this is a recovery path, not a bypass.
     if (expected.length > 0 && !expected.includes(actorId))
-      throw new Error(`actor '${actorId}' is not an expected member of run '${this.runId}' (refusing to open its recorder)`)
+      throw new Error(
+        `actor '${actorId}' is not an expected member of run '${this.runId}' (refusing to open its recorder)`,
+      )
     // R4-004: the ONLY acceptable evidence path is this actor's canonical
     // exclusive file inside THIS ledger's directory. A persisted link to
     // any other path (sibling file, redirected path, symlink) refuses --
@@ -885,21 +962,14 @@ export class RunLedger {
     // from the persisted set refuses -- membership is never caller-defined.
     const persisted = this.index.expectedActors ?? []
     const expected =
-      expectedActorIds !== undefined
-        ? [...expectedActorIds].sort()
-        : [...persisted].sort()
-    if (
-      persisted.length > 0 &&
-      JSON.stringify(expected) !== JSON.stringify([...persisted].sort())
-    )
+      expectedActorIds !== undefined ? [...expectedActorIds].sort() : [...persisted].sort()
+    if (persisted.length > 0 && JSON.stringify(expected) !== JSON.stringify([...persisted].sort()))
       throw new Error(
         `expected actor set mismatch: caller [${expected.join(", ")}] != persisted [${[...persisted].sort().join(", ")}] (R4-004)`,
       )
     for (const actorId of expected) {
       if (this.index.actors[actorId] === undefined)
-        throw new Error(
-          `actor '${actorId}' has no linked evidence (expected actor set incomplete)`,
-        )
+        throw new Error(`actor '${actorId}' has no linked evidence (expected actor set incomplete)`)
     }
     let checked = 0
     for (const [key, link] of Object.entries(this.index.actors)) {
@@ -914,7 +984,9 @@ export class RunLedger {
           `linked actor '${key}' is not in the run's expected actor set (foreign link refused)`,
         )
       if (link.seq <= 0)
-        throw new Error(`actor '${link.actorId}' links an empty chain (seq=${link.seq}; nonempty evidence required)`)
+        throw new Error(
+          `actor '${link.actorId}' links an empty chain (seq=${link.seq}; nonempty evidence required)`,
+        )
       checked += 1
       // R4-004: each actor's evidence must live at its canonical exclusive
       // path. A same-run sibling's file (valid chain, valid head/seq when

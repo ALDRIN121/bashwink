@@ -89,7 +89,11 @@ test("R4-015: each executor receives only its own brief (no sibling leakage)", a
       children: [
         envelope("kid-a", { writablePaths: ["src/a"] }),
         envelope("kid-b", { writablePaths: ["src/b"] }),
-        envelope("kid-verify", { mode: "read", writablePaths: [], tools: ["read_file", "run_command"] }),
+        envelope("kid-verify", {
+          mode: "read",
+          writablePaths: [],
+          tools: ["read_file", "run_command"],
+        }),
       ],
       executor: async (input) => {
         assert.ok(

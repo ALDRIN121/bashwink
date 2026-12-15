@@ -114,8 +114,7 @@ export function buildNativeProfile(options: NativeProfileOptions): string {
   const canonScratch = canonicalDir(options.scratchDir)
   for (const root of options.writableRoots ?? []) {
     const canonRoot = canonicalDir(root)
-    const inside = (base: string): boolean =>
-      canonRoot === base || canonRoot.startsWith(`${base}/`)
+    const inside = (base: string): boolean => canonRoot === base || canonRoot.startsWith(`${base}/`)
     if (!inside(canonWork) && !inside(canonScratch))
       throw new Error(
         `writable root '${root}' is outside the confined work/scratch trees (refusing to widen the profile)`,
@@ -278,7 +277,9 @@ export function assertNativePlatform(platform: string = process.platform): void 
   }
 }
 
-interface runProbeOpts { readonly script: string }
+interface runProbeOpts {
+  readonly script: string
+}
 
 interface ProbeResult {
   readonly exitCode: number | null
@@ -396,15 +397,15 @@ async function probeNativeBackendInner(options: {
   // whole-worktree read for every workload. Declared-scope reads are
   // measured by the scratch canary below (scratch is always readable).
   try {
-    writeFileSync(
-      policyPath,
-      buildNativeProfile({ ...options, workDir, scratchDir }),
-      {
-        mode: 0o600,
-      },
-    )
+    writeFileSync(policyPath, buildNativeProfile({ ...options, workDir, scratchDir }), {
+      mode: 0o600,
+    })
   } catch (error) {
-    try { rmSync(policyDir, { recursive: true, force: true }) } catch { /* best-effort */ }
+    try {
+      rmSync(policyDir, { recursive: true, force: true })
+    } catch {
+      /* best-effort */
+    }
     throw error
   }
 
@@ -759,7 +760,10 @@ function listProcesses(): ProcessRow[] | null {
     // single-digit dates inside the start field.
     const rows: ProcessRow[] = []
     for (const line of listing.stdout.split("\n")) {
-      const m = /^\s*(\d+)\s+(\d+)\s+((?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) [ \d]\d \d{2}:\d{2}:\d{2} \d{4})\s+(.*)$/.exec(line)
+      const m =
+        /^\s*(\d+)\s+(\d+)\s+((?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) [ \d]\d \d{2}:\d{2}:\d{2} \d{4})\s+(.*)$/.exec(
+          line,
+        )
       if (m === null) continue
       rows.push({ pid: Number(m[1]), ppid: Number(m[2]), started: m[3]!, command: m[4]! })
     }
@@ -984,7 +988,12 @@ export async function runConfinedCommand(input: {
   readonly timeoutMs: number
   readonly signal?: AbortSignal
   readonly activeSecret?: string
-}): Promise<{ readonly exitCode: number | null; readonly output: string; readonly policyDigest: string; readonly enforced: boolean }> {
+}): Promise<{
+  readonly exitCode: number | null
+  readonly output: string
+  readonly policyDigest: string
+  readonly enforced: boolean
+}> {
   const { runWithBackend } = await import("./execution-backend.ts")
   const scratch = createProbeScratch("bw-confined-")
   let evidenceRef: NativeEvidence | undefined
@@ -997,8 +1006,7 @@ export async function runConfinedCommand(input: {
     // scrubbed env + confined policy are the boundary, and the executable
     // must resolve inside the confined trees or system paths.
     const isNodeExe =
-      path.basename(input.executable) === "node" ||
-      path.basename(input.executable) === "nodejs"
+      path.basename(input.executable) === "node" || path.basename(input.executable) === "nodejs"
     const runtimePath = isNodeExe
       ? input.executable.includes("/")
         ? input.executable
@@ -1016,7 +1024,9 @@ export async function runConfinedCommand(input: {
     })
     evidenceRef = evidence
     if (!evidence.enforced)
-      throw new NativeBackendUnavailable("native probe did not observe enforcement; refusing host dispatch")
+      throw new NativeBackendUnavailable(
+        "native probe did not observe enforcement; refusing host dispatch",
+      )
     const drift = verifyPolicyBinding(evidence, evidence.policyPath)
     if (drift !== null) throw new NativeBackendUnavailable(`refusing to run: ${drift}`)
     // R4-006: the measured runtime identity is enforced, not just recorded.
@@ -1069,7 +1079,9 @@ export async function runConfinedCommand(input: {
       ...(input.signal !== undefined ? { signal: input.signal } : {}),
     })
     if (result.outcome !== "completed")
-      throw new NativeBackendUnavailable(`confined dispatch ${result.outcome}: ${result.detail ?? ""}`.trim())
+      throw new NativeBackendUnavailable(
+        `confined dispatch ${result.outcome}: ${result.detail ?? ""}`.trim(),
+      )
     return {
       exitCode: result.value.exitCode,
       output: result.value.output,

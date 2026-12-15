@@ -288,14 +288,13 @@ function budgetFeasibleChildren(
     for (const child of valid) {
       const exhausted: string[] = []
       if (requests + child.budget.maxRequests > parent.budget.maxRequests)
-        exhausted.push(`requests (${requests}+${child.budget.maxRequests} > ${parent.budget.maxRequests})`)
+        exhausted.push(
+          `requests (${requests}+${child.budget.maxRequests} > ${parent.budget.maxRequests})`,
+        )
       if (tokens + child.budget.maxTokens > parent.budget.maxTokens)
         exhausted.push(`tokens (${tokens}+${child.budget.maxTokens} > ${parent.budget.maxTokens})`)
       const childCost = child.budget.maxCostUsd ?? 0
-      if (
-        parent.budget.maxCostUsd !== undefined &&
-        costUsd + childCost > parent.budget.maxCostUsd
-      )
+      if (parent.budget.maxCostUsd !== undefined && costUsd + childCost > parent.budget.maxCostUsd)
         exhausted.push(`costUsd (${costUsd}+${childCost} > ${parent.budget.maxCostUsd})`)
       if (exhausted.length > 0) {
         rejections.push({

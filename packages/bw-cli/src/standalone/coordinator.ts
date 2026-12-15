@@ -25,7 +25,14 @@
 
 import { createHash } from "node:crypto"
 import { spawnSync } from "node:child_process"
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync,
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  statSync,
+  writeFileSync,
   rmSync,
 } from "node:fs"
 import path from "node:path"
@@ -223,7 +230,8 @@ export function validateChildEnvelope(
   for (const rel of [...envelope.readablePaths, ...envelope.writablePaths]) {
     // R4-001 (round 5): empty/blank scope strings refuse -- "" would
     // otherwise normalize to "." (whole workspace) downstream.
-    if (rel.trim().length === 0) problems.push("empty path scope string (refusing implicit whole-workspace scope)")
+    if (rel.trim().length === 0)
+      problems.push("empty path scope string (refusing implicit whole-workspace scope)")
     else if (escapesScope("", rel)) problems.push(`path '${rel}' escapes the workspace scope`)
   }
   for (const rel of envelope.writablePaths) {
@@ -532,19 +540,29 @@ export function validateChildArtifact(envelope: ChildEnvelope, artifact: ChildAr
       const counts = new Map<string, number>()
       for (const r of records) counts.set(r.check, (counts.get(r.check) ?? 0) + 1)
       for (const [check, n] of counts)
-        if (n > 1) problems.push(`declared check '${check}' has ${n} records (exactly one record per check required)`)
+        if (n > 1)
+          problems.push(
+            `declared check '${check}' has ${n} records (exactly one record per check required)`,
+          )
       for (const r of records)
-        if (!envelope.testChecks.includes(r.check)) problems.push(`recorded check '${r.check}' was not declared`)
+        if (!envelope.testChecks.includes(r.check))
+          problems.push(`recorded check '${r.check}' was not declared`)
     }
     for (const check of envelope.testChecks) {
       const rec = records.find((r) => r.check === check)
       if (rec === undefined)
-        problems.push(`declared check '${check}' has no recorded exit code (required for a 'done' claim)`)
+        problems.push(
+          `declared check '${check}' has no recorded exit code (required for a 'done' claim)`,
+        )
       else if (rec.exitCode !== 0)
-        problems.push(`declared check '${check}' recorded exit ${String(rec.exitCode)} (required for a 'done' claim)`)
+        problems.push(
+          `declared check '${check}' recorded exit ${String(rec.exitCode)} (required for a 'done' claim)`,
+        )
     }
     if (records.length === 0 && envelope.testChecks.length > 0)
-      problems.push("a 'done' claim requires per-check exit records (aggregate exit alone never suffices)")
+      problems.push(
+        "a 'done' claim requires per-check exit records (aggregate exit alone never suffices)",
+      )
     if (envelope.mode === "write") {
       // R4-010: a writer's done claim needs BOTH observed changes and an
       // exact patch/commit identity. Paths alone (a driftable claim) or a
@@ -694,13 +712,15 @@ export async function scheduleChildren(
     for (const id of running) total += byId.get(id)?.budget.maxSteps ?? 0
     return total
   }
-  const deadlineAt =
-    options.deadlineMs !== undefined ? Date.now() + options.deadlineMs : undefined
+  const deadlineAt = options.deadlineMs !== undefined ? Date.now() + options.deadlineMs : undefined
   let deadlineTimer: ReturnType<typeof setTimeout> | undefined
   if (deadlineAt !== undefined) {
-    deadlineTimer = setTimeout(() => {
-      for (const controller of inFlightControllers.values()) controller.abort()
-    }, Math.max(0, options.deadlineMs ?? 0))
+    deadlineTimer = setTimeout(
+      () => {
+        for (const controller of inFlightControllers.values()) controller.abort()
+      },
+      Math.max(0, options.deadlineMs ?? 0),
+    )
     deadlineTimer.unref?.()
   }
   // BW-101: per-child abort controllers so operator cancel reaches runners.
@@ -851,8 +871,7 @@ export async function scheduleChildren(
         // R4-022 (round 5): preparation (grant/config/source/backend)
         // runs BEFORE the claim -- its failures are known zero-launch and
         // the catch path releases the hold with no step charge.
-        if (options.prepare !== undefined)
-          await options.prepare({ envelope, worktree, branch })
+        if (options.prepare !== undefined) await options.prepare({ envelope, worktree, branch })
         // R4-003/R4-022: exclusive first-dispatch transition immediately
         // before the effect. Allocation failures above never reach here,
         // so their holds stay releasable; a crash after this claim leaves
@@ -904,8 +923,7 @@ export async function scheduleChildren(
                 g.unref?.()
               }
               if (controller.signal.aborted) arm()
-              else
-                controller.signal.addEventListener("abort", arm, { once: true })
+              else controller.signal.addEventListener("abort", arm, { once: true })
             }),
           ])
           if (raced.kind === "grace")
@@ -926,7 +944,11 @@ export async function scheduleChildren(
         // R4-013: cancellation/timeout abort has terminal precedence over
         // settlement too -- an aborted child's effect outcome is uncertain,
         // never booked as a clean settle on its say-so.
-        if (controller.signal.aborted && options.ledger !== undefined && reservationCallId !== null) {
+        if (
+          controller.signal.aborted &&
+          options.ledger !== undefined &&
+          reservationCallId !== null
+        ) {
           const rec = options.ledger.reservations().find((r) => r.callId === reservationCallId)
           if (rec?.dispatchedAt !== undefined && rec.state === "pending")
             options.ledger.markUncertain(
@@ -980,10 +1002,7 @@ export async function scheduleChildren(
             status: "failed",
             ...located,
             artifact,
-            reasons: [
-              `child '${envelope.id}' exceeded its timeout budget`,
-              ...problems,
-            ],
+            reasons: [`child '${envelope.id}' exceeded its timeout budget`, ...problems],
           })
         } else if (controller.signal.aborted) {
           // R4-013: checked first -- an aborted child is cancelled even
@@ -1132,7 +1151,8 @@ export async function scheduleChildren(
           // this child's declared ceiling would exceed the run cap.
           if (
             options.maxTotalSteps !== undefined &&
-            settledSteps + inflightReservedSteps() + envelope.budget.maxSteps > options.maxTotalSteps
+            settledSteps + inflightReservedSteps() + envelope.budget.maxSteps >
+              options.maxTotalSteps
           ) {
             results.set(envelope.id, {
               envelope,
@@ -1157,16 +1177,17 @@ export async function scheduleChildren(
           evidenceHead: null,
           boardPosts: 0,
           // R4-005: measured ledger totals -- never fabricated zeros.
-          budgetUsed: options.ledger !== undefined
-            ? options.ledger.usage()
-            : [...results.values()].reduce(
-                (acc, r) => ({
-                  requests: acc.requests + (r.artifact?.requestsUsed ?? 0),
-                  tokens: acc.tokens + (r.artifact?.tokensUsed ?? 0),
-                  costUsd: acc.costUsd + (r.artifact?.costUsd ?? 0),
-                }),
-                { requests: 0, tokens: 0, costUsd: 0 },
-              ),
+          budgetUsed:
+            options.ledger !== undefined
+              ? options.ledger.usage()
+              : [...results.values()].reduce(
+                  (acc, r) => ({
+                    requests: acc.requests + (r.artifact?.requestsUsed ?? 0),
+                    tokens: acc.tokens + (r.artifact?.tokensUsed ?? 0),
+                    costUsd: acc.costUsd + (r.artifact?.costUsd ?? 0),
+                  }),
+                  { requests: 0, tokens: 0, costUsd: 0 },
+                ),
         })
         if (snap?.cancelled) {
           // R4-013: cancellation is terminal and BOUNDED — queued children
@@ -1221,12 +1242,14 @@ export async function scheduleChildren(
           // R4-014: external board posts reach waiting children promptly.
           options.boardRefresh?.()
           options.board?.refresh()
-          if (options.console?.snapshot({
-            results: [],
-            evidenceHead: null,
-            boardPosts: 0,
-            budgetUsed: { requests: 0, tokens: 0, costUsd: 0 },
-          }).cancelled) {
+          if (
+            options.console?.snapshot({
+              results: [],
+              evidenceHead: null,
+              boardPosts: 0,
+              budgetUsed: { requests: 0, tokens: 0, costUsd: 0 },
+            }).cancelled
+          ) {
             // Cancel takes terminal precedence: abort everything in flight.
             // (onControl normally fires this synchronously; the watcher is
             // the cross-process backstop.)
@@ -1374,7 +1397,11 @@ export function integrateChildren(input: {
         })
         continue
       }
-      const frozenPaths = frozenDiff.stdout.split("\n").map((l) => l.trim()).filter(Boolean).sort()
+      const frozenPaths = frozenDiff.stdout
+        .split("\n")
+        .map((l) => l.trim())
+        .filter(Boolean)
+        .sort()
       const claimed = [...(artifact?.changedPaths ?? [])].sort()
       if (JSON.stringify(frozenPaths) !== JSON.stringify(claimed)) {
         conflicts.push({
@@ -1399,7 +1426,6 @@ export function integrateChildren(input: {
   }
   return { worktree, merged, conflicts }
 }
-
 
 /**
  * R4-003 (round 6): the COMPLETE immutable dispatch identity. Binds the
@@ -1612,7 +1638,9 @@ export class MessageBoard {
     const post = this.byId.get(postId)
     if (post === undefined) throw new Error(`cannot ack unknown board post '${postId}'`)
     if (!post.mentions.includes(recipient))
-      throw new Error(`'${recipient}' was not mentioned by post '${postId}' (cannot ack another's mention)`)
+      throw new Error(
+        `'${recipient}' was not mentioned by post '${postId}' (cannot ack another's mention)`,
+      )
     let set = this.ackedBy.get(recipient)
     if (set === undefined) {
       set = new Set()
@@ -1657,11 +1685,7 @@ export class MessageBoard {
     return 0
   }
 
-  waitForMention(
-    recipient: string,
-    afterSeq = 0,
-    signal?: AbortSignal,
-  ): Promise<BoardPost> {
+  waitForMention(recipient: string, afterSeq = 0, signal?: AbortSignal): Promise<BoardPost> {
     // R4-014: one self-refresh before blocking (never polls thereafter --
     // delivery is event-driven via onPost/ingest notification).
     try {
@@ -1722,7 +1746,9 @@ export class MessageBoard {
     if (post.runId !== this.runId)
       throw new Error(`board post runId '${post.runId}' does not match board run '${this.runId}'`)
     if (!this.members.has(post.sender))
-      throw new Error(`unknown sender '${post.sender}' is not a board member (forged authority rejected)`)
+      throw new Error(
+        `unknown sender '${post.sender}' is not a board member (forged authority rejected)`,
+      )
     for (const mention of post.mentions)
       if (!this.members.has(mention)) throw new Error(`mention of non-member '${mention}' rejected`)
     if (post.seq !== this.seq + 1)

@@ -107,7 +107,12 @@ function writeWorker(f: ReturnType<typeof fixture>, body: string): string {
   return file
 }
 
-function spec(f: ReturnType<typeof fixture>, workerFile: string, children: readonly unknown[], parent?: unknown) {
+function spec(
+  f: ReturnType<typeof fixture>,
+  workerFile: string,
+  children: readonly unknown[],
+  parent?: unknown,
+) {
   writeFileSync(
     path.join(f.root, "team.json"),
     JSON.stringify({
@@ -192,10 +197,7 @@ test("R4-001: program executor requires execute_code in the CHILD grant (parent 
       budget: { maxRequests: 100, maxTokens: 100_000, maxSteps: 20, timeoutMs: 60_000 },
       model: "cli-model",
     }
-    writeFileSync(
-      path.join(f.root, "team.json"),
-      JSON.stringify({ children: [child], parent }),
-    )
+    writeFileSync(path.join(f.root, "team.json"), JSON.stringify({ children: [child], parent }))
     const ran = await runTeam(f, "r4-001-program-guard", ["--executor-program", program])
     assert.equal(ran.code, 1, `${ran.out}\n${ran.err}`)
     const kid1 = ran.results.find((r) => r.envelope.id === "kid-1")

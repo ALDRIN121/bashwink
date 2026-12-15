@@ -21,7 +21,12 @@ import {
 } from "../../src/standalone/coordinator.ts"
 import { TeamConsole } from "../../src/standalone/phase4-audit.ts"
 import { RunLedger } from "../../src/standalone/run-ledger.ts"
-import { createHandoff, consumeHandoff, parseHandoff, writeHandoff } from "../../src/standalone/phase4-support.ts"
+import {
+  createHandoff,
+  consumeHandoff,
+  parseHandoff,
+  writeHandoff,
+} from "../../src/standalone/phase4-support.ts"
 import { runStandalone } from "../../src/standalone/terminal.ts"
 import { grantWorkspaceTrust } from "../../src/standalone/security.ts"
 import { paths } from "../../src/paths.ts"
@@ -132,7 +137,10 @@ test("R4-013: external pause written during active work holds the next dispatch 
     writeFileSync(consoleFile, JSON.stringify({ paused: false, cancelled: false }))
     const results = await promise
     assert.deepEqual(dispatched, ["kid-1", "kid-2", "kid-3"])
-    assert.ok(results.every((r) => r.status === "succeeded"), JSON.stringify(results.map((r) => r.status)))
+    assert.ok(
+      results.every((r) => r.status === "succeeded"),
+      JSON.stringify(results.map((r) => r.status)),
+    )
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -260,7 +268,22 @@ test("R4-003: handoff consume CLI refuses a baton bound to another run", async (
     }
     let io = fakeIo()
     let code = await runStandalone(
-      ["handoff", "write", "--run", "run-a", "--repo", repo, "--phase", "p", "--goal", "g", "--contract", "c", "--pending", "do y"],
+      [
+        "handoff",
+        "write",
+        "--run",
+        "run-a",
+        "--repo",
+        repo,
+        "--phase",
+        "p",
+        "--goal",
+        "g",
+        "--contract",
+        "c",
+        "--pending",
+        "do y",
+      ],
       { cwd: repo, env, io },
     )
     assert.equal(code, 0, io.err.join("\n"))

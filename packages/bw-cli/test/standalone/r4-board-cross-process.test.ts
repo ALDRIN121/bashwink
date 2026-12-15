@@ -287,7 +287,11 @@ test("R4-014: synthetic secrets never reach disk or terminal verbatim", async ()
     assert.equal(posted.code, 0, posted.err)
     assert.equal(posted.out.includes(secret), false)
     const boardFile = path.join(f.home, "data", "phase4", "secret-run", "board.json")
-    assert.equal(readFileSync(boardFile, "utf8").includes(secret), false, "secret must not persist verbatim")
+    assert.equal(
+      readFileSync(boardFile, "utf8").includes(secret),
+      false,
+      "secret must not persist verbatim",
+    )
     const listed = await runCli(f, ["team", "board", "--run", "secret-run", "list"])
     assert.equal(listed.out.includes(secret), false)
   } finally {
@@ -357,7 +361,14 @@ test("R4-014: external CLI post wakes a running scheduler's targeted waiter (no 
     const boardFile = path.join(dataDir, "phase4", "live-run", "board.json")
     const seedData = JSON.parse(readFileSync(boardFile, "utf8")) as {
       members: string[]
-      posts: { id: string; sender: string; text: string; mentions: string[]; seq: number; at: string }[]
+      posts: {
+        id: string
+        sender: string
+        text: string
+        mentions: string[]
+        seq: number
+        at: string
+      }[]
     }
     const board = new MessageBoard("live-run", new Set(seedData.members))
     for (const p of seedData.posts) board.ingest({ ...p, runId: "live-run" })
@@ -388,14 +399,29 @@ test("R4-014: external CLI post wakes a running scheduler's targeted waiter (no 
     })
     await new Promise((r) => setTimeout(r, 60))
     // External process posts the answer.
-    const external = await postCli(f, "live-run", "coordinator", "answer: use src/", "kid-wait", "ext-1")
+    const external = await postCli(
+      f,
+      "live-run",
+      "coordinator",
+      "answer: use src/",
+      "kid-wait",
+      "ext-1",
+    )
     assert.equal(external.code, 0, external.err)
     // The scheduler-side refresh (what the file-backed board + watcher do
     // in production) pulls the external post in and wakes the waiter.
     const disk = JSON.parse(readFileSync(boardFile, "utf8")) as {
-      posts: { id: string; sender: string; text: string; mentions: string[]; seq: number; at: string }[]
+      posts: {
+        id: string
+        sender: string
+        text: string
+        mentions: string[]
+        seq: number
+        at: string
+      }[]
     }
-    for (const p of disk.posts) if (p.seq > board.all().length) board.ingest({ ...p, runId: "live-run" })
+    for (const p of disk.posts)
+      if (p.seq > board.all().length) board.ingest({ ...p, runId: "live-run" })
     const results = await promise
     assert.equal(results[0]?.status, "succeeded")
     assert.equal(wokeText, "answer: use src/")

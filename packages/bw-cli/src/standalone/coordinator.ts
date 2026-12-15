@@ -1280,7 +1280,27 @@ export function integrateChildren(input: {
   const conflicts: { childId: string; reason: string }[] = []
   for (const child of input.children) {
     if (child.status !== "succeeded" || child.branch === undefined) continue
-    const applied = git(["merge", "--no-ff", "--no-edit", child.branch], worktree)
+    // R4-011 (round 4): freeze the VERIFIED content. When the child's
+    // worktree still exists, commit its current state to an immutable
+    // commit and merge THAT -- a branch ref that moved after preview
+    // (committed or uncommitted drift) merges nothing new. When the
+    // worktree is gone, only an unchanged branch tip whose diff
+    // reproduces the recorded patch (verifyChildPatch enforced that at
+    // the CLI layer) may merge, by branch name.
+    let mergeTarget = child.branch
+    if (child.worktree !== undefined && existsSync(child.worktree)) {
+      const frozen = git(["add", "-A"], child.worktree)
+      if (frozen.status === 0) {
+        const committed = git(
+          ["commit", "-q", "--allow-empty", "-m", `bashwink-freeze:${child.envelope.id}`],
+          child.worktree,
+        )
+        const head = git(["rev-parse", "HEAD"], child.worktree)
+        if (committed.status === 0 && head.status === 0 && head.stdout.trim().length > 0)
+          mergeTarget = head.stdout.trim()
+      }
+    }
+    const applied = git(["merge", "--no-ff", "--no-edit", mergeTarget], worktree)
     if (applied.status !== 0) {
       git(["merge", "--abort"], worktree)
       conflicts.push({

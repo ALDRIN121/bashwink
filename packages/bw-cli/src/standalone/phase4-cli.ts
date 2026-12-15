@@ -1185,6 +1185,12 @@ async function handleTeamIntegrate(
   // R4-011 (round 3): the recorded repository is part of the binding --
   // results recorded against a DIFFERENT repo refuse here.
   const recordedRepos = [...new Set(results.map((r) => r.repoDir).filter((q): q is string => typeof q === "string"))]
+  // R4-011 (round 4): missing recorded repo metadata refuses -- absence
+  // is not a pass.
+  if (recordedRepos.length === 0) {
+    io.writeError("results record no repository; refusing integration (results predate repo recording)\n")
+    return 1
+  }
   if (recordedRepos.length > 0) {
     const canonRepo = (() => {
       try {

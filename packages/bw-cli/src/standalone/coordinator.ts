@@ -794,6 +794,7 @@ export async function scheduleChildren(
       let worktree: string | null = null
       let branch: string | null = null
       let timer: ReturnType<typeof setTimeout> | undefined
+      let timeoutFired = false
       try {
         if (envelope.mode === "write") {
           if (options.repoDir === undefined)
@@ -814,7 +815,6 @@ export async function scheduleChildren(
         // children mid-command. Wakeups are now targeted waits
         // (MessageBoard.waitForMention) that executors opt into; the
         // child signal is reserved for timeout + operator cancel.
-        let timeoutFired = false
         const timed = new Promise<never>((_resolve, reject) => {
           timer = setTimeout(() => {
             timeoutFired = true
@@ -1030,7 +1030,13 @@ export async function scheduleChildren(
           ...(branch !== null ? { branch } : {}),
           ...(pinnedBase !== undefined ? { baseCommit: pinnedBase } : {}),
           ...(options.repoDir !== undefined ? { repoDir: path.resolve(options.repoDir) } : {}),
-          reasons: [error instanceof Error ? error.message : String(error)],
+          reasons: [
+            timeoutFired
+              ? `child '${envelope.id}' exceeded its timeout budget (${error instanceof Error ? error.message : String(error)})`
+              : error instanceof Error
+                ? error.message
+                : String(error),
+          ],
         })
       } finally {
         // R4-022: an executor that throws synchronously before the race's

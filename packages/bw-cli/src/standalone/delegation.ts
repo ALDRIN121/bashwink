@@ -179,6 +179,10 @@ export async function runDelegated(input: {
   readonly board?: MessageBoard
   readonly executor: ChildExecutor
   readonly baseCommit?: string
+  /** R4-005: shared step ceiling (see ScheduleOptions). */
+  readonly maxTotalSteps?: number
+  /** R4-005: shared run deadline in ms (see ScheduleOptions). */
+  readonly deadlineMs?: number
   /** R4-015: concurrent-writer ceiling (default 2, the coordinator hard cap). */
   readonly maxWriters?: number
   /** BW-101 operator control propagated to the scheduler. */
@@ -208,6 +212,8 @@ export async function runDelegated(input: {
     ...(input.board !== undefined ? { board: input.board } : {}),
     ...(input.console !== undefined ? { console: input.console } : {}),
     ...(input.baseCommit !== undefined ? { baseCommit: input.baseCommit } : {}),
+    ...(input.maxTotalSteps !== undefined ? { maxTotalSteps: input.maxTotalSteps } : {}),
+    ...(input.deadlineMs !== undefined ? { deadlineMs: input.deadlineMs } : {}),
   })
   const rejectedResults: ChildResult[] = plan.rejections.map((r) => {
     const envelope = input.children.find((c) => c.id === r.childId)!

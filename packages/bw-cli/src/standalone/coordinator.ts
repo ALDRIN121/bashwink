@@ -531,6 +531,18 @@ export interface ScheduleOptions {
    * effect before the next child dispatches — no stale action replays.
    */
   readonly console?: TeamConsole
+  /**
+   * R4-005: shared step ceiling across ALL children in the run (measured
+   * stepsUsed summed). A launch that would exceed it is refused before
+   * dispatch; a settled child that pushes the total over fails the gate.
+   */
+  readonly maxTotalSteps?: number
+  /**
+   * R4-005: shared run deadline (epoch ms). In-flight children are aborted
+   * when it passes; pending children settle as cancelled -- active
+   * cancellation, never a silent overrun.
+   */
+  readonly deadlineMs?: number
 }
 
 /**
@@ -571,6 +583,17 @@ export async function scheduleChildren(
 
   const running = new Set<string>()
   const inFlight = new Map<string, Promise<void>>()
+  // R4-005: shared step accounting (settled children) + run deadline.
+  let settledSteps = 0
+  const deadlineAt =
+    options.deadlineMs !== undefined ? Date.now() + options.deadlineMs : undefined
+  let deadlineTimer: ReturnType<typeof setTimeout> | undefined
+  if (deadlineAt !== undefined) {
+    deadlineTimer = setTimeout(() => {
+      for (const controller of inFlightControllers.values()) controller.abort()
+    }, Math.max(0, options.deadlineMs ?? 0))
+    deadlineTimer.unref?.()
+  }
   // BW-101: per-child abort controllers so operator cancel reaches runners.
   const inFlightControllers = new Map<string, AbortController>()
   const runnable = () => {
@@ -763,7 +786,12 @@ export async function scheduleChildren(
               settlementProblems.push(`settlement refused: ${settled.reason ?? "unknown"}`)
           }
         }
+        settledSteps += artifact.stepsUsed
         const problems = [...validateChildArtifact(envelope, artifact), ...settlementProblems]
+        if (options.maxTotalSteps !== undefined && settledSteps > options.maxTotalSteps)
+          problems.push(
+            `shared step ceiling exceeded: settled steps ${settledSteps} > cap ${options.maxTotalSteps} (R4-005)`,
+          )
         const located = {
           ...(worktree !== null ? { worktree } : {}),
           ...(branch !== null ? { branch } : {}),
@@ -861,6 +889,34 @@ export async function scheduleChildren(
             if (runningWriters() >= maxWriters) continue
             if (scopeConflict(envelope)) continue
           }
+          // R4-005: shared deadline already passed -- refuse pre-dispatch.
+          if (deadlineAt !== undefined && Date.now() >= deadlineAt) {
+            results.set(envelope.id, {
+              envelope,
+              status: "cancelled",
+              ...(pinnedBase !== undefined ? { baseCommit: pinnedBase } : {}),
+              ...(options.repoDir !== undefined ? { repoDir: path.resolve(options.repoDir) } : {}),
+              reasons: ["run deadline reached before dispatch (shared deadline, R4-005)"],
+            })
+            continue
+          }
+          // R4-005: shared step ceiling -- refuse when settled steps plus
+          // this child's declared ceiling would exceed the run cap.
+          if (
+            options.maxTotalSteps !== undefined &&
+            settledSteps + envelope.budget.maxSteps > options.maxTotalSteps
+          ) {
+            results.set(envelope.id, {
+              envelope,
+              status: "rejected",
+              ...(pinnedBase !== undefined ? { baseCommit: pinnedBase } : {}),
+              ...(options.repoDir !== undefined ? { repoDir: path.resolve(options.repoDir) } : {}),
+              reasons: [
+                `shared step ceiling (${options.maxTotalSteps}) would be exceeded by child '${envelope.id}' (settled ${settledSteps} + envelope maxSteps ${envelope.budget.maxSteps}) -- refused before dispatch (R4-005)`,
+              ],
+            })
+            continue
+          }
           launch(envelope)
           launched = true
         }
@@ -872,7 +928,17 @@ export async function scheduleChildren(
           results: [...results.values()],
           evidenceHead: null,
           boardPosts: 0,
-          budgetUsed: { requests: 0, tokens: 0, costUsd: 0 },
+          // R4-005: measured ledger totals -- never fabricated zeros.
+          budgetUsed: options.ledger !== undefined
+            ? options.ledger.usage()
+            : [...results.values()].reduce(
+                (acc, r) => ({
+                  requests: acc.requests + (r.artifact?.requestsUsed ?? 0),
+                  tokens: acc.tokens + (r.artifact?.tokensUsed ?? 0),
+                  costUsd: acc.costUsd + (r.artifact?.costUsd ?? 0),
+                }),
+                { requests: 0, tokens: 0, costUsd: 0 },
+              ),
         })
         if (snap?.cancelled) {
           // R4-013: cancellation is terminal and BOUNDED — queued children
@@ -882,6 +948,18 @@ export async function scheduleChildren(
               envelope,
               status: "cancelled",
               reasons: ["run cancelled by operator before dispatch"],
+            })
+          }
+          break
+        }
+        if (deadlineAt !== undefined && Date.now() >= deadlineAt && pending.length > 0) {
+          for (const envelope of pending) {
+            results.set(envelope.id, {
+              envelope,
+              status: "cancelled",
+              ...(pinnedBase !== undefined ? { baseCommit: pinnedBase } : {}),
+              ...(options.repoDir !== undefined ? { repoDir: path.resolve(options.repoDir) } : {}),
+              reasons: ["run deadline reached while queued (shared deadline, R4-005)"],
             })
           }
           break
@@ -908,6 +986,7 @@ export async function scheduleChildren(
     }
   } finally {
     stopCancelWatch?.()
+    if (deadlineTimer !== undefined) clearTimeout(deadlineTimer)
   }
   // Anything still unresolved has an unsatisfiable dependency (cycle or missing id).
   for (const envelope of envelopes) {

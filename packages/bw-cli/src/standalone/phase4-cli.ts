@@ -375,10 +375,24 @@ function assertShellDispatchAllowed(
   worktree: string | null,
   repoDir: string,
 ): void {
-  if (envelope.mode === "read")
-    throw new Error(
-      `read child '${envelope.id}' refused shell dispatch: arbitrary commands cannot be confined to a read-only grant (use execute_code dispatch or a brokered read tool)`,
-    )
+  if (envelope.mode === "read") {
+    // R4-001: a read worker MAY run -- but only confined with ZERO
+    // writable roots, so any write attempt fails at the kernel boundary
+    // and the artifact gate still refuses reported changed paths. The
+    // child must carry run_command itself; no network by construction.
+    if (!envelope.tools.includes("run_command"))
+      throw new Error(
+        `read child '${envelope.id}' lacks run_command in its own grant for confined shell dispatch (refusing before launch)`,
+      )
+    if (envelope.network)
+      throw new Error(
+        `read child '${envelope.id}' requests network access; confined dispatch denies network by construction (refusing before launch)`,
+      )
+    if (envelope.writablePaths.length > 0)
+      throw new Error(
+        `read child '${envelope.id}' declares writable paths (read-only grant violated; refusing before launch)`,
+      )
+  }
   if (envelope.mode === "write") {
     if (worktree === null)
       throw new Error(
@@ -497,9 +511,12 @@ async function handleTeamRun(
   }) => {
     const { envelope, worktree } = input
     if (executorProgram !== undefined) {
-      if (!envelope.tools.includes("execute_code") && !parent.tools.includes("execute_code"))
+      // R4-001: the CHILD grant must carry execute_code itself. A
+      // parent-only grant never authorizes program dispatch (the old &&
+      // guard let the parent alone permit it).
+      if (!envelope.tools.includes("execute_code"))
         throw new Error(
-          `child '${envelope.id}' lacks execute_code grant (program executor refused)`,
+          `child '${envelope.id}' lacks execute_code in its own grant (program executor refused; parent grant alone never suffices)`,
         )
       // Deterministic production executor: run the declared program file sandboxed
       // (BW-098) with the child's goal as its input; the artifact carries real evidence.
@@ -667,6 +684,9 @@ async function handleTeamRun(
     ledger,
     board,
     console: loadTeamConsole(ctx, runId),
+    // R4-005: shared run ceilings from the validated parent grant.
+    maxTotalSteps: parent.budget.maxSteps,
+    deadlineMs: parent.budget.timeoutMs,
   })
   const stateDir = phase4Dir(ctx.dataDir, runId)
   // BW-100: persist the board after the run so a later CLI invocation sees the
@@ -1698,6 +1718,9 @@ async function handleTeamDelegate(
       board,
       executor,
       console: loadTeamConsole(ctx, runId),
+      // R4-005: shared ceilings propagate through the delegation path too.
+      maxTotalSteps: parent.budget.maxSteps,
+      deadlineMs: parent.budget.timeoutMs,
     })
     saveBoard(ctx, runId, board, boardMembers)
     // R4-004/R4-010: undispatched outcomes get coordinator events before

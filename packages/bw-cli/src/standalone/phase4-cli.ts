@@ -467,13 +467,20 @@ async function confinedShell(
   // R4-001: the operator-declared worker program (an existing file arg,
   // e.g. `node worker.cjs`) must be READABLE under the policy. Grant read
   // for exactly those declared program files -- never write, never wider.
-  const readableRoots = args.filter((a) => {
+  // R4-001 (round 3): reads = declared envelope scopes + writable roots
+  // + existing-file argv programs (operator-declared worker). Host-cwd
+  // relative args resolve against the WORKTREE, never the operator cwd.
+  const declaredReads = envelope.readablePaths.map((rel) => path.resolve(worktree, rel))
+  const argFiles: string[] = []
+  for (const a of args) {
+    const abs = path.isAbsolute(a) ? a : path.resolve(worktree, a)
     try {
-      return existsSync(a) && statSync(a).isFile()
+      if (existsSync(abs) && statSync(abs).isFile()) argFiles.push(abs)
     } catch {
-      return false
+      /* not a file arg */
     }
-  })
+  }
+  const readableRoots = [...new Set([...declaredReads, ...writableRoots, ...argFiles])]
   const resolved = await runConfinedCommand({
     config: ctx.config,
     workDir: worktree,
@@ -869,6 +876,12 @@ async function runChecksAndReobserve(
         config,
         workDir: worktree,
         writableRoots: envelope.writablePaths.map((rel) => path.resolve(worktree, rel)),
+        readableRoots: [
+          ...new Set([
+            ...envelope.readablePaths.map((rel) => path.resolve(worktree, rel)),
+            ...envelope.writablePaths.map((rel) => path.resolve(worktree, rel)),
+          ]),
+        ],
         executable: resolveCommandExecutable(command),
         args,
         cwd: worktree,

@@ -167,7 +167,12 @@ export function buildNativeProfile(options: NativeProfileOptions): string {
     '                  (subpath "/System/Library") (subpath "/usr/lib") (subpath "/usr/bin") (subpath "/bin")',
     '                  (subpath "/usr/share") (subpath "/private/var/db/timezone")',
     '                  (subpath "/private/var/select")',
-    `                  (subpath ${work}) (subpath ${scratch})${(options.readableRoots ?? [])
+    // R4-001 (round 3): the worktree is readable ONLY through declared
+    // scopes (readableRoots inside it + writable roots). The worktree
+    // root itself gets metadata (directory traversal) but NOT a blanket
+    // subpath read -- an undeclared sibling file must deny. Scratch
+    // stays readable (host-owned probe/work area).
+    `                  (subpath ${scratch})${(options.readableRoots ?? [])
       .map((root) => {
         const canon = canonicalDir(root)
         // A declared program FILE needs a literal grant; a directory
@@ -182,6 +187,8 @@ export function buildNativeProfile(options: NativeProfileOptions): string {
         return isFile ? ` (literal ${sbLiteral(canon)})` : ` (subpath ${sbLiteral(canon)})`
       })
       .join("")})`,
+    // R4-001: worktree traversal metadata only (no blanket content read).
+    `(allow file-read-metadata (subpath ${work}))`,
     // R4-001: the measured runtime binary must be EXECUTABLE and READABLE
     // under the policy (an nvm/Homebrew node lives outside the system
     // subpaths above; `(deny default)` would otherwise refuse execvp
@@ -331,9 +338,19 @@ export async function probeNativeBackend(options: {
   // dispose their scratch dispose policy material via disposeProbePolicy.
   const policyDir = mkdtempSync(path.join(tmpdir(), "bw-native-policy-"))
   const policyPath = path.join(policyDir, "native-backend.sb")
-  writeFileSync(policyPath, buildNativeProfile({ ...options, workDir, scratchDir }), {
-    mode: 0o600,
-  })
+  // R4-001 (round 3): the probe measures work-read permission on a canary
+  // it creates in workDir, so the MEASUREMENT policy declares workDir
+  // readable. Workload dispatch policies are built by runConfinedCommand's
+  // own probe call with the caller's declared readableRoots -- this
+  // probe-policy grant never widens a workload (dispatch re-probes).
+  const probeReadableRoots = [...new Set([...(options.readableRoots ?? []), workDir])]
+  writeFileSync(
+    policyPath,
+    buildNativeProfile({ ...options, workDir, scratchDir, readableRoots: probeReadableRoots }),
+    {
+      mode: 0o600,
+    },
+  )
 
   // R4-006: every canary lives inside exclusively-owned disposable trees.
   // The host-write canary goes in a host-owned temp dir the policy never

@@ -112,6 +112,9 @@ test("BW-098 T098-01: sandboxed analyzer over 200 responses in 10 files → exac
       // host-write check measures the sibling of scratchDir inside workDir's
       // tree, so a caller workDir in another root unobserves enforcement.
       workDir: dir,
+      // R4-001 (round 4): reads are declared, never implicit -- the corpus
+      // dir is the declared readable root for this sandboxed analyzer.
+      readableRoots: [realpathSync(dir)],
       scratchDir: (() => {
         const s = path.join(dir, ".sandbox-scratch")
         mkdirSync(s, { recursive: true })

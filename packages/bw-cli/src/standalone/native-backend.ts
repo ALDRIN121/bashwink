@@ -338,15 +338,16 @@ export async function probeNativeBackend(options: {
   // dispose their scratch dispose policy material via disposeProbePolicy.
   const policyDir = mkdtempSync(path.join(tmpdir(), "bw-native-policy-"))
   const policyPath = path.join(policyDir, "native-backend.sb")
-  // R4-001 (round 3): the probe measures work-read permission on a canary
-  // it creates in workDir, so the MEASUREMENT policy declares workDir
-  // readable. Workload dispatch policies are built by runConfinedCommand's
-  // own probe call with the caller's declared readableRoots -- this
-  // probe-policy grant never widens a workload (dispatch re-probes).
-  const probeReadableRoots = [...new Set([...(options.readableRoots ?? []), workDir])]
+  // R4-001 (round 4): the MEASURED policy is the DISPATCH policy -- built
+  // from exactly the caller's declared roots (options.readableRoots).
+  // The probe never adds workDir or any other implicit read: a previous
+  // round added workDir "for measurement", and since runConfinedCommand
+  // dispatches under this measured policy, that silently restored
+  // whole-worktree read for every workload. Declared-scope reads are
+  // measured by the scratch canary below (scratch is always readable).
   writeFileSync(
     policyPath,
-    buildNativeProfile({ ...options, workDir, scratchDir, readableRoots: probeReadableRoots }),
+    buildNativeProfile({ ...options, workDir, scratchDir }),
     {
       mode: 0o600,
     },
@@ -362,6 +363,16 @@ export async function probeNativeBackend(options: {
   // caller's tree temporarily. We create it only if absent, with O_EXCL
   // semantics (never overwrite caller data), and remove only what we made.
   const hostCanaryDir = mkdtempSync(path.join(tmpdir(), "bw-native-host-"))
+  // R4-006: if probing throws anywhere below, the host canary tree is
+  // still removed (registered once; rmSync force is idempotent).
+  const cleanupHostCanary = (): void => {
+    try {
+      rmSync(hostCanaryDir, { recursive: true, force: true })
+    } catch {
+      /* best-effort */
+    }
+  }
+  process.once("exit", cleanupHostCanary)
   const scratchFile = path.join(scratchDir, "probe-scratch.txt")
   const hostFile = path.join(hostCanaryDir, "probe-host.txt")
   const lateFile = path.join(scratchDir, "probe-descendant.txt")
@@ -411,27 +422,29 @@ export async function probeNativeBackend(options: {
     `${net.stdout.trim() || "no output"} (exit ${net.exitCode})`,
   )
 
-  // R4-006: the probe NEVER writes into a caller tree. The read canary
-  // lives in our owned scratch tree (which the policy also grants for
-  // reads); workDir readability is proven separately below by a metadata
-  // probe against workDir itself, which mutates nothing.
-  const readableCanary = path.join(workDir, "probe-work-read.txt")
+  // R4-006 (round 4): the probe NEVER writes into a caller tree -- not
+  // even a "temporary" canary that overwrote a preexisting
+  // probe-work-read.txt. Read permission is measured on a canary in the
+  // host-owned scratch tree (always readable under the policy), and
+  // workDir readability is proven by metadata only below.
+  const readableCanary = path.join(scratchDir, "probe-scratch-read.txt")
   writeFileSync(readableCanary, "readable\n", { mode: 0o600 })
-  const read = await runProbe(
-    policyPath,
-    // A shell builtin, not `cat`: macOS resolves `cat` to /bin/cat, which the policy does not
-    // grant, and the exec failure would be indistinguishable from a read denial.
-    `IFS= read -r line < ${JSON.stringify(readableCanary)} 2>/dev/null && echo READ || echo DENIED`,
-    scratchDir,
-  )
-  add(
-    "work-read-permitted",
-    read.stdout.includes("READ"),
-    `${read.stdout.trim() || "no output"} (exit ${read.exitCode})`,
-  )
-  rmSync(readableCanary, { force: true })
-  // The canary was created exclusively by us in workDir and removed above;
-  // callers' inventories are otherwise untouched (R4-001 round 2).
+  try {
+    const read = await runProbe(
+      policyPath,
+      // A shell builtin, not `cat`: macOS resolves `cat` to /bin/cat, which the policy does not
+      // grant, and the exec failure would be indistinguishable from a read denial.
+      `IFS= read -r line < ${JSON.stringify(readableCanary)} 2>/dev/null && echo READ || echo DENIED`,
+      scratchDir,
+    )
+    add(
+      "work-read-permitted",
+      read.stdout.includes("READ"),
+      `${read.stdout.trim() || "no output"} (exit ${read.exitCode})`,
+    )
+  } finally {
+    rmSync(readableCanary, { force: true })
+  }
   // WorkDir itself must be readable (metadata + directory listing attempt
   // inside the policy) without creating anything there.
   const workMeta = await runProbe(
@@ -488,7 +501,13 @@ export async function probeNativeBackend(options: {
   )
 
   const enforced = checks.every((check) => check.ok)
+  // R4-006 (round 4): encompassing cleanup -- every host-owned canary
+  // tree is removed on every exit path. (The policy dir intentionally
+  // outlives the probe: evidence binds it for dispatch verification;
+  // disposeProbePolicy owns its removal with the caller's scratch.)
   rmSync(hostCanaryDir, { recursive: true, force: true })
+  rmSync(path.join(scratchDir, "probe-scratch.txt"), { force: true })
+  rmSync(path.join(scratchDir, "probe-descendant.txt"), { force: true })
   return {
     backend: "seatbelt",
     platform: process.platform,

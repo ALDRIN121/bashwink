@@ -77,6 +77,12 @@ export interface ExecuteCodeInput {
   readonly timeoutMs?: number
   readonly workDir?: string
   readonly scratchDir?: string
+  /**
+   * R4-001 (round 4): declared readable roots for the guest. Reads are
+   * never implicit from workDir -- callers that analyze a tree declare
+   * it (the corpus fixture does). The broker path is unaffected.
+   */
+  readonly readableRoots?: readonly string[]
   readonly activeSecret?: string
   /** R4-008/R4-009: parent cancellation propagated into probing + execution. */
   readonly signal?: AbortSignal
@@ -164,6 +170,7 @@ export async function executeCodeIsolated(input: ExecuteCodeInput): Promise<Prog
     const evidence: NativeEvidence = await probeNativeBackend({
       workDir,
       scratchDir,
+      ...(input.readableRoots !== undefined ? { readableRoots: input.readableRoots } : {}),
       runtimePath: input.runtimePath,
     })
     evidenceRef = evidence
@@ -407,27 +414,25 @@ function startGuestBrokerPump(
           return
         }
         if (got === 0) return
-        // R4-023 (round 3): framing -- only COMPLETE newline-terminated
-        // frames are consumed. A split frame's bytes stay unconsumed
-        // (offset advances only past the last newline) and are re-read
-        // when the guest finishes the line. A complete JSON object
-        // WITHOUT its terminator is never dispatched.
-        const text = pending + buf.subarray(0, got).toString("utf8")
-        const lastNl = text.lastIndexOf("\n")
-        if (lastNl < 0) {
-          pending = text
-          if (Buffer.byteLength(pending, "utf8") > MAX_BROKER_FRAME_BYTES) {
-            // Oversized unterminated frame: refuse the channel (drop the
-            // buffered bytes and advance past them so the host does not
-            // spin); the guest's request will time out.
-            offset += got
-            pending = ""
-          }
+        // R4-023 (round 4): ONE consistent model -- `offset` advances past
+        // every byte read, and `pending` is the sole owner of unconsumed
+        // bytes. (Round 3 kept offset at the partial frame start AND in
+        // `pending`, duplicating the prefix on the next tick.) Only
+        // complete newline-terminated frames dispatch, from `pending`
+        // after appending this read -- a split frame's bytes are never
+        // re-read, never duplicated, never lost.
+        offset += got
+        pending += buf.subarray(0, got).toString("utf8")
+        if (Buffer.byteLength(pending, "utf8") > MAX_BROKER_FRAME_BYTES && !pending.includes("\n")) {
+          // Oversized unterminated frame: drop the buffer (offset already
+          // advanced) so the host does not spin; the guest times out.
+          pending = ""
           return
         }
-        const chunk = text.slice(0, lastNl + 1)
-        offset += got - Buffer.byteLength(text.slice(lastNl + 1), "utf8")
-        pending = text.slice(lastNl + 1)
+        const lastNl = pending.lastIndexOf("\n")
+        if (lastNl < 0) return
+        const chunk = pending.slice(0, lastNl + 1)
+        pending = pending.slice(lastNl + 1)
         for (const line of chunk.split("\n")) {
           if (stopped) return
           if (line.trim() === "") continue
@@ -451,12 +456,14 @@ function startGuestBrokerPump(
           // Sequence identity: non-decreasing, never replayed. A
           // duplicate of the SAME seq is refused; a fresh seq always
           // dominates (see header note on single-writer ordering).
-          if (seq < lastSeq) {
-            refuse(seq, tool, "broker sequence replay refused")
+          // R4-023 (round 4): EXACT monotonic sequencing -- gaps refuse
+          // (a skipped seq means a lost/substituted frame in between).
+          if (seq <= lastSeq) {
+            refuse(seq, tool, "broker sequence replay/duplicate refused")
             continue
           }
-          if (seq === lastSeq && lastSeq > 0) {
-            refuse(seq, tool, "broker sequence duplicate refused")
+          if (seq !== lastSeq + 1 && lastSeq > 0) {
+            refuse(seq, tool, `broker sequence gap refused (expected ${lastSeq + 1}, got ${seq})`)
             continue
           }
           lastSeq = seq
@@ -466,9 +473,9 @@ function startGuestBrokerPump(
           }
           if (
             parsed.input !== undefined &&
-            (parsed.input === null || typeof parsed.input !== "object")
+            (parsed.input === null || typeof parsed.input !== "object" || Array.isArray(parsed.input))
           ) {
-            refuse(seq, tool, "broker request input must be an object")
+            refuse(seq, tool, "broker request input must be a plain object")
             continue
           }
           honored += 1

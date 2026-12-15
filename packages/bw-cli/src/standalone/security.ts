@@ -284,6 +284,14 @@ export function scrubbedChildEnv(
     if (key === declaredVar || SECRET_ENV_PATTERN.test(key)) continue
     out[key] = val
   }
+  // R4-015 (round 3): coordinator-delivered worker context survives the
+  // scrub -- the isolated per-child brief and id are set by the
+  // coordinator itself (never inherited ambient values), so they are
+  // copied explicitly. Secret-pattern keys still refuse.
+  for (const key of ["BASHWINK_CHILD_BRIEF", "BASHWINK_CHILD_ID"]) {
+    const val = base[key]
+    if (val !== undefined && !SECRET_ENV_PATTERN.test(key)) out[key] = val
+  }
   return out
 }
 

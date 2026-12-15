@@ -195,8 +195,13 @@ test("R4-003: baton consumption validates binding and returns pending work; fore
     /repository mismatch refused/,
   )
   assert.throws(
-    () => consumeHandoff(baton, { runId: "run-9", evidenceHead: "head-2" }),
+    () => consumeHandoff(baton, { runId: "run-9", repoDir: "/repo/a", evidenceHead: "head-2" }),
     /evidence head mismatch/,
+  )
+  // R4-003 (round 5): a consume with no repository binding refuses.
+  assert.throws(
+    () => consumeHandoff(baton, { runId: "run-9", evidenceHead: "head-1" }),
+    /expected repository/,
   )
   const dir = mkdtempSync(path.join(tmpdir(), "bw-r4-003-baton-"))
   try {

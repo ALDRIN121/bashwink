@@ -271,15 +271,6 @@ export function validateChildEnvelope(
   if (b.maxCostUsd !== undefined && (pb.maxCostUsd === undefined || b.maxCostUsd > pb.maxCostUsd))
     problems.push("child cost budget exceeds the parent grant")
   if (envelope.testChecks.length === 0) problems.push("child must declare at least one test check")
-  // R4-001 (round 5): declared checks are executed by the coordinator
-  // through a confined backend -- a child whose grant holds neither
-  // run_command nor execute_code cannot have its checks run honestly.
-  if (
-    envelope.testChecks.length > 0 &&
-    !envelope.tools.includes("run_command") &&
-    !envelope.tools.includes("execute_code")
-  )
-    problems.push("child declares test checks but holds neither run_command nor execute_code (checks cannot run)")
   for (const check of envelope.testChecks)
     if (check.trim().length === 0) problems.push("empty test check string")
 

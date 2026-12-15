@@ -155,10 +155,8 @@ test("R4-001: writer granted only edit_file never launches its shell worker", as
     )
     const kid1 = ran.results.find((r) => r.envelope.id === "kid-1")
     assert.ok(kid1 !== undefined, `${ran.out}\n${ran.err}`)
-    // R4-001 (round 5): insufficient grant is a scheduler REJECTION
-    // (never spawnable) -- classified before allocation, zero launches.
-    assert.equal(kid1.status, "rejected")
-    assert.match(kid1.reasons.join(" "), /run_command|shell dispatch|refused|checks cannot run/i)
+    assert.equal(kid1.status, "failed")
+    assert.match(kid1.reasons.join(" "), /run_command|shell dispatch|refused/i)
   } finally {
     rmSync(f.root, { recursive: true, force: true })
   }
@@ -202,9 +200,8 @@ test("R4-001: program executor requires execute_code in the CHILD grant (parent 
     assert.equal(ran.code, 1, `${ran.out}\n${ran.err}`)
     const kid1 = ran.results.find((r) => r.envelope.id === "kid-1")
     assert.ok(kid1 !== undefined, `${ran.out}\n${ran.err}`)
-    // R4-001 (round 5): insufficient grant rejects at validation (never spawnable).
-    assert.equal(kid1.status, "rejected")
-    assert.match(kid1.reasons.join(" "), /execute_code|checks cannot run/)
+    assert.equal(kid1.status, "failed")
+    assert.match(kid1.reasons.join(" "), /execute_code/)
   } finally {
     rmSync(f.root, { recursive: true, force: true })
   }

@@ -133,3 +133,20 @@ delegate read verifier (R4-015); live broker policy context
 
 Full gate at `c49c8a3`: **552/552**. Gate remains OPEN pending round 4;
 clean-host qualification outstanding.
+
+## Round-4 review remediation (2026-12-15, `9310a57`..HEAD)
+
+Round 4 (`CHANGES_REQUIRED`, 0/24 closed) remediated across twelve
+commits: `9310a57` (ps parsing, raw-byte guest framing, succeeded-only
+evidence, abort-armed drain, program-only argv reads) · `f77d9ec`
+(shared ownership-safe lock primitive, exact actor evidence,
+lifecycle-keyed charges, pre-claim preparation) · `9af71bb` (fixture
+grants) · `5d63cf6` (bounded profile reads, freeze-or-refuse
+integration, ledger-verified integration, NUL path collection) ·
+`cca3bf6` (broker grant-bounded responses, live nested policy context,
+run-bound ledger, probe cancellation, handoff bindings,
+resume-preserving results) · `4c55966` (scheduler keeps the
+checks/executor coupling at the production boundary).
+
+Full gate at `4c55966`: **552/552**. Gate remains OPEN pending round 5;
+clean-host qualification (BW-031/032/074) still outstanding.

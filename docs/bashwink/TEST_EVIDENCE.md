@@ -2833,3 +2833,28 @@ authenticated posts persisted/reloaded gaplessly with a mention;
 `skills evaluate` refuses empty-results evidence pointers and
 evaluates pointers resolving to completed outcomes; malformed run id
 refused; `sandbox suite` enforced:true.
+
+## 2026-12-15 — Phase 4 round-4 remediation gate
+
+Full standalone suite at `4c55966`: **552/552 passed** (99 tracked test
+files). `tsc --noEmit` clean across bw-cli and bw-evidence; oxlint
+deny-warnings clean on each touched file; docs audits (plain and
+`--check-manifest`) PASS after manifest regeneration; the register and
+both status surfaces agree (P4: 0 Done / 19 In progress).
+
+Round-4 remediation highlights: one shared ownership-safe lock
+primitive (bw-evidence `file-lock.ts`) backing ledger, board and
+evidence recorder; complete persisted-ledger schema validation with
+immutable limits and expected-actor comparison; dispatched-pending
+release refused; exact canonical actor evidence ownership; pre-claim
+preparation hook (grant/config/source/backend) so zero-launch failures
+release holds and book no steps; lifecycle-keyed step charges;
+grant-bounded broker responses with action-digest-bound reservations
+and real nested executable/argv authorization; live full policy context
+per nested request; probe cancellation, policy-dir cleanup and
+listener deregistration; freeze-or-refuse integration with frozen-tree
+path verification and ledger verification; resume-preserving results;
+handoff repo/base bindings; NUL-delimited changed-path collection;
+robust `ps` lstart parsing; raw-byte guest framing with frame
+validation and exact sequence from 1; succeeded-only evidence and
+retention corroboration.

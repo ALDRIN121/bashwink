@@ -35,6 +35,31 @@ caller is In progress with the wiring gap named.
 | BW-101 | Live team console and operator controls | BW-036; BW-096; BW-100 | Done (local) | `TeamConsole.onControl` listeners; scheduler holds launches while paused and aborts in-flight on cancel (immediately, event-driven). `/agents` (projection + pause|resume|cancel) and `/board` slash commands in the Team category; `team run`/`delegate` load persisted console.json. | `c83d000` |
 | BW-102 | Review and reuse generated programs as skills | BW-026; BW-027; BW-072; BW-077; BW-098 | Done (local) | `SkillCandidateStore`: reviewed-program retention (`skills propose --apply` gate), no-overwrite proposals, evidence-bearing acceptance, BW-077 evaluation gate, digest-bound fail-closed load, revoke/delete rollback. Review digest + program sha256 recorded; changed content loses approval. | `0b7d64d + 81eda6f` |
 
+## Round-1 review remediation (2026-12-15, commits e0b941d..HEAD)
+
+Batched Codex round 1 (CHANGES_REQUIRED, 23 tasks R4-001..R4-023) remediated
+in commit batches on this branch: board canonicalization + cross-process
+wake (R4-014), pinned-base/per-check artifacts + recorded-content
+integration (R4-010/011), shared step/deadline ceilings (R4-005), persisted
+expected actors + actor-addressed evidence (R4-004), live control watcher +
+cancel precedence + baton consumption (R4-013/003), transactional board
+appends (R4-014 remainder), barrier readiness acks (R4-002 remainder),
+per-run policy-copy binding (R4-006/007 remainder), confined-or-refused
+nested commands + qualified registry + durable broker ledger (R4-008/009
+remainder), delegation plan parity (R4-015 remainder), mandatory skills
+trust + affirmative adversarial gate + delete purge (R4-016/017 remainder),
+strict probe resolution (R4-019 remainder), assertion-identity comparator
+(R4-020 remainder).
+
+Full standalone gate at HEAD: 551/552 (one timing-sensitive BW-032
+descendant-retirement control can fail under full-suite load when the
+25ms sampler misses the pre-exec marker window; the isolated
+r4-native descendant controls pass). Phase 4 gate remains OPEN pending
+round-2 re-review; BW-031/032/074 clean-host qualification evidence is
+still outstanding. Rows below predate round 1 and overclaim Done for
+BW-033/034/035/036/072/073; the CSV register is the canonical count
+(6 Done / 13 In progress) until round 2 closes.
+
 ## Gate criteria (honest state)
 
 - Phase 3 gate: OPEN (unchanged; R3-002 implemented locally, awaiting the batched review).

@@ -682,24 +682,11 @@ export async function scheduleChildren(
         return
       }
       reservationCallId = callId
-      // R4-003: exclusive first-dispatch transition BEFORE any effect.
-      // A crash after this claim but before settlement leaves a
-      // dispatched-unsettled hold a resumed coordinator reconciles --
-      // it never re-dispatches. A lost claim rejects without effects.
-      const claim = options.ledger.claimDispatch(
-        callId,
-        patchDigest(
-          JSON.stringify([envelope.id, envelope.mode, envelope.model, envelope.tools, envelope.budget]),
-        ),
-      )
-      if (!claim.ok) {
-        results.set(envelope.id, {
-          envelope,
-          status: "rejected",
-          reasons: [`first-dispatch claim refused: ${claim.reason ?? "unknown"} -- reconcile, re-dispatch refused`],
-        })
-        return
-      }
+      // R4-022 (round 3): the dispatch claim moves to immediately before
+      // the executor runs (below, after allocation). Claiming here stamped
+      // dispatchedAt before allocation, so a pre-dispatch allocation
+      // failure could never release its hold -- it stayed uncertain
+      // despite zero executor calls.
     }
     running.add(envelope.id)
     // R4-022: claim the in-flight slot BEFORE the async body runs. An IIFE
@@ -717,6 +704,7 @@ export async function scheduleChildren(
     void (async () => {
       let worktree: string | null = null
       let branch: string | null = null
+      let timer: ReturnType<typeof setTimeout> | undefined
       try {
         if (envelope.mode === "write") {
           if (options.repoDir === undefined)
@@ -732,7 +720,6 @@ export async function scheduleChildren(
         }
         const controller = new AbortController()
         inFlightControllers.set(envelope.id, controller)
-        let timer: ReturnType<typeof setTimeout> | undefined
         // R4-014: mentions NEVER abort active work. The scheduler used to
         // abort a child's signal on any mention, killing productive
         // children mid-command. Wakeups are now targeted waits
@@ -748,6 +735,22 @@ export async function scheduleChildren(
         // timer must not pin the event loop for the child's whole budget after the
         // executor already finished.
         timed.catch(() => {})
+        // R4-003/R4-022: exclusive first-dispatch transition immediately
+        // before the effect. Allocation failures above never reach here,
+        // so their holds stay releasable; a crash after this claim leaves
+        // a dispatched-unsettled hold a resumed coordinator reconciles.
+        if (options.ledger !== undefined && reservationCallId !== null) {
+          const claim = options.ledger.claimDispatch(
+            reservationCallId,
+            patchDigest(
+              JSON.stringify([envelope.id, envelope.mode, envelope.model, envelope.tools, envelope.budget]),
+            ),
+          )
+          if (!claim.ok)
+            throw new Error(
+              `first-dispatch claim refused: ${claim.reason ?? "unknown"} -- reconcile, re-dispatch refused`,
+            )
+        }
         const artifact = await Promise.race([
           options.executor({
             envelope,
@@ -847,14 +850,16 @@ export async function scheduleChildren(
           })
         }
       } catch (error) {
-        // BW-097/R4-022: distinguish pre-dispatch allocation failure (no
-        // worktree, executor never invoked) from executed work. A known-
-        // undispatched reservation is released with its diagnostics kept;
-        // work that may have run keeps its hold as uncertain.
+        // BW-097/R4-022 (round 3): a reservation releases iff the ledger
+        // itself proves zero dispatch (no dispatchedAt) -- allocation
+        // failure, claim refusal, or executor-never-invoked. The old
+        // `worktree === null` heuristic misclassified read children and
+        // post-allocation failures. Only a stamped dispatch keeps the
+        // hold (as uncertain).
         if (options.ledger !== undefined && reservationCallId !== null) {
           const rec = options.ledger.reservations().find((r) => r.callId === reservationCallId)
           const dispatched = rec?.dispatchedAt !== undefined
-          if (!dispatched && worktree === null && branch === null) {
+          if (!dispatched) {
             options.ledger.release(
               reservationCallId,
               `pre-dispatch failure, executor never invoked: ${error instanceof Error ? error.message : String(error)}`,
@@ -876,6 +881,9 @@ export async function scheduleChildren(
           reasons: [error instanceof Error ? error.message : String(error)],
         })
       } finally {
+        // R4-022: an executor that throws synchronously before the race's
+        // own .finally runs still must not leave its budget timer armed.
+        if (timer !== undefined) clearTimeout(timer)
         inFlightControllers.delete(envelope.id)
         running.delete(envelope.id)
         inFlight.delete(envelope.id)

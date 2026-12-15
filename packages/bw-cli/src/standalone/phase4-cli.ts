@@ -459,6 +459,7 @@ async function confinedShell(
   args: readonly string[],
   env: Record<string, string>,
   timeoutMs: number,
+  signal?: AbortSignal,
 ): Promise<{ readonly exitCode: number | null; readonly output: string; readonly policyDigest: string }> {
   if (ctx.config === undefined)
     throw new Error("team dispatch requires a saved config (refusing to invent authority)")
@@ -483,6 +484,9 @@ async function confinedShell(
     cwd: worktree,
     env,
     timeoutMs,
+    // R4-013: scheduler cancellation/deadline propagates into the backend
+    // (process-group kill + descendant retirement), never a fire-and-forget race.
+    ...(signal !== undefined ? { signal } : {}),
   })
   return { exitCode: resolved.exitCode, output: resolved.output, policyDigest: resolved.policyDigest }
 }
@@ -524,8 +528,10 @@ async function handleTeamRun(
     envelope: ChildEnvelope
     worktree: string | null
     branch: string | null
+    signal?: AbortSignal
   }) => {
     const { envelope, worktree } = input
+    const signal = input.signal
     if (executorProgram !== undefined) {
       // R4-001: the CHILD grant must carry execute_code itself. A
       // parent-only grant never authorizes program dispatch (the old &&
@@ -543,6 +549,7 @@ async function handleTeamRun(
         config: ctx.config,
         programId: envelope.id,
         programText,
+        ...(signal !== undefined ? { signal } : {}),
         runtimePath: nodeBinaryPath(),
         timeoutMs: envelope.budget.timeoutMs,
       })
@@ -561,6 +568,7 @@ async function handleTeamRun(
               worktree,
               pinnedBase,
               envelope.budget.timeoutMs,
+              signal,
             )
           : null
       const checksPassed = checks !== null && checks.failedCheck === null && !checks.drifted
@@ -621,6 +629,7 @@ async function handleTeamRun(
           spec.executor.args.map(subst),
           env,
           envelope.budget.timeoutMs,
+          signal,
         )
         r = {
           status: confined.exitCode,
@@ -652,6 +661,7 @@ async function handleTeamRun(
               worktree,
               pinnedBase,
               envelope.budget.timeoutMs,
+              signal,
             )
           : null
       const checksPassed = checks !== null && checks.failedCheck === null && !checks.drifted
@@ -818,6 +828,7 @@ async function runChecksAndReobserve(
   worktree: string,
   baseCommit: string,
   timeoutMs: number,
+  signal?: AbortSignal,
 ): Promise<{
   readonly checkRecords: readonly { readonly check: string; readonly exitCode: number | null }[]
   readonly failedCheck: string | null
@@ -843,6 +854,14 @@ async function runChecksAndReobserve(
       exitCode = exitCode ?? null
       continue
     }
+    // R4-013: a cancelled run stops BETWEEN checks too -- no check starts
+    // after the operator/deadline decision.
+    if (signal?.aborted) {
+      records.push({ check, exitCode: null })
+      failedCheck = failedCheck ?? check
+      exitCode = exitCode ?? null
+      continue
+    }
     const [command, ...args] = parts as [string, ...string[]]
     let status: number | null
     try {
@@ -855,6 +874,7 @@ async function runChecksAndReobserve(
         cwd: worktree,
         env: scrubbedChildEnv(envelope),
         timeoutMs,
+        ...(signal !== undefined ? { signal } : {}),
       })
       status = confined.exitCode
     } catch {
@@ -1916,7 +1936,9 @@ async function handleTeamDelegate(
       worktree: string | null
       branch: string | null
       brief?: string | null
+      signal?: AbortSignal
     }): Promise<ChildArtifact> => {
+      const signal = input.signal
       if (spec.executor?.kind !== "shell")
         throw new Error("team delegate --run requires a shell executor in the spec")
       if (input.brief === undefined || input.brief === null || input.brief.trim().length === 0)
@@ -1947,6 +1969,7 @@ async function handleTeamDelegate(
           spec.executor.args.map(subst),
           childEnv,
           input.envelope.budget.timeoutMs,
+          signal,
         )
         r = { status: confined.exitCode, stdout: confined.output, stderr: "" }
       } catch (error) {
@@ -1969,6 +1992,7 @@ async function handleTeamDelegate(
               input.worktree,
               pinnedBase,
               input.envelope.budget.timeoutMs,
+              signal,
             )
           : null
       const checksPassed = checks !== null && checks.failedCheck === null && !checks.drifted

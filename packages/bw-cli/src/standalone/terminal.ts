@@ -212,7 +212,7 @@ import type {
   ToolDispatchResult,
 } from "./types.ts"
 
-export const STANDALONE_VERSION = "0.2.0-alpha.3"
+export const STANDALONE_VERSION = "0.2.0-alpha.4"
 
 /** Strip ANSI escape sequences and unsafe control characters from untrusted model/file/command text. */
 export function sanitizeTerminalText(text: string): string {

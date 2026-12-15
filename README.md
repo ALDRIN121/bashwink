@@ -4,7 +4,7 @@ An evidence-first coding agent: it records what it actually did — commands, ex
 outputs, hash-chained and independently verifiable — instead of reporting what it claims to
 have done.
 
-**Status:** Standalone alpha **`v0.2.0-alpha.3`** ([ADR-015](docs/bashwink/ADR-015-STANDALONE-CODING-ALPHA.md)) runs purely on Node.js 22+ and npm without OpenCode, Hermes, Pi, or Bun. Phase 0 and Phase 1 are gate-passed for the historical OpenCode substrate; Phase 2 has a local Apple Silicon pass. Cross-platform and live-provider qualification remain open. Phase 4 coordination work (`team`, `handoff`, `skills`, `debug`, `sandbox`) is merged to `main` with its review gate still **open** — the coordinator, per-child worktrees, message board, shared budget ledger and the macOS Seatbelt sandbox backend are implemented but not gate-passed. See [implementation status](docs/bashwink/IMPLEMENTATION_STATUS.md), [supported platforms](docs/bashwink/SUPPORTED_PLATFORMS.md), and [next steps](docs/bashwink/NEXT_STEPS.md).
+**Status:** Standalone alpha **`v0.2.0-alpha.4`** ([ADR-015](docs/bashwink/ADR-015-STANDALONE-CODING-ALPHA.md)) runs purely on Node.js 22+ and npm without OpenCode, Hermes, Pi, or Bun. Phase 0 and Phase 1 are gate-passed for the historical OpenCode substrate; Phase 2 has a local Apple Silicon pass. Cross-platform and live-provider qualification remain open. Phase 4 coordination work (`team`, `handoff`, `skills`, `debug`, `sandbox`) is merged to `main` with its review gate still **open** — the coordinator, per-child worktrees, message board, shared budget ledger and the macOS Seatbelt sandbox backend are implemented but not gate-passed. See [implementation status](docs/bashwink/IMPLEMENTATION_STATUS.md), [supported platforms](docs/bashwink/SUPPORTED_PLATFORMS.md), and [next steps](docs/bashwink/NEXT_STEPS.md).
 
 ## Set up Bashwink with an AI agent
 
@@ -121,7 +121,7 @@ setup separately as complete, pending, or not verified. If a command fails, stop
 that step and show the command, exit code, and relevant error without exposing
 secrets.
 
-## v0.2.0-alpha.3 quick start (standalone checkout install)
+## v0.2.0-alpha.4 quick start (standalone checkout install)
 
 ### 1. Prerequisites
 
@@ -140,7 +140,7 @@ From the repository root (same command on macOS, Linux, and Windows PowerShell):
 npm run install:local
 ```
 
-This transpiles the standalone bundle using Node.js >=22.13.0, audits the tarball, including the bundled local semantic model, builds `build/standalone/bashwink-0.2.0-alpha.3.tgz`, and installs `bashwink` globally via `npm install -g`.
+This transpiles the standalone bundle using Node.js >=22.13.0, audits the tarball, including the bundled local semantic model, builds `build/standalone/bashwink-0.2.0-alpha.4.tgz`, and installs `bashwink` globally via `npm install -g`.
 
 Verify the installation:
 
@@ -205,13 +205,13 @@ bashwink/
                                    Reused workspace trust, XDG/`BASHWINK_HOME` path resolution, test-path detection
   packages/bw-evidence/src/        Hash-chained evidence recorder (`recorder.ts`) and physical path boundary (`scope.ts`)
   scripts/standalone/              Pure-Node build, audit, install, PTY/ConPTY E2E, and physical-absence checks
-  release/npm/                     Standalone npm package metadata, notices, and tester docs (`0.2.0-alpha.3`)
+  release/npm/                     Standalone npm package metadata, notices, and tester docs (`0.2.0-alpha.4`)
   docs/bashwink/                   ADRs, dependency inventory, phase plan, status and test registers
   .github/workflows/               CI (`verify.yml`, including `standalone` Node 22.13.0 / 22 matrix)
   vendor/engine/                   Historical v0.1.0-alpha.1 OpenCode fork tree (excluded from standalone builds)
 ```
 
-## Standalone CLI commands (`v0.2.0-alpha.3`)
+## Standalone CLI commands (`v0.2.0-alpha.4`)
 
 | Command | Purpose |
 | --- | --- |
@@ -265,7 +265,7 @@ python3 scripts/verify_bashwink_docs.py --check-manifest
 
 ## Known limitations
 
-- **Not an OS sandbox:** Workspace trust, diff previews, command confirmations, symlink/`.git`/protected-root checks reduce accidents, but approved shell commands execute with your OS user permissions. `bashwink --sandbox` is not shipped in standalone `0.2.0-alpha.3` and fails closed with exit `3`. Phase 4 adds a native macOS `sandbox-exec` (Seatbelt) backend used by `team` shell workers and exercised by `bashwink sandbox suite` — it is macOS-only and refuses native execution on Linux and Windows.
+- **Not an OS sandbox:** Workspace trust, diff previews, command confirmations, symlink/`.git`/protected-root checks reduce accidents, but approved shell commands execute with your OS user permissions. `bashwink --sandbox` is not shipped in standalone `0.2.0-alpha.4` and fails closed with exit `3`. Phase 4 adds a native macOS `sandbox-exec` (Seatbelt) backend used by `team` shell workers and exercised by `bashwink sandbox suite` — it is macOS-only and refuses native execution on Linux and Windows.
 - **OpenAI-compatible endpoint scope:** Talks HTTPS (hosted) or loopback HTTP/HTTPS (local) Chat Completions; MCP servers remain out of scope for this foreground single-task alpha. Phase 4 team workers exist behind the open Phase 4 gate; they are not part of the released alpha surface.
 - **Platform verification status:** Qualified locally on macOS Apple Silicon (`darwin-arm64`) on both Node `v22.13.0` and `v22.23.2`. Windows x64 (`win32-x64`), macOS Intel (`darwin-x64`), Linux x64/ARM64 (glibc & musl) remain **UNVERIFIED** until run on those hosts/runners; see [supported platforms](docs/bashwink/SUPPORTED_PLATFORMS.md).
 - **Historical fork baseline:** Legacy `v0.1.0-alpha.1` scripts and `vendor/engine/` are retained only as the documented rollback baseline ([ADR-015](docs/bashwink/ADR-015-STANDALONE-CODING-ALPHA.md), `e4d675111fc93906803dd638af4d36eaf6ad91f0`). Do not use `scripts/build_npm_package.py` on `main`; use `npm run install:local`.

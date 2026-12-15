@@ -2822,3 +2822,14 @@ Docs audits (plain + `--check-manifest`) PASS after manifest
 regeneration with `--write` and status-summary regeneration; register
 and all status surfaces agree (P4: 0 Done / 19 In progress).
 `tsc --noEmit` clean across bw-cli and bw-evidence.
+
+### Installed-binary proof (2026-12-15, source `7031566`)
+
+Rebuilt via `bun run install:local`; manifest `sourceGitCommit`
+`7031566d0d8085ddf92ce35258d06070792ffc95` == HEAD. Through the
+installed `bashwink`: board tokens provisioned on first touch
+(unauthenticated post refused before any post exists); two
+authenticated posts persisted/reloaded gaplessly with a mention;
+`skills evaluate` refuses empty-results evidence pointers and
+evaluates pointers resolving to completed outcomes; malformed run id
+refused; `sandbox suite` enforced:true.

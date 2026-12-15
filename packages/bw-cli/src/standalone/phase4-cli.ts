@@ -99,7 +99,7 @@ import {
   type SharedBudget,
 } from "./phase4-support.ts"
 import { RunLedger } from "./run-ledger.ts"
-import { sanitizeSecretText } from "./security.ts"
+import { loadRunRecord, sanitizeSecretText } from "./security.ts"
 import { SkillCandidateStore } from "./skill-store.ts"
 import { ToolTrustStore } from "./tool-trust.ts"
 import { planDelegation, runDelegated } from "./delegation.ts"
@@ -2457,6 +2457,28 @@ async function handleHandoff(
 // skills audit / review (BW-072, BW-102)
 // ---------------------------------------------------------------------------
 
+/**
+ * R4-018 (round 3): corroborate a program run record against TRUSTED
+ * storage. A caller-supplied JSON alone proves nothing -- the run must
+ * exist as a saved run summary (or phase4 team run) under this profile,
+ * and the supplied record's identity fields must match it.
+ */
+function corroborateProgramRun(
+  ctx: Phase4CliContext,
+  run: import("./execute-code.ts").ProgramRunRecord,
+): void {
+  const stored = loadRunRecord(ctx.dataDir, run.programId)
+  const phase4Run = existsSync(path.join(ctx.dataDir, "phase4", run.programId, "results.json"))
+  if (stored === undefined && !phase4Run)
+    throw new Error(
+      `program run '${run.programId}' not found in trusted storage (fabricated run records refused; retain only runs this profile recorded)`,
+    )
+  if (stored !== undefined && stored.outcome !== "completed")
+    throw new Error(
+      `stored run '${run.programId}' outcome is '${stored.outcome}', not completed (retention refused)`,
+    )
+}
+
 async function handleSkills(
   args: readonly string[],
   ctx: Phase4CliContext,
@@ -2503,6 +2525,7 @@ async function handleSkills(
     try {
       const programText = readFileSync(path.resolve(ctx.cwd, programFile), "utf8")
       const run = readJsonFile(path.resolve(ctx.cwd, runRecordFile)) as ProgramRunRecord
+      corroborateProgramRun(ctx, run)
       const review = reviewGeneratedProgram({ programId: run.programId, programText, run })
       io.write(`${JSON.stringify(review, null, 2)}\n`)
       return review.candidate ? 0 : 1
@@ -2675,6 +2698,16 @@ async function handleSkillStore(
         }
         const programText = readFileSync(path.resolve(ctx.cwd, programFile), "utf8")
         const run = readJsonFile(path.resolve(ctx.cwd, runRecordFile)) as ProgramRunRecord
+        // R4-018: retention requires (a) a corroborated stored run and
+        // (b) explicit operator consent -- fabricated records and
+        // silent retention both refuse.
+        corroborateProgramRun(ctx, run)
+        if (!args.includes("--retain-consent")) {
+          io.writeError(
+            "retention refused: explicit --retain-consent is required to retain a generated program as a skill candidate\n",
+          )
+          return 1
+        }
         const review = reviewGeneratedProgram({ programId: run.programId, programText, run })
         if (!review.candidate) {
           io.writeError(

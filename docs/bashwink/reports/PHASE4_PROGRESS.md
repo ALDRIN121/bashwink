@@ -110,3 +110,26 @@ Full standalone gate at `e86493c`: **552/552**. Phase 4 gate remains OPEN
 pending round-3 re-review; BW-031/032/074 clean-host qualification
 evidence is still outstanding. CSV register: 19 P4 rows, 0 Done (all
 `In progress`); docs audit PASS.
+
+## Round-3 review remediation (2026-12-15, `91b5fea`..HEAD)
+
+Round 3 (`CHANGES_REQUIRED`, 24 tasks) remediated: probe measures the
+exact dispatch policy with zero caller-tree writes (R4-001/R4-006
+round-3 regressions repaired); guest framing single-model + exact
+sequencing (R4-023); ownership-safe lock recovery in ledger/board/
+evidence recorder (R4-002); board token delivery as explicit
+coordinator env keys + provisioning on first touch (R4-014);
+executor drain-before-finalize with timeout/cancel distinction
+(R4-013); reconcile exposes all uncertain holds (R4-003); per-check
+drift re-observation (R4-010); failed children book reserved steps
+(R4-005); integration merges frozen verified commits (R4-011);
+debug CLI scoped + `--test` confirm (R4-019); skill evidence and
+retention corroboration parse stored outcomes (R4-017/R4-018);
+canonical run-id guard across handoff/TUI (R4-024); status surfaces
+reconciled (R4-021); per-case assertion identities + preexisting
+coverage (R4-020); symlink identity binds the link itself (R4-016);
+delegate read verifier (R4-015); live broker policy context
+(R4-008); actor evidence ownership validation (R4-004).
+
+Full gate at `c49c8a3`: **552/552**. Gate remains OPEN pending round 4;
+clean-host qualification outstanding.

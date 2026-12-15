@@ -38,7 +38,15 @@ caller is In progress with the wiring gap named.
 ## Gate criteria (honest state)
 
 - Phase 3 gate: OPEN (unchanged; R3-002 implemented locally, awaiting the batched review).
-- Phase 4: 19/19 Done (local evidence) at `b3ecc5a` — full gate green (standalone 470/470, bun package 1065 pass / 2 skip, e2e 13/13, typecheck+lint+format clean, docs audits PASS) and every Phase 4 CLI surface proven through the installed binary rebuilt at this HEAD. The batched read-only Codex review is the remaining step before any claim of phase completion; the Phase 3 gate remains OPEN as recorded above.
+- Phase 4: 19/19 implemented locally; the register was reconciled against the
+  batched Codex round-0 report (R4-021): 18 tickets reopened to In progress where
+  acceptance evidence was thinner than the Done claim (platform qualification
+  BW-031/032/074, integration retest BW-037, resume consumption BW-078, installed
+  T098 controls BW-098, comparator BW-095, debug-ledger wiring BW-079, plus their
+  transitive dependents). Phase 4 gate remains OPEN pending round-1 review.
+  Implementation evidence through `b2e99af`/`215634d`: focused slices above,
+  installed-binary proof rebuilt at HEAD (team run succeeded, widened parent
+  refused, sandbox suite enforced), e2e 13/13.
 - (superseded) 11/19 was the state before the eight-ticket completion pass. — BW-031, BW-032, BW-033, BW-034, BW-035, BW-036,
   BW-037, BW-073, BW-074, BW-078, BW-079. Each has acceptance evidence through the real
   dispatcher (`runStandalone`) and, for the CLI surfaces, the installed binary at `cafdf6a`

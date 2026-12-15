@@ -17,7 +17,19 @@
  */
 
 import { spawnSync } from "node:child_process"
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import {
+  closeSync,
+  existsSync,
+  fstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+  writeSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import {
@@ -80,6 +92,13 @@ export interface ExecuteCodeInput {
 
 const MAX_PROGRAM_BYTES = 256_000
 const MAX_CAPTURE_BYTES = 64_000
+// R4-023: guest→host broker channel bounds. The request file is read at
+// most this many bytes per tick; a single frame (one NDJSON line) larger
+// than MAX_BROKER_FRAME_BYTES is refused without dispatch, and at most
+// MAX_BROKER_REQUESTS total requests are honored per run.
+const MAX_BROKER_CHANNEL_BYTES = 1_000_000
+const MAX_BROKER_FRAME_BYTES = 64_000
+const MAX_BROKER_REQUESTS = 64
 
 function truncateCapture(text: string): { text: string; truncated: boolean } {
   if (Buffer.byteLength(text, "utf8") <= MAX_CAPTURE_BYTES) return { text, truncated: false }
@@ -210,7 +229,13 @@ export async function executeCodeIsolated(input: ExecuteCodeInput): Promise<Prog
       timeoutMs: input.timeoutMs ?? 30_000,
       ...(input.signal !== undefined ? { signal: input.signal } : {}),
     })
-    await pump?.stop()
+    try {
+      await pump?.stop()
+    } catch {
+      // Drain is best-effort at guest exit; a pump failure must not mask
+      // the run's own outcome. Outstanding broker work is cancelled by
+      // the stop() contract (no dispatches after it resolves).
+    }
     if (result.outcome !== "completed") {
       const outcome: ProgramOutcome =
         result.outcome === "timed_out"
@@ -255,63 +280,204 @@ export async function executeCodeIsolated(input: ExecuteCodeInput): Promise<Prog
 }
 
 /**
- * R4-008: pump guest broker requests from the scratch NDJSON channel to the
- * ProgramBroker and write responses back. Polls the request file while the
- * guest runs (bounded by guest lifetime; stopped when the run settles).
- * Every request goes through `broker.handle` — there is no other host path.
+ * R4-023: pump guest broker requests from the scratch NDJSON channel to
+ * the ProgramBroker and write responses back. The channel lives in
+ * guest-writable scratch, so the host side treats every byte as
+ * untrusted and every path as contestable:
+ *
+ *  - the request file must be a HOST-OWNED regular file (created by the
+ *    host with O_EXCL before the guest launches; a guest-substituted
+ *    symlink/fifo/directory is refused, never followed);
+ *  - reads are bounded (whole-channel and per-frame byte caps) and the
+ *    file is re-stat'd before each read — growth past the cap is a
+ *    refusal, not a silent truncation into a dispatch;
+ *  - frames must be complete JSON objects with a non-decreasing
+ *    positive integer `seq` (a duplicate seq — i.e. the identical
+ *    request re-appended — is refused without dispatch; a lower seq is
+ *    a replay and likewise refused);
+ *  - ticks are serialized (an in-flight tick is never overlapped) and
+ *    bounded in total request count;
+ *  - responses are written with O_EXCL regular-file creation — if the
+ *    guest pre-planted the response path (symlink or file), the write
+ *    is refused and the guest simply times out; the host never follows
+ *    a guest-controlled link;
+ *  - `stop()` cancels outstanding work and AWAITS the in-flight tick:
+ *    no broker dispatch happens after `stop()` resolves.
+ *
+ * There is intentionally no host path other than `broker.handle`.
  */
 function startGuestBrokerPump(
   scratchDir: string,
   broker: import("./program-broker.ts").ProgramBroker,
   signal?: AbortSignal,
 ): { stop(): Promise<void> } {
-  const reqFile = path.join(scratchDir, ".bw-broker-requests.ndjson")
+  // R4-023: canonicalize — the guest wrapper appends via the realpath'd
+  // scratch dir, so the pump must open the SAME directory entry
+  // (macOS `/var` vs `/private/var` are distinct paths to openSync).
+  const canonicalScratch = realpathSync(scratchDir)
+  const reqFile = path.join(canonicalScratch, ".bw-broker-requests.ndjson")
+  // Host-owned channel file: created exclusively by the host BEFORE the
+  // guest launches. If a guest (or leftover) already placed something
+  // there, O_EXCL refuses and the pump stays inert (every brokerRequest
+  // times out guest-side instead of reaching the host).
+  let fd: number | null = null
+  try {
+    // "wx+": exclusive create AND readable — the pump both tails the
+    // channel and must read what the guest appends.
+    fd = openSync(reqFile, "wx+", 0o600)
+  } catch {
+    fd = null
+  }
   let offset = 0
   let stopped = false
-  let timer: ReturnType<typeof setInterval> | undefined
-  const tick = async (): Promise<void> => {
-    if (stopped) return
-    let text = ""
+  let honored = 0
+  let lastSeq = 0
+  let ticking = false
+  let currentTick: Promise<void> | null = null
+
+  const writeResponse = (seq: number, result: unknown): void => {
+    const respFile = path.join(canonicalScratch, `.bw-broker-response-${seq}.json`)
+    let rfd: number | null = null
     try {
-      text = readFileSync(reqFile, "utf8")
+      // O_EXCL: refuse to follow/truncate anything the guest planted.
+      rfd = openSync(respFile, "wx", 0o600)
+      writeSync(rfd, JSON.stringify(result))
     } catch {
-      return
-    }
-    if (text.length <= offset) return
-    const chunk = text.slice(offset)
-    offset = text.length
-    for (const line of chunk.split("\n")) {
-      if (line.trim() === "") continue
-      let parsed: { seq?: number; tool?: string; input?: Record<string, unknown> }
-      try {
-        parsed = JSON.parse(line) as typeof parsed
-      } catch {
-        continue
-      }
-      if (typeof parsed.seq !== "number" || typeof parsed.tool !== "string") continue
-      const result = signal?.aborted
-        ? { ok: false, output: "", reason: "cancelled", tool: parsed.tool, assessment: "block" }
-        : await broker.handle({ tool: parsed.tool, input: parsed.input ?? {} })
-      try {
-        writeFileSync(
-          path.join(scratchDir, `.bw-broker-response-${parsed.seq}.json`),
-          JSON.stringify(result),
-          { mode: 0o600 },
-        )
-      } catch {
-        // Guest gone; nothing to deliver.
+      // Guest gone or path substituted: never deliver through a
+      // guest-controlled entry.
+    } finally {
+      if (rfd !== null) {
+        try {
+          closeSync(rfd)
+        } catch {
+          // ignore
+        }
       }
     }
   }
-  timer = setInterval(() => {
+
+  const refuse = (seq: number, tool: string, reason: string): void => {
+    writeResponse(seq, { ok: false, output: "", reason, tool, assessment: "block" })
+  }
+
+  const tick = async (): Promise<void> => {
+    if (stopped || fd === null) return
+    if (ticking) return
+    ticking = true
+    currentTick = (async () => {
+      try {
+        // Re-validate the channel entry on every tick: it must still be
+        // the regular file we opened (size checked against the cap).
+        let stat
+        try {
+          stat = fstatSync(fd)
+        } catch {
+          return
+        }
+        if (!stat.isFile() || stat.size > MAX_BROKER_CHANNEL_BYTES) return
+        if (stat.size <= offset) return
+        const want = stat.size - offset
+        const buf = Buffer.allocUnsafe(want)
+        let got = 0
+        try {
+          while (got < want) {
+            const n = readSync(fd, buf, got, want - got, offset + got)
+            if (n <= 0) break
+            got += n
+          }
+        } catch {
+          return
+        }
+        if (got === 0) return
+        offset += got
+        const chunk = buf.subarray(0, got).toString("utf8")
+        for (const line of chunk.split("\n")) {
+          if (stopped) return
+          if (line.trim() === "") continue
+          if (Buffer.byteLength(line, "utf8") > MAX_BROKER_FRAME_BYTES) continue
+          let parsed: { seq?: unknown; tool?: unknown; input?: unknown }
+          try {
+            parsed = JSON.parse(line) as typeof parsed
+          } catch {
+            continue
+          }
+          const seq = parsed.seq
+          const tool = parsed.tool
+          if (
+            typeof seq !== "number" ||
+            !Number.isSafeInteger(seq) ||
+            seq < 1 ||
+            typeof tool !== "string" ||
+            tool === ""
+          )
+            continue
+          // Sequence identity: non-decreasing, never replayed. A
+          // duplicate of the SAME seq is refused; a fresh seq always
+          // dominates (see header note on single-writer ordering).
+          if (seq < lastSeq) {
+            refuse(seq, tool, "broker sequence replay refused")
+            continue
+          }
+          if (seq === lastSeq && lastSeq > 0) {
+            refuse(seq, tool, "broker sequence duplicate refused")
+            continue
+          }
+          lastSeq = seq
+          if (honored >= MAX_BROKER_REQUESTS) {
+            refuse(seq, tool, "broker request budget exhausted for this run")
+            continue
+          }
+          if (
+            parsed.input !== undefined &&
+            (parsed.input === null || typeof parsed.input !== "object")
+          ) {
+            refuse(seq, tool, "broker request input must be an object")
+            continue
+          }
+          honored += 1
+          const result = signal?.aborted
+            ? { ok: false, output: "", reason: "cancelled", tool, assessment: "block" }
+            : await broker.handle({
+                tool,
+                input: (parsed.input as Record<string, unknown> | undefined) ?? {},
+              })
+          if (stopped) return
+          writeResponse(seq, result)
+        }
+      } finally {
+        ticking = false
+        currentTick = null
+      }
+    })()
+    await currentTick
+  }
+
+  const timer = setInterval(() => {
     void tick()
   }, 10)
   timer.unref()
   return {
     async stop() {
       stopped = true
-      if (timer !== undefined) clearInterval(timer)
-      await tick()
+      clearInterval(timer)
+      // Await any in-flight tick: after stop() resolves, zero further
+      // broker dispatches occur (the tick loop checks `stopped` before
+      // every frame and before writing each response).
+      if (currentTick !== null) {
+        try {
+          await currentTick
+        } catch {
+          // Tick failures are channel-local; never mask the run outcome.
+        }
+      }
+      if (fd !== null) {
+        try {
+          closeSync(fd)
+        } catch {
+          // ignore
+        }
+        fd = null
+      }
     },
   }
 }

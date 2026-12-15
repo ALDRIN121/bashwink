@@ -194,6 +194,8 @@ export class RunLedger {
     readonly expectedActors?: readonly string[]
   }): RunLedger {
     if (!idSafe.test(input.runId)) throw new Error(`invalid run id '${input.runId}'`)
+    for (const a of input.expectedActors ?? [])
+      if (!idSafe.test(a)) throw new Error(`invalid actor id '${a}'`)
     mkdirSync(input.dir, { recursive: true, mode: 0o700 })
     const ledger = new RunLedger(
       input.dir,
@@ -239,6 +241,8 @@ export class RunLedger {
    * set refuses -- membership can never be rewritten after the fact.
    */
   declareExpectedActors(actorIds: readonly string[]): void {
+    for (const a of actorIds)
+      if (!idSafe.test(a)) throw new Error(`invalid actor id '${a}'`)
     this.mutate((index) => {
       const want = [...actorIds].sort()
       const have = [...(index.expectedActors ?? [])].sort()
@@ -670,6 +674,10 @@ export class RunLedger {
   }
 
   actorRecorder(actorId: string): EvidenceRecorder {
+    // R4-024: actor ids become filenames -- validate before ANY path
+    // construction. Malformed ids refuse here; callers keep diagnostics
+    // in coordinator-owned records under a safe identifier instead.
+    if (!idSafe.test(actorId)) throw new Error(`invalid actor id '${actorId}'`)
     const link = this.index.actors[actorId]
     const file = link?.evidenceFile ?? path.join(this.dir, `evidence-${actorId}.jsonl`)
     return new EvidenceRecorder({ directory: path.dirname(file), file: path.basename(file) })
@@ -681,6 +689,7 @@ export class RunLedger {
    * later link, so re-linking cannot legitimize a substituted chain.
    */
   linkActorHead(actorId: string, evidenceFile: string, head: string, seq: number): void {
+    if (!idSafe.test(actorId)) throw new Error(`invalid actor id '${actorId}'`)
     this.mutate((index) => {
       const existing = index.actors[actorId]
       const link: ActorLink = {

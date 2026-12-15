@@ -1430,6 +1430,8 @@ export async function executePreparedCommand(
     readonly signal?: AbortSignal
     readonly baseEnv?: NodeJS.ProcessEnv
     readonly activeSecret?: string
+    /** R4-007: exact spawned pid (workload root identity for retirement). */
+    readonly onPid?: (pid: number) => void
   },
 ): Promise<CommandRunResult> {
   if (options.signal?.aborted) {
@@ -1465,6 +1467,7 @@ export async function executePreparedCommand(
       windowsVerbatimArguments: prepared.isWindowsCmdShim,
     })
 
+    if (child.pid !== undefined) options.onPid?.(child.pid)
     const headChunks: Buffer[] = []
     let headBytes = 0
     const tailChunks: Buffer[] = []

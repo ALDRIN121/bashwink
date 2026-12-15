@@ -11,7 +11,7 @@
  */
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { test } from "node:test"
@@ -189,10 +189,20 @@ test(
         policyPath: evidence.policyPath,
         timeoutMs: 15_000,
       })
-      const lateA = path.join(scratch.scratchDir, "late-a.txt")
-      const lateB = path.join(scratch.scratchDir, "late-b.txt")
+      // Seatbelt compares literal paths: the fixture must hand workers the
+      // CANONICAL (/private/var/...) spelling the policy grants, not the
+      // /var alias mkdtemp returns. (Same aliasing class as R4-001.)
+      const canonScratch = realpathSync(scratch.scratchDir)
+      const lateA = path.join(canonScratch, "late-a.txt")
+      const lateB = path.join(canonScratch, "late-b.txt")
       // Detached descendant that writes late, in each workload.
-      const spawner = (file: string) => {
+      // A: parent hangs, detached descendant owes a late write; A times
+      // out at 400ms and A-side retirement must kill that descendant.
+      // B (the sibling): a DIRECT write at +900ms -- after A's retirement
+      // -- then exit 0. B's own effect must land (unaffected by A), while
+      // B's descendant (if any) would be retired on B's normal exit, so
+      // B's effect is deliberately direct, not descendant-mediated.
+      const spawnerA = (file: string) => {
         const inner =
           "setTimeout(()=>{require('node:fs').writeFileSync(" +
           JSON.stringify(file) +
@@ -203,10 +213,24 @@ test(
           "setTimeout(()=>{},30000)"
         )
       }
-      const runA = runNode(backendA, spawner(lateA), scratch.workDir)
-      const runB = runNode(backendB, spawner(lateB), scratch.workDir)
+      const spawnerB = (file: string) =>
+        "setTimeout(()=>{require('node:fs').writeFileSync(" +
+        JSON.stringify(file) +
+        ",'sibling-effect')},900)"
+      const runA = runNode(backendA, spawnerA(lateA), scratch.workDir)
+      const runB = runNode(backendB, spawnerB(lateB), scratch.workDir)
       const resultA = await runA
       assert.equal(resultA.timedOut, true, `A should time out: ${resultA.output}`)
+      // R4-007 (round 2): B is a real sibling workload, not a discarded
+      // promise -- await it and require its OWN effect to land.
+      const resultB = await runB
+      assert.equal(resultB.exitCode, 0, `B should complete normally: ${resultB.output}`)
+      await new Promise((r) => setTimeout(r, 1400))
+      assert.equal(existsSync(lateB), true, "sibling B never produced its own direct effect")
+      // Liveness by signal, not exitCode alone (a zombie/exited child can
+      // pin exitCode null until reaped in some runtimes).
+      const sentinelAlive = (() => { try { process.kill(sentinel.pid as number, 0); return true } catch { return false } })()
+      assert.equal(sentinelAlive && sentinel.exitCode === null, true, "independent sentinel not alive after both retirements")
       // Sentinel must still be alive after A fully retired.
       assert.equal(sentinel.exitCode, null, "independent sentinel was killed by sibling retirement")
       // B still running: its descendant is not ours to reap yet. Cancel B via timeout is long;
@@ -217,7 +241,6 @@ test(
       // (runNode returns on completion; B completes only at 15s timeout). To keep the control
       // bounded, assert A-side invariants now and clean B by waiting for its timeout is avoided:
       // we instead let the finally dispose handle the child via process group cleanup below.
-      await new Promise((r) => setTimeout(r, 1400))
       assert.equal(existsSync(lateA), false, "A descendant acted after A retired")
       assert.equal(sentinel.exitCode, null, "sentinel died during A retirement window")
       void runB
@@ -283,7 +306,7 @@ test(
       const inner =
         "setTimeout(()=>{require('node:fs').writeFileSync(" +
         JSON.stringify(late) +
-        "),'late')},1100)"
+        ",'late')},1100)"
       const script =
         "const {spawn}=require('node:child_process');" +
         `spawn(process.execPath,['-e',${JSON.stringify(inner)}],{stdio:'ignore',detached:true});` +

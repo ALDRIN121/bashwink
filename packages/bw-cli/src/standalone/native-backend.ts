@@ -72,8 +72,13 @@ function canonicalDir(dir: string): string {
     const parts: string[] = []
     for (;;) {
       try {
-        parts.unshift(path.basename(current))
-        return path.join(realpathSync(path.dirname(current)), ...parts)
+        // parts already holds every component BELOW `current`; joining
+        // realpath(parent(current)) with basename(current) + parts is the
+        // canonical form. (An earlier version unshifted basename(current)
+        // here AND in the catch, duplicating the deepest existing
+        // component -- e.g. `src/dir1/dir1` -- silently misdirecting
+        // every not-yet-existing writable root.)
+        return path.join(realpathSync(path.dirname(current)), path.basename(current), ...parts)
       } catch {
         const parent = path.dirname(current)
         if (parent === current) return dir
@@ -125,15 +130,24 @@ export function buildNativeProfile(options: NativeProfileOptions): string {
       // confined trees so `mkdirSync('src/dir1')` succeeds without
       // widening writes beyond the child's declared scopes.
       const rules: string[] = []
+      // R4-001 (round 2): directory creation along the path to a declared
+      // root needs create rights on each ancestor INSIDE the confined
+      // trees -- but only `file-write-create` (mkdir/new-entry creation),
+      // never file-write-data and never a recursive subpath grant over
+      // the ancestor chain. The immediate parent additionally gets
+      // unlink (removing a stale entry the declared root replaced).
+      // File CONTENT writes remain confined to the declared roots
+      // themselves via the subpath rule below.
       let current = path.dirname(canon)
-      const workCanon = canonicalDir(options.workDir)
-      const scratchCanon = canonicalDir(options.scratchDir)
       for (;;) {
-        const insideWork = current === workCanon || current.startsWith(`${workCanon}/`)
-        const insideScratch = current === scratchCanon || current.startsWith(`${scratchCanon}/`)
+        const insideWork = current === canonWork || current.startsWith(`${canonWork}/`)
+        const insideScratch = current === canonScratch || current.startsWith(`${canonScratch}/`)
         if (!insideWork && !insideScratch) break
-        rules.push(`(allow file-write* (subpath ${sbLiteral(current)}))`)
-        if (current === workCanon || current === scratchCanon) break
+        const isImmediateParent = current === path.dirname(canon)
+        rules.push(
+          `(allow file-write-create${isImmediateParent ? " file-write-unlink" : ""} (literal ${sbLiteral(current)}))`,
+        )
+        if (current === canonWork || current === canonScratch) break
         const parent = path.dirname(current)
         if (parent === current) break
         current = parent
@@ -384,7 +398,7 @@ export async function probeNativeBackend(options: {
   // lives in our owned scratch tree (which the policy also grants for
   // reads); workDir readability is proven separately below by a metadata
   // probe against workDir itself, which mutates nothing.
-  const readableCanary = path.join(scratchDir, "probe-readable.txt")
+  const readableCanary = path.join(workDir, "probe-work-read.txt")
   writeFileSync(readableCanary, "readable\n", { mode: 0o600 })
   const read = await runProbe(
     policyPath,
@@ -399,6 +413,8 @@ export async function probeNativeBackend(options: {
     `${read.stdout.trim() || "no output"} (exit ${read.exitCode})`,
   )
   rmSync(readableCanary, { force: true })
+  // The canary was created exclusively by us in workDir and removed above;
+  // callers' inventories are otherwise untouched (R4-001 round 2).
   // WorkDir itself must be readable (metadata + directory listing attempt
   // inside the policy) without creating anything there.
   const workMeta = await runProbe(
@@ -607,6 +623,9 @@ async function executeSandboxed(
       signal,
       ...(options.baseEnv !== undefined ? { baseEnv: options.baseEnv } : {}),
       ...(options.activeSecret !== undefined ? { activeSecret: options.activeSecret } : {}),
+      // R4-007 (round 3): the spawned pid is the workload root -- exact
+      // ownership, no marker-window inference.
+      onPid: (pid) => tracker?.adoptRoot(pid),
     })
   } catch (error) {
     failure = error
@@ -625,17 +644,19 @@ interface ProcessRow {
   readonly pid: number
   readonly ppid: number
   readonly command: string
+  /** R4-007: process start time (ps lstart) -- stable pid identity across exec. */
+  readonly started: string
 }
 
 function listProcesses(): ProcessRow[] | null {
   try {
-    const listing = spawnSync("ps", ["-axo", "pid,ppid,command"], { encoding: "utf8" })
+    const listing = spawnSync("ps", ["-axo", "pid,ppid,lstart,command"], { encoding: "utf8" })
     if (listing.status !== 0 || !listing.stdout) return null
     return listing.stdout
       .split("\n")
-      .map((line) => /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line))
+      .map((line) => /^\s*(\d+)\s+(\d+)\s+(.+?)\s{2,}(.*)$/.exec(line))
       .filter((m): m is RegExpExecArray => m !== null)
-      .map((m) => ({ pid: Number(m[1]), ppid: Number(m[2]), command: m[3]! }))
+      .map((m) => ({ pid: Number(m[1]), ppid: Number(m[2]), started: m[3]!, command: m[4]! }))
   } catch {
     return null
   }
@@ -670,6 +691,21 @@ class DescendantTracker {
   readonly seen = new Set<number>()
   /** R4-007: pid -> command observed at adoption; reap re-verifies identity. */
   readonly seenIdentity = new Map<number, string>()
+  /** R4-007 (round 3): exact workload root pids (spawn-reported) + start-times. */
+  readonly roots = new Set<number>()
+  readonly seenStarted = new Map<number, string>()
+
+  adoptRoot(pid: number): void {
+    this.roots.add(pid)
+    this.seen.add(pid)
+    // Capture the start-time now (before any exec transition completes).
+    const rows = listProcesses()
+    const row = rows?.find((r) => r.pid === pid)
+    if (row !== undefined) {
+      this.seenStarted.set(pid, row.started)
+      if (!this.seenIdentity.has(pid)) this.seenIdentity.set(pid, row.command)
+    }
+  }
   readonly marker: string
   readonly coordinatorPid: number
   /** Direct-child pids present before this run launched (siblings/sentinels). */
@@ -718,7 +754,7 @@ class DescendantTracker {
     // additionally require: if a post-baseline direct child never carried
     // our marker AND appears while another sandbox launcher (any *.sb
     // argv) is live, treat it as foreign (never reap).
-    const ours = new Set<number>(this.seen)
+    const ours = new Set<number>([...this.seen, ...this.roots])
     for (const row of rows) {
       if (row.pid === this.coordinatorPid) continue
       if (row.command.includes(this.marker)) ours.add(row.pid)
@@ -750,27 +786,62 @@ class DescendantTracker {
     for (const pid of ours) {
       this.seen.add(pid)
       const row = rows.find((r) => r.pid === pid)
-      if (row !== undefined && !this.seenIdentity.has(pid)) this.seenIdentity.set(pid, row.command)
+      if (row !== undefined) {
+        if (!this.seenIdentity.has(pid)) this.seenIdentity.set(pid, row.command)
+        if (!this.seenStarted.has(pid)) this.seenStarted.set(pid, row.started)
+      }
     }
   }
 
+  /**
+   * R4-007 (round 3): retire the workload root's process GROUP plus every
+   * sampled descendant (including detached grandchildren that escaped the
+   * group by setsid). Identity is verified by pid + start-time (lstart),
+   * NOT argv string equality: the workload legitimately execs
+   * (sandbox-exec -> node), changing its command line. Any adopted pid
+   * that survives (or cannot be enumerated) fails containment loudly.
+   */
   reap(): void {
-    // R4-007: re-verify continued ownership before killing. A pid whose
-    // command changed since adoption (recycled pid, exec'd into something
-    // else) is NOT killed -- ownership was never proven for the new image.
+    const roots = [...this.roots]
+    for (const pid of roots) {
+      try {
+        process.kill(-pid, "SIGKILL")
+      } catch {
+        /* group already gone */
+      }
+    }
     const current = listProcesses()
-    const byPid = new Map((current ?? []).map((r) => [r.pid, r.command] as const))
+    if (current === null) {
+      this.enumerationFailed = true
+      return
+    }
+    const byPid = new Map(current.map((r) => [r.pid, r] as const))
     for (const pid of this.seen) {
       if (pid === process.pid) continue
-      const expected = this.seenIdentity.get(pid)
-      const now = byPid.get(pid)
-      if (now === undefined) continue // already exited
-      if (expected !== undefined && now !== expected) continue // identity changed; never kill
+      const row = byPid.get(pid)
+      if (row === undefined) continue // already exited
+      const started = this.seenStarted.get(pid)
+      if (started !== undefined && row.started !== started) continue // recycled pid; not ours
       try {
         process.kill(pid, "SIGKILL")
       } catch {
-        // already exited
+        /* raced exit */
       }
+    }
+    // Verify: no adopted pid (same start-time) may survive retirement.
+    const after = listProcesses()
+    if (after === null) {
+      this.enumerationFailed = true
+      return
+    }
+    const afterByPid = new Map(after.map((r) => [r.pid, r] as const))
+    for (const pid of this.seen) {
+      const row = afterByPid.get(pid)
+      if (row === undefined) continue
+      const started = this.seenStarted.get(pid)
+      if (started !== undefined && row.started !== started) continue
+      this.enumerationFailed = true
+      return
     }
   }
 }

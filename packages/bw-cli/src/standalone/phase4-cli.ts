@@ -48,6 +48,8 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  lstatSync,
+  readlinkSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -125,10 +127,15 @@ export interface Phase4CliContext {
   readonly trustedParent?: ParentGrant
 }
 
+/**
+ * R4-024: run ids arrive from argv and become directory names. They must
+ * be canonical identifiers -- sanitizing here silently COLLIDES distinct
+ * runs onto one directory, so malformed ids refuse instead.
+ */
+const RUN_ID_SAFE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/
 function phase4Dir(dataDir: string, runId: string): string {
-  // runId arrives from argv; keep it inside the phase4 tree.
-  const safe = runId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 128) || "run"
-  return path.join(dataDir, "phase4", safe)
+  if (!RUN_ID_SAFE.test(runId)) throw new Error(`invalid run id '${runId}'`)
+  return path.join(dataDir, "phase4", runId)
 }
 
 function readFlag(args: readonly string[], flag: string): string | undefined {
@@ -226,6 +233,7 @@ function envelopeSchemaProblems(raw: unknown): string[] {
     return ["envelope must be a JSON object"]
   const e = raw as Record<string, unknown>
   if (typeof e["id"] !== "string" || (e["id"] as string).length === 0) problems.push("envelope id is required")
+  else if (!RUN_ID_SAFE.test(e["id"] as string)) problems.push(`envelope id '${String(e["id"])}' is not a canonical identifier`)
   if (typeof e["goal"] !== "string" || (e["goal"] as string).trim().length === 0) problems.push("envelope goal is required")
   if (e["mode"] !== "read" && e["mode"] !== "write") problems.push(`child mode '${String(e["mode"])}' must be 'write' or 'read'`)
   for (const f of ["tools", "readablePaths", "writablePaths", "credentials", "testChecks"]) {
@@ -746,6 +754,11 @@ function recordChildEvent(
   tool: string,
   payload: Record<string, unknown>,
 ): void {
+  // R4-024: a malformed actor id must never reach a filename. Its
+  // diagnostic lives in the coordinator-owned results record (which
+  // already carries envelope id + reasons); only canonical ids get
+  // actor evidence files.
+  if (!RUN_ID_SAFE.test(childId)) return
   const recorder = ledger.actorRecorder(childId)
   const file = path.join(ledger.dir, `evidence-${childId}.jsonl`)
   recorder.recordTool("after", { id: `${childId}:${tool}`, tool, sessionID: ledger.runId }, payload)
@@ -900,16 +913,44 @@ function requireConfig(ctx: Phase4CliContext): StandaloneConfig {
   return ctx.config
 }
 
-/** R4-010: exact diff bytes vs the pinned base (committed + uncommitted). */
+/**
+ * R4-010 (round 2): exact content identity vs the pinned base --
+ * tracked diff WITH binary bytes, plus every untracked file's exact
+ * bytes, mode and symlink target. Filenames alone are not identity:
+ * editing an existing untracked file must change the digest.
+ */
 function observedDiffText(worktree: string, baseCommit: string): string {
-  const committed = gitOut(worktree, ["diff", baseCommit])
+  const committed = gitOut(worktree, ["diff", "--binary", "--no-color", baseCommit])
   if (committed.status !== 0)
     throw new Error(
       `patch collection failed (diff vs base): ${(committed.stderr || committed.stdout).trim().slice(0, 300)}`,
     )
-  const untracked = gitOut(worktree, ["ls-files", "--others", "--exclude-standard"])
-  const extra = untracked.status === 0 ? untracked.stdout : ""
-  return `${committed.stdout}\n--untracked--\n${extra}`
+  const untracked = gitOut(worktree, ["ls-files", "--others", "--exclude-standard", "-z"])
+  if (untracked.status !== 0)
+    throw new Error(
+      `patch collection failed (untracked list): ${(untracked.stderr || untracked.stdout).trim().slice(0, 300)}`,
+    )
+  const files = untracked.stdout.split("\0").filter(Boolean).sort()
+  const chunks: string[] = [committed.stdout]
+  for (const rel of files) {
+    const abs = path.join(worktree, rel)
+    try {
+      const st = lstatSync(abs)
+      if (st.isSymbolicLink()) {
+        chunks.push(`U ${rel} symlink -> ${readlinkSync(abs)}`)
+      } else if (st.isFile()) {
+        const bytes = readFileSync(abs)
+        chunks.push(`U ${rel} mode=${(st.mode & 0o777).toString(8)} bytes=${bytes.length} sha=${patchDigest(bytes.toString("latin1"))}`)
+      } else {
+        chunks.push(`U ${rel} non-file mode=${(st.mode & 0o777).toString(8)}`)
+      }
+    } catch (error) {
+      throw new Error(
+        `patch collection failed (untracked '${rel}'): ${error instanceof Error ? error.message : String(error)}`,
+      )
+    }
+  }
+  return chunks.join("\n")
 }
 
 function scrubbedChildEnv(envelope: ChildEnvelope): Record<string, string> {
@@ -1669,6 +1710,12 @@ function openRunLedger(
   const dir = phase4Dir(ctx.dataDir, runId)
   if (RunLedger.exists(dir)) {
     const existing = RunLedger.open({ dir })
+    // R4-024: the directory name must not be allowed to stand in for the
+    // ledger's own identity.
+    if (existing.snapshot().runId !== runId)
+      throw new Error(
+        `ledger at ${dir} belongs to run '${existing.snapshot().runId}', not '${runId}' (refusing foreign open)`,
+      )
     // R4-004: declare the run's actor set once (refuses if it differs).
     if (expectedActors !== undefined) existing.declareExpectedActors(expectedActors)
     if (parent !== undefined) {

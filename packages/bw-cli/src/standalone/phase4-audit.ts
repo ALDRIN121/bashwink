@@ -317,7 +317,11 @@ export class PersistentDebugLedger extends HypothesisLedger {
   probeQualifies(pointer: string): boolean {
     if (!pointer.startsWith("probe:")) return false
     if (this.observations.has(pointer)) return true
-    return this.resolveProbe?.(pointer) !== null && this.resolveProbe !== undefined
+    if (this.resolveProbe === undefined) return false
+    const resolved = this.resolveProbe(pointer)
+    // R4-019: only a non-empty observation string qualifies -- null,
+    // undefined and "" are all non-evidence.
+    return typeof resolved === "string" && resolved.trim().length > 0
   }
 
   override add(input: {

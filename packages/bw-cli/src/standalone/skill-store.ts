@@ -28,6 +28,7 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  realpathSync,
   renameSync,
   writeSync,
 } from "node:fs"
@@ -396,10 +397,27 @@ export class SkillCandidateStore {
         `skill candidate '${id}' refused at load: prompt-injection indicators (${indicators.join(", ")}) in rendered content`,
       )
     if (trustBoundary !== undefined) {
+      // R4-016 (round 3): the trust subject is the RECORD's own source,
+      // never a caller-substituted directory. An explicit --dir must
+      // resolve to the store directory that holds this record; anything
+      // else is a substituted trust subject and refuses.
+      const recordDir = this.dir
+      const requestedDir = trustBoundary.dir
+      const canon = (q: string): string => {
+        try {
+          return realpathSync(q)
+        } catch {
+          return path.resolve(q)
+        }
+      }
+      if (canon(requestedDir) !== canon(recordDir))
+        throw new Error(
+          `skill candidate '${id}' trust subject mismatch: requested dir '${requestedDir}' is not the record's source '${recordDir}' (caller substitution refused)`,
+        )
       trustBoundary.trustStore.assertLoadable({
         name: record.proposal.name,
         kind: "skill",
-        dir: trustBoundary.dir,
+        dir: recordDir,
         ...(trustBoundary.capabilities !== undefined
           ? { capabilities: trustBoundary.capabilities }
           : {}),

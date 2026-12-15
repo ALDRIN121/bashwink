@@ -546,7 +546,12 @@ export function nativeCommandBackend(
       return {
         execute() {
           if (running) throw new Error("Prepared command already executed")
-          running = executeSandboxed(request, config, options, controller.signal)
+          running = executeSandboxed(
+            request,
+            config,
+            { ...options, policyDigest: options.evidence.policyDigest },
+            controller.signal,
+          )
           return running
         },
         sync() {},
@@ -568,6 +573,7 @@ async function executeSandboxed(
   config: StandaloneConfig,
   options: {
     readonly policyPath: string
+    readonly policyDigest?: string
     readonly baseEnv?: NodeJS.ProcessEnv
     readonly timeoutMs?: number
     readonly activeSecret?: string
@@ -585,7 +591,7 @@ async function executeSandboxed(
   // reaped. If process enumeration fails at any sample, or a new direct
   // child appears that we cannot attribute, containment is unproven and
   // the run fails closed (surfaced as a failed result, never silent).
-  const runPolicyPath = uniqueRunPolicyPath(options.policyPath)
+  const runPolicyPath = uniqueRunPolicyPath(options.policyPath, options.policyDigest)
   const tracker = process.platform === "darwin" ? new DescendantTracker(runPolicyPath) : undefined
   tracker?.captureBaseline()
   tracker?.sample()
@@ -635,14 +641,28 @@ function listProcesses(): ProcessRow[] | null {
   }
 }
 
-/** R4-007: per-run unique policy path (identical bytes, unique argv marker). */
-function uniqueRunPolicyPath(boundPolicyPath: string): string {
+/**
+ * R4-007: per-run unique policy path (identical bytes, unique argv marker).
+ * R4-006: the copied bytes are re-verified against the measured digest
+ * before launch -- a policy substituted between prepare() and execute()
+ * (in the interval after binding) refuses with zero workload starts.
+ */
+function uniqueRunPolicyPath(boundPolicyPath: string, expectedDigest?: string): string {
   const dir = path.dirname(boundPolicyPath)
   const unique = path.join(
     dir,
     `run-${process.pid}-${Date.now()}-${Math.floor(Math.random() * 1e9)}.sb`,
   )
-  writeFileSync(unique, readFileSync(boundPolicyPath, "utf8"), { mode: 0o600 })
+  const bytes = readFileSync(boundPolicyPath, "utf8")
+  if (expectedDigest !== undefined && digest(bytes) !== expectedDigest)
+    throw new NativeBackendUnavailable(
+      "refusing to run: measured policy bytes drifted before workload copy (digest mismatch; zero starts)",
+    )
+  writeFileSync(unique, bytes, { mode: 0o600 })
+  if (expectedDigest !== undefined && digest(readFileSync(unique, "utf8")) !== expectedDigest)
+    throw new NativeBackendUnavailable(
+      "refusing to run: per-run policy copy digest mismatch (zero starts)",
+    )
   return unique
 }
 
@@ -888,7 +908,8 @@ export function createProbeScratch(prefix = "bw-native-probe-"): {
   const scratchDir = path.join(root, "scratch")
   mkdirSync(workDir, { recursive: true })
   mkdirSync(scratchDir, { recursive: true })
-  writeFileSync(path.join(workDir, "readable.txt"), "readable\n")
+  // R4-006: no caller-tree canary is seeded here; the probe's read canary
+  // lives in the owned scratch tree, so scratch pairs stay clean.
   return {
     root,
     workDir,

@@ -262,3 +262,50 @@ test(
     }
   },
 )
+
+test(
+  "R4-007: sentinel started AFTER the baseline survives sibling retirement",
+  { skip: !darwin || !isNodeRuntime },
+  async () => {
+    const scratch = createProbeScratch("bw-r4-007c-")
+    try {
+      const evidence = await probeNativeBackend({ ...scratch, runtimePath: process.execPath })
+      assert.equal(evidence.enforced, true)
+      const backend = nativeCommandBackend(fixtureConfig, {
+        evidence,
+        policyPath: evidence.policyPath,
+        timeoutMs: 600,
+      })
+      // Launch the workload, then start an independent sentinel AFTER its
+      // baseline was captured. Retirement must never adopt it (no marker
+      // of ours in its argv; ownership is never inferred).
+      const late = path.join(scratch.scratchDir, "post-baseline-late.txt")
+      const inner =
+        "setTimeout(()=>{require('node:fs').writeFileSync(" +
+        JSON.stringify(late) +
+        "),'late')},1100)"
+      const script =
+        "const {spawn}=require('node:child_process');" +
+        `spawn(process.execPath,['-e',${JSON.stringify(inner)}],{stdio:'ignore',detached:true});` +
+        "setTimeout(()=>{},30000)"
+      const run = runNode(backend, script, scratch.workDir)
+      await new Promise((r) => setTimeout(r, 120))
+      const postSentinel = spawn(process.execPath, ["-e", "setTimeout(()=>{},60000)"], {
+        stdio: "ignore",
+      })
+      try {
+        const result = await run
+        assert.equal(result.timedOut, true, `workload should time out: ${result.output}`)
+        assert.equal(postSentinel.exitCode, null, "post-baseline sentinel was adopted/killed")
+        await new Promise((r) => setTimeout(r, 1300))
+        assert.equal(existsSync(late), false, "workload descendant acted after retirement")
+        assert.equal(postSentinel.exitCode, null, "post-baseline sentinel died during retirement window")
+      } finally {
+        postSentinel.kill("SIGKILL")
+      }
+      disposeProbePolicy(evidence)
+    } finally {
+      scratch.dispose()
+    }
+  },
+)

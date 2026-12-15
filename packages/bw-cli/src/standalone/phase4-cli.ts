@@ -636,7 +636,15 @@ async function handleTeamRun(
       // statically (e.g. node worker.cjs {{childId}} writes src/dir<child-specific>/).
       const subst = (s: string): string =>
         s.replaceAll("{{childId}}", envelope.id).replaceAll("{{worktree}}", worktree ?? repoDir)
-      const env = scrubbedChildEnv(envelope)
+      const env = {
+        ...scrubbedChildEnv(envelope),
+        // R4-014 (round 3): sender-specific board identity for the worker.
+        // The worker posts/waits as ITSELF only (its own actor + token),
+        // never via a shared coordinator credential.
+        BASHWINK_BOARD_RUN: runId,
+        BASHWINK_BOARD_ACTOR: envelope.id,
+        BASHWINK_BOARD_TOKEN: boardTokenFor(ctx, runId, envelope.id) ?? "",
+      }
       // R4-001: confined dispatch only. No host fallback -- a refusal here
       // fails the child with zero launches.
       let r: { status: number | null; stdout: string; stderr: string }
@@ -2045,6 +2053,9 @@ async function handleTeamDelegate(
         ...scrubbedChildEnv(input.envelope),
         BASHWINK_CHILD_BRIEF: briefText,
         BASHWINK_CHILD_ID: input.envelope.id,
+        BASHWINK_BOARD_RUN: runId,
+        BASHWINK_BOARD_ACTOR: input.envelope.id,
+        BASHWINK_BOARD_TOKEN: boardTokenFor(ctx, runId, input.envelope.id) ?? "",
       }
       let r: { status: number | null; stdout: string; stderr: string }
       try {

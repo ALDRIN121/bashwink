@@ -288,7 +288,13 @@ export function scrubbedChildEnv(
   // scrub -- the isolated per-child brief and id are set by the
   // coordinator itself (never inherited ambient values), so they are
   // copied explicitly. Secret-pattern keys still refuse.
-  for (const key of ["BASHWINK_CHILD_BRIEF", "BASHWINK_CHILD_ID"]) {
+  for (const key of [
+    "BASHWINK_CHILD_BRIEF",
+    "BASHWINK_CHILD_ID",
+    "BASHWINK_BOARD_RUN",
+    "BASHWINK_BOARD_ACTOR",
+    "BASHWINK_BOARD_TOKEN",
+  ]) {
     const val = base[key]
     if (val !== undefined && !SECRET_ENV_PATTERN.test(key)) out[key] = val
   }

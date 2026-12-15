@@ -13,6 +13,8 @@ import { createHash, randomBytes } from "node:crypto"
 import {
   appendFileSync,
   closeSync,
+  linkSync,
+  renameSync,
   constants,
   existsSync,
   mkdirSync,
@@ -372,33 +374,59 @@ export class EvidenceRecorder {
       } catch (err) {
         const code = (err as NodeJS.ErrnoException | undefined)?.code
         if (code !== "EEXIST") throw err
-        // Reclaim stale locks left by crashed processes.
+        // R4-002 (round 4): reclaim ONLY a positively-dead owner's lock
+        // (ESRCH), via atomic rename-claim -- exactly one recoverer wins;
+        // a live-but-slow owner is NEVER stolen by age (the old 30s
+        // mtime rule evicted live owners). A live successor raced into
+        // the slot is restored with linkSync (fails if occupied -- a
+        // rename-back could replace the successor's lock).
+        let observed: string | null = null
         try {
-          const st = statSync(this.lockFile)
-          const raw = readFileSync(this.lockFile, "utf8").trim()
-          const pidStr = raw.split(":")[0]
-          const ownerPid = pidStr ? Number(pidStr) : NaN
-          let ownerDead = false
-          if (Number.isInteger(ownerPid) && ownerPid > 0 && ownerPid !== process.pid) {
-            try {
-              process.kill(ownerPid, 0)
-            } catch (killErr) {
-              if ((killErr as NodeJS.ErrnoException | undefined)?.code === "ESRCH") {
-                ownerDead = true
-              }
-            }
-          }
-          if (ownerDead || Date.now() - st.mtimeMs > 30_000) {
-            try {
-              unlinkSync(this.lockFile)
-              continue
-            } catch {
-              // Another contender unlinked it first.
-            }
-          }
+          observed = readFileSync(this.lockFile, "utf8")
         } catch {
-          // Lock vanished while inspecting; retry acquire.
-          continue
+          continue // vanished; retry acquire
+        }
+        const pidStr = observed.trim().split(":")[0] ?? ""
+        const ownerPid = pidStr ? Number(pidStr) : NaN
+        let ownerDead = false
+        if (Number.isSafeInteger(ownerPid) && ownerPid > 0 && ownerPid !== process.pid) {
+          try {
+            process.kill(ownerPid, 0)
+          } catch (killErr) {
+            if ((killErr as NodeJS.ErrnoException | undefined)?.code === "ESRCH") ownerDead = true
+          }
+        }
+        if (ownerDead) {
+          const claimPath = `${this.lockFile}.claim-${process.pid}-${Date.now()}`
+          let claimed = false
+          try {
+            renameSync(this.lockFile, claimPath)
+            claimed = true
+          } catch {
+            /* a competing recoverer won; retry */
+          }
+          if (claimed) {
+            try {
+              const claimedPid = Number((readFileSync(claimPath, "utf8").trim().split(":")[0] ?? ""))
+              let stillDead = false
+              try {
+                process.kill(claimedPid, 0)
+              } catch (killErr) {
+                stillDead = (killErr as NodeJS.ErrnoException | undefined)?.code === "ESRCH"
+              }
+              if (stillDead) unlinkSync(claimPath)
+              else {
+                try {
+                  linkSync(claimPath, this.lockFile)
+                } catch {
+                  /* slot occupied by the successor; leave claim for inspection */
+                }
+              }
+            } catch {
+              /* claim vanished */
+            }
+            continue
+          }
         }
         if (Date.now() >= deadline) {
           throw new Error(`Timed out waiting for evidence lock ${this.lockFile}`)

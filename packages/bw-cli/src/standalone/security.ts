@@ -288,6 +288,12 @@ export function scrubbedChildEnv(
   // scrub -- the isolated per-child brief and id are set by the
   // coordinator itself (never inherited ambient values), so they are
   // copied explicitly. Secret-pattern keys still refuse.
+  // Coordinator-set worker context (brief, id, board identity). These
+  // keys are set by the coordinator itself -- never inherited ambient
+  // values -- so they are copied explicitly. BASHWINK_BOARD_TOKEN is a
+  // per-run bearer token deliberately delivered to THIS worker only;
+  // it matches SECRET_ENV_PATTERN (TOKEN) by design, which is exactly
+  // why it must be named here rather than weakening the pattern.
   for (const key of [
     "BASHWINK_CHILD_BRIEF",
     "BASHWINK_CHILD_ID",
@@ -296,7 +302,7 @@ export function scrubbedChildEnv(
     "BASHWINK_BOARD_TOKEN",
   ]) {
     const val = base[key]
-    if (val !== undefined && !SECRET_ENV_PATTERN.test(key)) out[key] = val
+    if (val !== undefined) out[key] = val
   }
   return out
 }

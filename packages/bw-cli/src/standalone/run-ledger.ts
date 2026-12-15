@@ -34,6 +34,7 @@ import {
   renameSync,
   rmSync,
   writeSync,
+  linkSync,
 } from "node:fs"
 import path from "node:path"
 import {
@@ -361,11 +362,12 @@ export class RunLedger {
               if (RunLedger.lockOwnerDead(claimedText)) rmSync(claimPath, { force: true })
               else {
                 // We renamed a LIVE successor's lock by racing it --
-                // restore it immediately if the slot is still free.
+                // restore with linkSync (fails if the slot is occupied;
+                // a rename-back could REPLACE the successor's lock).
                 try {
-                  renameSync(claimPath, lock)
+                  linkSync(claimPath, lock)
                 } catch {
-                  /* slot taken; the successor re-acquires on its path */
+                  /* slot taken by the successor; leave the claim file */
                 }
               }
             } catch {

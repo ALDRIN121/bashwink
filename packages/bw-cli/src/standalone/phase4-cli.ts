@@ -37,7 +37,9 @@
 
 import { spawnSync } from "node:child_process"
 import { createHash, randomBytes } from "node:crypto"
-import { constants as fsConstants } from "node:fs"
+import { constants as fsConstants,
+  linkSync,
+} from "node:fs"
 import {
   accessSync,
   statSync,
@@ -1448,9 +1450,9 @@ function acquireBoardLock(file: string): string {
             if (boardLockOwnerDead(claimedText)) rmSync(claimPath, { force: true })
             else {
               try {
-                renameSync(claimPath, lock)
+                linkSync(claimPath, lock)
               } catch {
-                /* slot taken */
+                /* slot taken by successor; never rename over it */
               }
             }
           } catch {
@@ -1955,6 +1957,10 @@ class FileMessageBoard extends MessageBoard {
 }
 
 function loadFileBoard(ctx: Phase4CliContext, runId: string, members: readonly string[]): MessageBoard {
+  // R4-014 (round 4): tokens are provisioned ATOMICALLY with the board
+  // at run creation -- workers receive their own token in env from the
+  // first dispatch, instead of whichever CLI post happens to mint it.
+  ensureBoardTokens(ctx, runId, members)
   return new FileMessageBoard(ctx, runId, members)
 }
 

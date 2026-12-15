@@ -2812,3 +2812,13 @@ contains `recordExecuteCodeQualification`. Through the installed
   recorded runs evaluate successfully.
 - `team board --run ../escape`: refused (`invalid run id`).
 - `sandbox suite`: exit 0, `enforced: true`.
+
+## 2026-12-15 — Phase 4 round-3 remediation gate
+
+Full standalone suite at `c49c8a3`: **552/552 passed** (one load-flake
+failure of the R4-007 cancellation control on the first full run;
+isolated control passed and the complete rerun was fully green).
+Docs audits (plain + `--check-manifest`) PASS after manifest
+regeneration with `--write` and status-summary regeneration; register
+and all status surfaces agree (P4: 0 Done / 19 In progress).
+`tsc --noEmit` clean across bw-cli and bw-evidence.

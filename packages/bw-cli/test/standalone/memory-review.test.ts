@@ -45,6 +45,7 @@ const context = {
   approvedBy: "aldrin",
   evidence: ["evidence:run-1"],
   now: NOW,
+  projectKey: SCOPE,
 }
 
 function candidate(
@@ -66,6 +67,9 @@ function seededQueue() {
     emptyQueue(),
     [candidate("runner", "Use node --test"), candidate("pkg", "Use bun")],
     NOW,
+    // R3-005: candidates carry their origin project stamp; the review
+    // context must name the same project or decisions are skipped.
+    { projectKey: SCOPE, workspace: SCOPE },
   )
 }
 

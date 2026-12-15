@@ -25,7 +25,7 @@ export type PolicyDecision = "allow" | "review" | "ask" | "block"
 export interface PreparedAction {
   readonly actor: string
   readonly origin: "model" | "runtime" | "human" | "worker"
-  readonly tool: "read_file" | "list_files" | "edit_file" | "run_command"
+  readonly tool: "read_file" | "list_files" | "edit_file" | "run_command" | "execute_code"
   /** Normalized workspace-relative target for file tools; empty for commands. */
   readonly target?: string
   /** Hash of the proposed diff (edits) or of the command line (commands). */
@@ -170,8 +170,35 @@ function commandRisk(executable: string, argv: readonly string[]): RiskLevel {
     "echo",
   ])
   if (READ_ONLY.has(base) && !argv.some((a) => a.includes(".."))) return "low"
-  // Test/build runners execute project code: medium, never low.
-  return "medium"
+  // Known test/build runners execute project code under a recognized shape: medium.
+  // Audit BW-094: anything else is an UNKNOWN effect. Unknown executables are never
+  // presumed safe — classify high so they always need a fresh explicit decision
+  // and can never ride an automatic mode.
+  const TEST_RUNNERS = new Set([
+    "npm",
+    "pnpm",
+    "yarn",
+    "bun",
+    "bunx",
+    "npx",
+    "jest",
+    "vitest",
+    "mocha",
+    "ava",
+    "tap",
+    "pytest",
+    "py.test",
+    "go",
+    "cargo",
+    "mvn",
+    "gradle",
+    "make",
+    "just",
+    "deno",
+  ])
+  if (TEST_RUNNERS.has(base)) return "medium"
+  if (base === "node" || base === "python" || base === "python3") return "medium"
+  return "high"
 }
 
 export function assessAction(action: PreparedAction, context: PolicyContext): Assessment {
@@ -179,7 +206,9 @@ export function assessAction(action: PreparedAction, context: PolicyContext): As
   const reasons: string[] = []
   const isRead = action.tool === "read_file" || action.tool === "list_files"
   const isEdit = action.tool === "edit_file"
-  const isCommand = action.tool === "run_command"
+  // execute_code is effect-equivalent to run_command for authority purposes (BW-098): it runs
+  // generated code, confined by the qualified native backend, and needs the same fresh decision.
+  const isCommand = action.tool === "run_command" || action.tool === "execute_code"
 
   // ---- Hard checks first. A blocked action never dispatches, in any mode. ----
   if (context.budgetExhausted) {
@@ -223,10 +252,16 @@ export function assessAction(action: PreparedAction, context: PolicyContext): As
     return { risk: "high", decision: "block", level: "blocked", reasons, fingerprint }
   }
   if (isCommand && context.hardBlockedCommand) {
+    // Recheck BW-094: level and decision must agree. hardBlockedFromAuto conflates
+    // truly destructive patterns with inline-exec (node -e, shells): both are
+    // HUMAN-ONLY HIGH — a fresh explicit decision, never auto-approved, never
+    // saved-rule — not BLOCKED. BLOCKED is reserved for forbidden conditions
+    // above (untrusted, scope fence, plan scope, exhausted budget) which never
+    // reach a prompt at all.
     reasons.push(
       context.hardBlockedReason ?? "Command is hard-blocked by the destructive/privilege patterns",
     )
-    return { risk: "high", decision: "ask", level: "blocked", reasons, fingerprint }
+    return { risk: "high", decision: "ask", level: "red", reasons, fingerprint }
   }
 
   // ---- Risk classification (impact), independent of authority. ----
@@ -235,11 +270,19 @@ export function assessAction(action: PreparedAction, context: PolicyContext): As
     risk = "low"
   } else if (isEdit) {
     risk = "medium"
+  } else if (action.tool === "execute_code") {
+    // Generated code execution is high impact by construction (BW-098): sandboxed, but never
+    // auto-approved and never covered by a saved rule — a fresh decision per program.
+    risk = "high"
   } else {
     risk = commandRisk(action.executable ?? "", action.argv ?? [])
   }
   if (risk === "low") reasons.push("Permitted read-only action")
   else if (isEdit) reasons.push("Reversible in-scope edit")
+  else if (action.tool === "execute_code")
+    reasons.push(
+      "Isolated generated-program execution (qualified native sandbox); fresh decision required",
+    )
   else if (risk === "medium") reasons.push("Known local command; inspects project code paths")
   else reasons.push("Destructive, network, privilege or inline-code effect")
 

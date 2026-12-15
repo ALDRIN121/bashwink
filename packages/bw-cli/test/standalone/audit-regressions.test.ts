@@ -1406,7 +1406,10 @@ test("Issues #92, #93, #105, #106, #107: budget bounds, incomplete SSE/finishRea
         prompt: "retry 120s",
         trusted: true,
         config: f.config,
-        budgets: { maxRequests: 3, maxElapsedMs: 250 },
+        // 5s rather than 250ms: the assertion is "retryAfter exceeds the
+        // budget", and a 250ms elapsed cap could fire before the first
+        // provider call on a slow runner (Windows flakes).
+        budgets: { maxRequests: 3, maxElapsedMs: 5000 },
       },
       {
         paths: f.paths,

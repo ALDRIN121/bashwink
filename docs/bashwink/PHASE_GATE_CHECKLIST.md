@@ -167,11 +167,11 @@ failed the readiness fixture. The Phase 2 release gate remains open.
 - [x] BW-093 planning has zero effects in read-only mode. Changes to scope or checks invalidate earlier approvals (met locally 2026-12-13).
 - [x] BW-094 enforces the mode matrix before dispatch; hard denials cannot be overridden (met locally 2026-12-13). BW-096 accessible presentation remains open.
 
-- [ ] A stale memory is rejected/flagged after a branch/source change.
-- [ ] Verifier cannot silently modify author evidence or protected baseline.
-- [ ] Preexisting test failures are distinguished from newly introduced regressions.
-- [ ] Unverified memory/skills never become trusted automatically.
-- [ ] ImpactMap results disclose uncovered dependencies and uncertainty.
+- [x] A stale memory is rejected/flagged after a branch/source change. (2026-12-14: source-hash freshness + branch-aware recall on the active path; benchmark BW-028.)
+- [ ] Verifier cannot silently modify author evidence or protected baseline. (REOPENED 2026-12-14 by R3-001: preflight + before/after tree-digest revalidation land, but the local backend has no OS sandbox — T062-01 isolation enforcement remains unproven. Digests-before/after + protected-artifact re-hash detect tampering; they do not prevent it.)
+- [x] Preexisting test failures are distinguished from newly introduced regressions. (2026-12-14: cause-aware comparator; preexisting is a diagnosis, never acceptance of an unmet required criterion.)
+- [x] Unverified memory/skills never become trusted automatically. (2026-12-14: candidate review gate; skill acceptance requires explicit evidence; evaluation quarantine.)
+- [x] ImpactMap results disclose uncovered dependencies and uncertainty. (2026-12-14: unresolved/dynamic imports named; impacted-test lists labelled lower bounds; wired into `proof review-pack`.)
 
 Open, evaluated 2026-12-13. BW-092, BW-093 and BW-094 are Done with local evidence (see TEST_EVIDENCE 2026-12-13 completion entry); BW-095 and BW-096 remain open. BW-021 has an internal candidate storage foundation, but durable identity, privacy and user-facing integration are unfinished. Approved memory retrieval, an independent verifier, baseline comparison and ImpactMap are not established. The hash-chained log alone does not establish verifier isolation. Cross-platform and live-provider qualification remain open.
 

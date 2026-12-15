@@ -172,6 +172,12 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: ${{ env.BUN_VERSION }}
+      # The standalone criteria tests spawn `node --test`; pin Node 22 (the
+      # project's stated minimum) so Linux runners do not use a preinstalled
+      # older Node whose reporter output the proof parser misreads.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
       - name: Install
         run: bun install --frozen-lockfile
       - name: CLI unit and integration tests
@@ -580,7 +586,7 @@ jobs:
           fi
           tee -a "$GITHUB_STEP_SUMMARY" <<'EOF'
           The full verification workflow covers:
-            - standalone v0.2.0-alpha.3 product gates (`standalone`: Node >=22.13.0 unit/loop, tarball install lifecycle, physical independence, PTY E2E)
+            - standalone v0.2.0-alpha.4 product gates (`standalone`: Node >=22.13.0 unit/loop, tarball install lifecycle, physical independence, PTY E2E)
             - the docs bundle is internally consistent
             - Bashwink's evidence package & CLI workspace tests pass typecheck, lint, format, and unit checks
             - the QA fixtures reset deterministically on Linux and macOS

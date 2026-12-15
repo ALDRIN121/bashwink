@@ -20,6 +20,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -27,6 +28,61 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { buildStandalone, runNpm } from "./build.mjs";
+
+const CSV_BROKEN_SOURCE = [
+  "function parseCsv(text) {",
+  "  const rows = []",
+  '  for (const line of text.split("\\n")) {',
+  '    if (line === "") continue',
+  '    rows.push(line.split(","))',
+  "  }",
+  "  return rows",
+  "}",
+  "module.exports = { parseCsv }",
+  "",
+].join("\n");
+
+const CSV_FIXED_SOURCE = [
+  "function parseCsv(text) {",
+  "  const rows = []",
+  "  let row = []",
+  '  let field = ""',
+  "  let quoted = false",
+  "  for (let i = 0; i < text.length; i += 1) {",
+  "    const ch = text[i]",
+  "    if (quoted) {",
+  "      if (ch === '\"') {",
+  "        if (text[i + 1] === '\"') { field += '\"'; i += 1 } else quoted = false",
+  "      } else field += ch",
+  "    } else if (ch === '\"') quoted = true",
+  '    else if (ch === ",") { row.push(field); field = "" }',
+  '    else if (ch === "\\n") { row.push(field); field = ""; rows.push(row); row = [] }',
+  "    else field += ch",
+  "  }",
+  '  if (field !== "" || row.length > 0) { row.push(field); rows.push(row) }',
+  "  return rows",
+  "}",
+  "module.exports = { parseCsv }",
+  "",
+].join("\n");
+
+// Phase 3 CSV fixture (R3-008): generated newline coverage + comma/plain
+// controls live in ONE test file whose bytes must be identical in both trees.
+const CSV_TEST_SOURCE = [
+  'const test = require("node:test")',
+  'const assert = require("node:assert/strict")',
+  'const { parseCsv } = require("./csv.js")',
+  'test("comma field control", () => {',
+  '  assert.deepEqual(parseCsv("a,b\\nc,d"), [["a", "b"], ["c", "d"]])',
+  "})",
+  'test("plain field control", () => {',
+  '  assert.deepEqual(parseCsv("plain"), [["plain"]])',
+  "})",
+  'test("quoted field with a generated newline", () => {',
+  '  assert.deepEqual(parseCsv(\'"a\\nb",c\'), [["a\\nb", "c"]])',
+  "})",
+  "",
+].join("\n");
 
 const EGRESS_PROBE_SOURCE = `
 import { appendFileSync } from "node:fs";
@@ -366,6 +422,61 @@ async function main() {
       const cmdMsg = req.body.messages.findLast((m) => m.role === "tool");
       assert.ok(cmdMsg && cmdMsg.content.includes("exitCode: 0"), `Expected exitCode 0, got: ${cmdMsg?.content}`);
       res.end(completionJson({ text: "Fixed sum.js and verified node --test sum.test.js passed." }));
+      return;
+    }
+    if (scenario === "csv_fix") {
+      if (turn === 1) {
+        res.end(
+          completionJson({
+            finishReason: "tool_calls",
+            text: "Reading the CSV parser and its tests before editing.",
+            toolCalls: [
+              { id: "cr1", name: "read_file", input: { path: "csv.js" } },
+              { id: "cr2", name: "read_file", input: { path: "csv.test.cjs" } },
+            ],
+          }),
+        );
+        return;
+      }
+      if (turn === 2) {
+        res.end(
+          completionJson({
+            finishReason: "tool_calls",
+            toolCalls: [
+              {
+                id: "ce1",
+                name: "edit_file",
+                input: { path: "csv.js", oldText: CSV_BROKEN_SOURCE, newText: CSV_FIXED_SOURCE },
+              },
+            ],
+          }),
+        );
+        return;
+      }
+      if (turn === 3) {
+        res.end(
+          completionJson({
+            finishReason: "tool_calls",
+            toolCalls: [
+              {
+                id: "cc1",
+                name: "run_command",
+                input: {
+                  command: process.execPath,
+                  args: ["--test", "--test-reporter=tap", "csv.test.cjs"],
+                },
+              },
+            ],
+          }),
+        );
+        return;
+      }
+      const cmdMsg = req.body.messages.findLast((m) => m.role === "tool");
+      assert.ok(
+        cmdMsg && cmdMsg.content.includes("exitCode: 0"),
+        `Expected CSV test exitCode 0, got: ${cmdMsg?.content}`,
+      );
+      res.end(completionJson({ text: "Fixed the quoted-field parser and verified csv.test.cjs passes." }));
       return;
     }
     if (scenario === "decline_edit") {
@@ -1041,8 +1152,79 @@ async function main() {
     const purgeOut = spawnSync(bashwinkBin, ["evidence", "purge", "--ttl-days", "30"], { env, encoding: "utf8" });
     assert.equal(purgeOut.status, 0, purgeOut.stderr);
 
+    // 13. Phase 3 CSV PTY flow (R3-008): generated newline coverage + comma/plain
+    // controls, identical test bytes, an unrelated pre-existing failure, and a
+    // freshly sealed final tree, all through the installed binary.
+    const csvRepo = path.join(root, "csv-repo");
+    mkdirSync(csvRepo, { recursive: true });
+    writeFileSync(path.join(csvRepo, "csv.js"), CSV_BROKEN_SOURCE, "utf8");
+    writeFileSync(path.join(csvRepo, "csv.test.cjs"), CSV_TEST_SOURCE, "utf8");
+    writeFileSync(
+      path.join(csvRepo, "legacy.test.cjs"),
+      'require("node:test")("legacy unrelated failure", () => { throw new Error("pre-existing") })\n',
+      "utf8",
+    );
+    const csvTestBytesBefore = readFileSync(path.join(csvRepo, "csv.test.cjs"));
+    assert.equal(spawnSync(git, ["init"], { cwd: csvRepo }).status, 0);
+    assert.equal(spawnSync(git, ["config", "user.email", "t@example.com"], { cwd: csvRepo }).status, 0);
+    assert.equal(spawnSync(git, ["config", "user.name", "Tester"], { cwd: csvRepo }).status, 0);
+    assert.equal(spawnSync(git, ["add", "."], { cwd: csvRepo }).status, 0);
+    assert.equal(spawnSync(git, ["commit", "-m", "initial broken csv parser"], { cwd: csvRepo }).status, 0);
+    const csvPre = spawnSync(process.execPath, ["--test", "csv.test.cjs"], { cwd: csvRepo, encoding: "utf8" });
+    assert.notEqual(csvPre.status, 0, "Expected the generated-newline CSV test to fail before the fix");
+
+    scenario = "csv_fix";
+    turn = 0;
+    const csvRes = await runPtySession([bashwinkBin], csvRepo, env, [
+      { wait: "❯ ", send: "/mode manual\n" },
+      { wait: "Permission mode set to 'manual'." },
+      { wait: "❯ ", send: "fix the quoted-field CSV parser\n" },
+      { wait: "Trust this workspace", send: "y\n" },
+      { wait: "Apply this change? [y/N]", send: "y\n" },
+      { wait: "Run this command? [y/N]", send: "y\n" },
+      { wait: "Test results (3 passed)" },
+      { wait: "Status    completed" },
+      { wait: "❯ ", send: "/exit\n" },
+    ]);
+    assert.equal(csvRes.exitCode, 0, csvRes.output);
+    assert.match(csvRes.output, /Changed\s+csv\.js/);
+    // Identical test bytes in both trees: only the implementation changed.
+    assert.deepEqual(
+      readFileSync(path.join(csvRepo, "csv.test.cjs")),
+      csvTestBytesBefore,
+      "csv.test.cjs bytes must be identical before and after the run",
+    );
+    const csvPost = spawnSync(process.execPath, ["--test", "csv.test.cjs"], { cwd: csvRepo, encoding: "utf8" });
+    assert.equal(csvPost.status, 0, `CSV tests must pass after the fix:\n${csvPost.stdout}`);
+    const legacyPost = spawnSync(process.execPath, ["--test", "legacy.test.cjs"], { cwd: csvRepo, encoding: "utf8" });
+    assert.notEqual(legacyPost.status, 0, "The unrelated pre-existing failure must remain untouched");
+    const csvEv = spawnSync(bashwinkBin, ["evidence", "verify"], { cwd: csvRepo, env, encoding: "utf8" });
+    assert.equal(csvEv.status, 0, csvEv.stderr);
+    // Fresh final-tree seal for THIS run (no stale binding from earlier runs).
+    const csvRuns = readdirSync(path.join(env.BASHWINK_HOME, "data", "runs"))
+      .filter((f) => f.endsWith(".json"))
+      .sort();
+    const csvRun = csvRuns
+      .map((f) => JSON.parse(readFileSync(path.join(env.BASHWINK_HOME, "data", "runs", f), "utf8")))
+      .filter((r) => r.workspace === realpathSync(csvRepo))
+      .at(-1);
+    assert.ok(csvRun, "the CSV PTY run must be recorded");
+    assert.equal(csvRun.outcome, "completed");
+    assert.ok(
+      (csvRun.commands ?? []).some((c) => c.exitCode === 0 && String(c.command).includes("node")),
+      "the CSV test command must be recorded with exit 0",
+    );
+    // No approved contract in this fixture => no acceptance binding may be
+    // claimed (fail-closed). The contract-bound fresh-final-tree seal is
+    // proven by the installed successor suite (bound run + verifyProofPack).
+    assert.equal(
+      csvRun.proofPack?.binding?.finalTreeDigest ?? undefined,
+      undefined,
+      "a run without an approved contract must not claim a final-tree binding",
+    );
+
     process.stdout.write(
-      `PASS: real PTY E2E verified all 12/12 Phase 2 scenarios (onboarding egress=0, isolation, Git red->green + ProofPack verified, decline/exit-9, Ctrl+C PID reaped, fake-success downgrade, TestGuard block, poisoned/non-ASCII workspace, IntentLock ScopeFence, compound escapes, canary scrubbing, budget/retry stop + export/purge).\n`,
+      `PASS: real PTY E2E verified all 13/13 Phase 2+3 scenarios (incl. Phase 3 CSV generated-newline PTY) (onboarding egress=0, isolation, Git red->green + ProofPack verified, decline/exit-9, Ctrl+C PID reaped, fake-success downgrade, TestGuard block, poisoned/non-ASCII workspace, IntentLock ScopeFence, compound escapes, canary scrubbing, budget/retry stop + export/purge).\n`,
     );
   } finally {
     await decoy.close();

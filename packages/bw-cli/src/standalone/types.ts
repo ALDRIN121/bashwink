@@ -132,6 +132,21 @@ export type ClaimStatus =
 
 export type ProofCheckStatus = "passed" | "failed" | "not_run"
 
+export type VerificationFileRole =
+  "test" | "assertion-helper" | "fixture" | "runner-config" | "implementation"
+
+export interface VerificationSnapshotFile {
+  readonly digest: string
+  readonly role: VerificationFileRole
+}
+
+export interface VerificationSnapshotDocument {
+  readonly version: 1
+  readonly files: Record<string, VerificationSnapshotFile>
+  readonly protected: readonly string[]
+  readonly treeDigest: string
+}
+
 export interface WorkspaceBaseline {
   readonly capturedAt: string
   readonly gitHead: string | null
@@ -173,6 +188,17 @@ export interface ProofCheckRecord {
   readonly exploratory?: boolean
   readonly stale?: boolean
   readonly treeDigest?: string
+  /**
+   * Test-runner results parsed from the command's own output and sealed with the
+   * proof. A recognized test-runner check passes only when `observedPasses > 0`
+   * and `observedFailures === 0` — a skipped-only or filtered-to-zero suite that
+   * exits 0 is not affirmative evidence that any check ran.
+   */
+  readonly observedPasses?: number
+  readonly observedFailures?: number
+  readonly observedSkipped?: number
+  /** Sealed marker: recognized test runner whose output had no parseable summary. */
+  readonly observedUnparsed?: boolean
 }
 
 export interface CriterionOutcomeRecord {
@@ -204,6 +230,13 @@ export interface ManualReviewRecord {
   readonly note?: string
   readonly runId: string
   readonly finalTreeDigest?: string
+  /**
+   * Whether the reviewer attested to the run's final tree as it stood at the run,
+   * or to a historical snapshot after the tree had already changed. Only `current`
+   * reviews can support a `verified` claim. Records sealed before this field
+   * existed are treated as historical by the verifier (fail-closed).
+   */
+  readonly scope?: "current" | "historical"
   readonly evidenceSeq?: number
   readonly evidenceHash?: string
 }
@@ -219,6 +252,17 @@ export interface ProofPackManifest {
   readonly verified: boolean
   readonly claimStatus: ClaimStatus
   readonly unverifiedReasons: readonly string[]
+  /**
+   * BW-064 governor evidence stamped at build time. Manual review never
+   * synthesizes independent evidence or run confirmation; offline
+   * verification re-derives the tier from `changedFiles` + this stamp.
+   */
+  readonly governorEvidence?: {
+    readonly independent: boolean
+    readonly confirmed: boolean
+  }
+  /** Sealed changed-file set (BW-064 governor re-derivation offline). */
+  readonly changedFiles: readonly string[]
   readonly unobservableMutations?: boolean
   readonly evidenceFile: string
   readonly evidenceEntries: number
@@ -274,6 +318,19 @@ export interface CommandOutcomeRecord {
   /** The process outcome cannot establish success when backend execution or cleanup is uncertain. */
   readonly executionUncertain?: boolean
   readonly zeroTestsDetected?: boolean
+  /** Runner-observed counts parsed from this command's output (see test-results.ts). */
+  readonly observedResults?: {
+    readonly passes: number
+    readonly failures: number
+    readonly skipped: number
+  }
+  /**
+   * Audit BW-092 recheck: the command is a recognized test-runner invocation but
+   * its output carried no parseable summary (dot reporter, truncation, malformed
+   * output). Exit 0 alone must not certify a pass — proof building and offline
+   * verification both treat this as non-affirmative.
+   */
+  readonly observedUnparsed?: boolean
   readonly outputDigest?: string
   readonly evidenceSeq?: number
   readonly evidenceHash?: string
@@ -315,6 +372,12 @@ export interface RunSummaryRecord {
   readonly baseline?: WorkspaceBaseline
   readonly proofPack?: ProofPackManifest
   readonly evidenceFile: string
+  /**
+   * R3-004: immutable evidence range sealed at run end — the entry count and
+   * prefix digest of this run's evidence file. Later appends (other runs,
+   * other projects sharing the profile) do not disturb the prefix.
+   */
+  readonly evidenceRange?: { readonly entries: number; readonly prefixDigest: string }
 }
 
 /**
@@ -361,6 +424,11 @@ export type TaskEvent =
       readonly afterTokens: number
     }
   | { readonly type: "assistant_progress"; readonly text: string }
+  | {
+      readonly type: "diagnosis_opened"
+      readonly runId: string
+      readonly hypothesisId: string
+    }
   | { readonly type: "assistant_preview"; readonly text: string }
   | { readonly type: "model_delta"; readonly text: string }
   | {

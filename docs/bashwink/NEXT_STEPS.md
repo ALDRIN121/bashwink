@@ -1,5 +1,21 @@
 # Bashwink next steps
 
+**14 December platform follow-up:** The original `5e77ec8` bundle was recovered and
+verified. Experimental candidate `1ea4e70` contains only its #131 harness overlay
+and passed the four local macOS checks. Balaji reports all four checks passed on
+native Windows and WSL2 on both tested Node versions; attached raw logs have not
+been independently inspected.
+Review the #131 harness's split-UTF-8 decoding and process
+startup configuration on Windows. Investigate the intermittent Windows independence
+failure separately; a passing rerun does not erase a failure. Resolve #138's proof
+driver false-success path and validate #139's fixes; see the latest
+[review evidence](TEST_EVIDENCE.md#2026-12-14--balaji-platform-follow-up-and-pr-review).
+Record the reported results on #136 and close the completed verification request,
+then open a separate tracker for the snapshot timeout. Both GitHub writes returned
+403 from the connected integration; the issue remains open. Balaji was informed by email.
+The current Phase 3 gate is open on protected-write prevention (T062-01); the
+round-2 state block below is historical, not the latest review verdict.
+
 Recheck [#129](https://github.com/ALDRIN121/bashwink/issues/129) during bounded
 live-provider qualification. Verify that the process makes no new provider
 connection attempts after the elapsed-time stop.
@@ -19,9 +35,11 @@ cross-platform and live-provider qualification stay open, and the Windows-only C
 Exercise task-specific verification, blocker reporting and the evidence assessment with an authorized live provider, including an end-to-end application flow. See [test evidence](TEST_EVIDENCE.md).
 ## Current Phase 3 work
 
+**Current state (2026-12-14, executor–reviewer rounds 0–2, HEAD `581147d`).** This block supersedes the stale sequencing claims below. Open P3 tickets are BW-026, BW-027, BW-062, BW-063, BW-064, BW-065, BW-071, BW-077 and BW-095; the other 15 P3 tickets are registered Done against the evidence in [TEST_EVIDENCE.md](TEST_EVIDENCE.md). Round 2 of the independent Codex review (gpt-6.3-astra, read-only) returned `CHANGES_REQUIRED` with all nine R3 finding IDs still open: verifier isolation (R3-001) is fail-closed on the local backend via a capability contract (no protected-write prevention, zero acceptance dispatch — T062-01 remains unproven and the gate checkbox stays open); snapshot/protected-role separation (R3-002), run-attributed evidence with a sealed `proof_binding` anchor (R3-004) and derived-closure uncertainty (R3-002) are implemented with tracked regressions; BW-095 requirement-to-case check planning (R3-003) has its module and tests but its generated-test production path and installed CSV PTY acceptance are unfinished; memory ownership/expiry/revision work (R3-005/006/007) is implemented with focused suites green. The full standalone/bun/install/e2e gate rerun, the installed Phase 3 CSV PTY flow, BW-095 generation and the remaining BW-026/027/064/065/071/077 acceptance work stay open. The Phase 3 gate remains open; stop there.
+
 **13 December completion (local)** — BW-092 (criterion evidence incl. trusted attributed manual review via `bashwink proof review`), BW-093 (provider planning, `/plan`, dispatch gate + scope fence) and BW-094 (runtime Guardian policy, fingerprint-bound one-time approvals) are Done with local evidence on darwin-arm64: standalone 145/145, package suite 742/742, typecheck/lint/format/docs audits green. BW-030 remains In progress pending clean-machine CI qualification. Next eligible in this sequence: BW-095 (test generation and reproducible verification plans), then BW-096. The Phase 3 gate remains open (memory freshness, verifier isolation, baseline comparison, ImpactMap, cross-platform/live-provider qualification). See [the completion evidence](TEST_EVIDENCE.md#2026-12-13--bw-092--bw-093--bw-094-completion-local-darwin-arm64).
 
-Continue the existing BW-021 identity and privacy work below. BW-030 remains in progress. BW-092–094 are Done locally (see the completion entry above); the next eligible harness tasks are [BW-095](../superpowers/plans/2026-12-13-bashwink-harness.md#bw-095-test-planning-and-reproduction) and BW-096. Keep existing memory changes intact and work one shared module at a time. Continue the original independent QA, memory and ImpactMap tasks. Stop at the [Phase 3 gate](PHASE_GATE_CHECKLIST.md#phase-3--project-brain--independent-qa-v02-gate). Do not enable generated programs or parallel writers during this phase.
+Continue the existing BW-021 identity and privacy work below. BW-030 remains in progress. BW-092–094 are Done locally (see the completion entry above); the next eligible harness tasks after BW-095 are BW-096 and the remaining In-progress set named in the current-state block. Keep existing memory changes intact and work one shared module at a time. Continue the original independent QA, memory and ImpactMap tasks. Stop at the [Phase 3 gate](PHASE_GATE_CHECKLIST.md#phase-3--project-brain--independent-qa-v02-gate). Do not enable generated programs or parallel writers during this phase.
 
 ## Existing memory and platform handoff
 
@@ -230,3 +248,13 @@ Clean-checkout local-engine source build, first-use TUI isolation (`OPENCODE_DIS
 2. Verify native desktop/host builds for Windows 11 x64 (`python scripts/build_npm_package.py --install` in PowerShell), macOS Intel (`darwin-x64`), and Linux x64/ARM64 (`glibc` and `musl`) — currently marked **UNVERIFIED**.
 3. Complete live-model smoke check with owner API key (`fixtures/release/npm_live.py`) and licensing sign-off before wider distribution.
 4. Keep `BW-031`, `BW-032`, `BW-075`, `BW-076` open in their respective phase gates (`AGENTS.md`).
+
+
+**14 December 2026 correction pass (branch `phase3-audit-fixes-2026-12-14`).** Three independent
+audits drove fixes: affirmative-evidence proof sealing, plan latch recovery, live-byte Guardian
+revalidation, cause-aware comparisons with complete criterion accounting and preflight validation,
+uniform governor gating, project-bound memory isolation (creation-stamped candidates, scoped
+commands, hash-key scrubbing), bound ReviewPack reports, and complete BW-096 risk fields with PTY
+evidence. Register: 15 Done / 9 In progress (BW-026/027/062/063/064/065/071/077/095). The gate
+remains open on test generation, skill production paths, evaluation wiring, and hosted
+qualification. See `TEST_EVIDENCE.md` 2026-12-14 entries.

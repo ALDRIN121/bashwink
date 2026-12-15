@@ -84,6 +84,16 @@ if (docs/'BASHWINK_TASKS_90.csv').exists():
             if d in graph: dfs(d)
         visit[node]=2
     for task in graph: dfs(task)
+    # A Done task with unfinished dependencies is a register contradiction
+    # (audit 2026-12-14: BW-062 was Done while its BW-095 prerequisite was
+    # Not started). Dependencies must be Done before a dependent may close.
+    statusmap={r['ID']: r['Status'] for r in rows}
+    for task, deps in graph.items():
+        if statusmap.get(task) != 'Done':
+            continue
+        for d in deps:
+            check(statusmap.get(d) == 'Done',
+                  f'{task} is Done but dependency {d} is {statusmap.get(d)}')
     for p,file in enumerate([
         'PHASE-00-FOUNDATION.md','PHASE-01-CLI-CORE.md',
         'PHASE-02-PROOF-SECURITY.md','PHASE-03-MEMORY-VERIFIER.md',

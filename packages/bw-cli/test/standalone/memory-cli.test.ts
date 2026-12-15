@@ -10,7 +10,7 @@ import {
   readQueue,
   writeQueue,
 } from "../../src/standalone/memory-review.ts"
-import { memoryStorePath, readMemoryStore } from "../../src/standalone/memory.ts"
+import { memoryStorePath, readMemoryStore, resolveRepoScope } from "../../src/standalone/memory.ts"
 import { runMemoryCommand } from "../../src/standalone/memory-cli.ts"
 
 const NOW = "2026-11-29T00:00:00.000Z"
@@ -51,6 +51,7 @@ function fixture() {
       },
     ],
     NOW,
+    { projectKey: resolveRepoScope({ root: cwd }).key, workspace: cwd },
   )
   writeQueue(queuePath(dataDir), queue)
   return {

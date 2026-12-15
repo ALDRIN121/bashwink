@@ -13,6 +13,8 @@ import {
   type EvidenceEntry,
 } from "../../../bw-evidence/src/recorder.ts"
 import { validateContract, type TaskContract } from "../contract.ts"
+import { governVerification } from "./verification-governor.ts"
+import { observedResultsAffirmPass } from "./test-results.ts"
 import type {
   ClaimStatus,
   CommandOutcomeRecord,
@@ -229,6 +231,13 @@ export interface BuildProofPackInput {
   readonly finalTreeDigest?: string
   /** Trusted human observations. Only records bound to this run, contract and final tree count. */
   readonly manualReviews?: readonly ManualReviewRecord[]
+  /**
+   * BW-064 risk governor inputs. When the changed-file set escalates the required
+   * evidence tier, `verified` additionally requires independent evidence and,
+   * at the top tier, an explicit user confirmation for this run.
+   */
+  readonly independentEvidence?: boolean
+  readonly userConfirmed?: boolean
 }
 
 const TREE_DIGEST_PATTERN = /^[a-f0-9]{64}$/
@@ -289,12 +298,22 @@ export function buildProofPack(input: BuildProofPackInput): ProofPackManifest {
       })
       continue
     }
+    // Audit BW-092: for a recognized test-runner invocation, exit 0 alone is not a
+    // pass. The runner's observed summary (parsed at execution, sealed here) must
+    // affirmatively show executed passes and no failures; skipped-only, TODO-only
+    // and filtered-to-zero suites fail the check instead of certifying.
+    const observed = cmd.observedResults
+    const testRunnerNoAffirmativeResults =
+      kind === "test" &&
+      (cmd.observedUnparsed === true ||
+        (observed !== undefined && !observedResultsAffirmPass(observed)))
     const passed =
       !cmd.timedOut &&
       cmd.signal === null &&
       cmd.exitCode === 0 &&
       !cmd.zeroTestsDetected &&
-      !cmd.executionUncertain
+      !cmd.executionUncertain &&
+      !testRunnerNoAffirmativeResults
     const isStale =
       passed &&
       lastMutationOrder !== undefined &&
@@ -325,6 +344,14 @@ export function buildProofPack(input: BuildProofPackInput): ProofPackManifest {
       ...(cmd.evidenceHash ? { evidenceHash: cmd.evidenceHash } : {}),
       ...(isStale ? { stale: true } : {}),
       ...(cmd.treeDigest ? { treeDigest: cmd.treeDigest } : {}),
+      ...(cmd.observedResults
+        ? {
+            observedPasses: cmd.observedResults.passes,
+            observedFailures: cmd.observedResults.failures,
+            observedSkipped: cmd.observedResults.skipped,
+          }
+        : {}),
+      ...(cmd.observedUnparsed === true ? { observedUnparsed: true } : {}),
     })
   }
 
@@ -527,6 +554,26 @@ export function buildProofPack(input: BuildProofPackInput): ProofPackManifest {
     )
   }
 
+  // BW-064: risk-based governor. A would-be verified claim over high-risk
+  // changes (auth/session/crypto/destructive surfaces) requires independent
+  // evidence plus explicit user confirmation; below-tier evidence downgrades
+  // the claim instead of certifying it.
+  if (unverifiedReasons.length === 0) {
+    const governor = governVerification({
+      changedFiles: input.changedFiles,
+      hasBoundCheckEvidence: freshPassingChecks.length > 0 || criteria.length === 0,
+      hasIndependentEvidence: input.independentEvidence === true,
+      hasUserConfirmation: input.userConfirmed === true,
+    })
+    if (!governor.allowsVerified) {
+      for (const reason of governor.reasons) {
+        if (reason !== `evidence satisfies tier '${governor.tier}'`) {
+          unverifiedReasons.push(`Verification governor: ${reason}`)
+        }
+      }
+    }
+  }
+
   let claimStatus: ClaimStatus
   if (input.outcome === "cancelled") {
     claimStatus = "cancelled"
@@ -562,6 +609,11 @@ export function buildProofPack(input: BuildProofPackInput): ProofPackManifest {
     verified: claimStatus === "verified",
     claimStatus,
     unverifiedReasons,
+    governorEvidence: {
+      independent: input.independentEvidence === true,
+      confirmed: input.userConfirmed === true,
+    },
+    changedFiles: input.changedFiles,
     ...(input.unobservableMutations ? { unobservableMutations: true } : {}),
     ...(input.manualReviews && input.manualReviews.length > 0
       ? { manualReviews: [...input.manualReviews] }
@@ -587,29 +639,47 @@ export function attachManualReviews(
     throw new Error("Manual reviews can only attach to a sealed (version 2) proof")
   }
   const allReviews = [...(manifest.manualReviews ?? []), ...reviews]
+  const criteria: ProofPackManifest["criteria"] = manifest.criteria.map((criterion) => {
+    if (!contract) return criterion
+    const review = effectiveManualReview(
+      allReviews,
+      criterion.id,
+      contract,
+      manifest.runId,
+      manifest.binding?.finalTreeDigest,
+    )
+    if (!review || criterion.status === "dropped") return criterion
+    if (criterion.via === "command" && criterion.status === "passed") return criterion
+    const { reason: _oldReason, ...rest } = criterion
+    return {
+      ...rest,
+      status: review.verdict === "pass" ? "passed" : "failed",
+      via: "manual" as const,
+      reviewedBy: review.reviewer,
+      reviewedAt: review.reviewedAt,
+      ...(review.note ? { reason: review.note } : {}),
+    }
+  })
+  // Recheck2 BW-064: manual review NEVER satisfies the risk governor. The
+  // stamped governor evidence (or its absence) is re-applied here so a
+  // review cannot erase below-tier blockers; the terminal's upgrade path
+  // additionally requires governor allowance before verifying.
+  const governor = governVerification({
+    changedFiles: manifest.changedFiles,
+    hasBoundCheckEvidence: manifest.checks.some((c) => c.status === "passed" && !c.stale),
+    hasIndependentEvidence: manifest.governorEvidence?.independent === true,
+    hasUserConfirmation: manifest.governorEvidence?.confirmed === true,
+  })
+  const governorReasons = governor.allowsVerified
+    ? []
+    : governor.reasons
+        .filter((r) => r !== `evidence satisfies tier '${governor.tier}'`)
+        .map((r) => `Verification governor: ${r}`)
+  const keptReasons = manifest.unverifiedReasons.filter((r) => !/governor/i.test(r))
   return {
     ...manifest,
-    criteria: manifest.criteria.map((criterion) => {
-      if (!contract) return criterion
-      const review = effectiveManualReview(
-        allReviews,
-        criterion.id,
-        contract,
-        manifest.runId,
-        manifest.binding?.finalTreeDigest,
-      )
-      if (!review || criterion.status === "dropped") return criterion
-      if (criterion.via === "command" && criterion.status === "passed") return criterion
-      const { reason: _oldReason, ...rest } = criterion
-      return {
-        ...rest,
-        status: review.verdict === "pass" ? "passed" : "failed",
-        via: "manual" as const,
-        reviewedBy: review.reviewer,
-        reviewedAt: review.reviewedAt,
-        ...(review.note ? { reason: review.note } : {}),
-      }
-    }),
+    criteria,
+    unverifiedReasons: [...keptReasons, ...governorReasons],
     manualReviews: allReviews,
   }
 }
@@ -776,6 +846,15 @@ export function verifyProofPack(manifest: ProofPackManifest): {
               `Criterion '${criterion.id}' claims a manual pass without a matching bound review.`,
             )
           }
+          // Audit BW-092: a historical-scope review attests to bytes as they stood
+          // at the run, not to the current tree. It may record the observation but
+          // can never support a verified claim. Fail closed for legacy records
+          // sealed before scope existed.
+          if (manifest.verified && review && review.scope !== "current") {
+            issues.push(
+              `Criterion '${criterion.id}' relies on a historical manual review; verified requires a current-tree review.`,
+            )
+          }
           if (review && typeof review.evidenceSeq === "number" && review.evidenceHash) {
             const entry = entriesBySeq.get(review.evidenceSeq)
             if (
@@ -802,6 +881,19 @@ export function verifyProofPack(manifest: ProofPackManifest): {
               !binding.finalTreeDigest ||
               !/^[a-f0-9]{64}$/.test(binding.finalTreeDigest) ||
               check.treeDigest !== binding.finalTreeDigest
+            )
+              return false
+            // Audit BW-092: sealed observed counts are part of the binding. A
+            // test-runner check whose sealed summary shows no executed passes
+            // (or any failures) can never satisfy a criterion, however it was sealed.
+            if (
+              check.observedUnparsed === true ||
+              (check.observedPasses !== undefined &&
+                !observedResultsAffirmPass({
+                  passes: check.observedPasses,
+                  failures: check.observedFailures ?? 0,
+                  skipped: check.observedSkipped ?? 0,
+                }))
             )
               return false
             const parsed = tokenizeCommandLine(check.command)
@@ -857,6 +949,24 @@ export function verifyProofPack(manifest: ProofPackManifest): {
     }
     if (manifest.unverifiedReasons.length > 0) {
       issues.push("ProofPack claims verified=true despite non-empty unverifiedReasons.")
+    }
+    // Recheck2 BW-064: offline verification re-applies the SAME governor.
+    // A verified claim over high-risk changed files requires stamped
+    // independent evidence plus run confirmation; missing either fails.
+    {
+      const gov = governVerification({
+        changedFiles: manifest.changedFiles ?? [],
+        hasBoundCheckEvidence: manifest.checks.some((c) => c.status === "passed" && !c.stale),
+        hasIndependentEvidence: manifest.governorEvidence?.independent === true,
+        hasUserConfirmation: manifest.governorEvidence?.confirmed === true,
+      })
+      if (!gov.allowsVerified) {
+        for (const r of gov.reasons) {
+          if (r !== `evidence satisfies tier '${gov.tier}'`) {
+            issues.push(`Verification governor: ${r}`)
+          }
+        }
+      }
     }
     if (manifest.baseline?.partial) {
       issues.push("ProofPack claims verified=true despite partial baseline scan.")

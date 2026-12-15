@@ -1,13 +1,19 @@
 import { spawnSync } from "node:child_process"
+import { createHash } from "node:crypto"
+import { readFileSync } from "node:fs"
 import { DatabaseSync } from "node:sqlite"
+import path from "node:path"
 import {
   memoryStorePath,
   readMemoryStore,
+  resolveProjectIdentity,
   resolveRepoScope,
   type MemoryRecord,
   type RepoIdentity,
 } from "./memory.ts"
-import { retrievableMemories } from "./memory-review.ts"
+import { retrievableMemories, enqueue, queuePath, readQueue, writeQueue } from "./memory-review.ts"
+import { extractMemoryCandidates } from "./memory-candidates.ts"
+import { detectGitBranch } from "./session.ts"
 import { rankSemanticMemories } from "./memory-semantic.ts"
 import type { ContextProvider } from "./types.ts"
 
@@ -59,6 +65,32 @@ export function searchMemories(
   }
 }
 
+/**
+ * Audit BW-025/070: a memory is fresh only while every provenance source file it
+ * recorded still hashes to the recorded value. Moved or vanished sources make the
+ * note stale — it is excluded from recall rather than served as current truth.
+ * Notes with no recorded source hashes cannot be freshness-checked and are kept
+ * (their lack of provenance is unchanged behavior, not silently upgraded).
+ */
+export function memorySourceFresh(workspace: string, memory: MemoryRecord): boolean {
+  const hashes = memory.provenance.hashes ?? {}
+  const files = Object.keys(hashes)
+  if (files.length === 0) return true
+  for (const rel of files) {
+    const absolute = path.resolve(workspace, rel)
+    const relative = path.relative(path.resolve(workspace), absolute)
+    if (relative.startsWith("..") || path.isAbsolute(relative)) return false
+    let digest: string
+    try {
+      digest = createHash("sha256").update(readFileSync(absolute)).digest("hex")
+    } catch {
+      return false
+    }
+    if (digest !== hashes[rel]) return false
+  }
+  return true
+}
+
 /** Supply reviewed project memories to the existing untrusted-context boundary. */
 export function createMemoryContextProvider(
   dataDir: string,
@@ -71,14 +103,20 @@ export function createMemoryContextProvider(
         encoding: "utf8",
         timeout: 5000,
       })
+      const branch = detectGitBranch(workspace)
       const identity = resolveRepoScope({
         root: workspace,
         ...(remote.status === 0 && remote.stdout.trim() ? { remote: remote.stdout.trim() } : {}),
+        ...(branch !== undefined ? { branch } : {}),
       })
       const parsed = readMemoryStore(memoryStorePath(dataDir))
       if (!parsed.ok) return []
-      const eligible = retrievableMemories(parsed.store, identity)
-      const keyword = searchMemories(parsed.store.memories, identity, prompt)
+      const eligible = retrievableMemories(parsed.store, identity).filter((memory) =>
+        memorySourceFresh(workspace, memory),
+      )
+      const keyword = searchMemories(parsed.store.memories, identity, prompt).filter((memory) =>
+        memorySourceFresh(workspace, memory),
+      )
       let semantic: readonly MemoryRecord[] = []
       try {
         semantic = await semanticRanker(prompt, eligible)
@@ -99,6 +137,48 @@ export function createMemoryContextProvider(
         trustZone: "context_provider",
         untrusted: true,
       }))
+    },
+    // BW-022 production wiring: completed runs feed successful-work extraction.
+    // Candidates land in the review queue stamped with the run's project
+    // identity — never directly in the store, never cross-project.
+    async recordCompletion(record) {
+      try {
+        const tools = (record.commands ?? []).map((c, i) => ({
+          callId: `cmd-${i}`,
+          name: "run_command",
+          target: c.command,
+          ok: c.exitCode === 0,
+          output: "",
+          ...(c.exitCode !== null && c.exitCode !== undefined ? { exitCode: c.exitCode } : {}),
+        }))
+        // R3-007/BW-022: successful-work extraction needs the completed
+        // run's verified commands as evidence — a completed run whose every
+        // command exited 0 yields one review-only procedure candidate.
+        // Failures stay on the distinct verified-failure queue path.
+        const completedCommands =
+          record.outcome === "completed" &&
+          (record.commands ?? []).length > 0 &&
+          (record.commands ?? []).every((c) => c.exitCode === 0)
+            ? (record.commands ?? []).map((c) => c.command)
+            : undefined
+        const candidates = extractMemoryCandidates({
+          tools,
+          ...(completedCommands !== undefined ? { completedCommands } : {}),
+        })
+        if (candidates.length === 0) return
+        const qFile = queuePath(dataDir)
+        const queue = readQueue(qFile)
+        const identity = resolveProjectIdentity(record.workspace)
+        writeQueue(
+          qFile,
+          enqueue(queue, candidates, new Date().toISOString(), {
+            projectKey: identity.key,
+            workspace: record.workspace,
+          }),
+        )
+      } catch {
+        // Extraction is best-effort; it must never disturb a completed run.
+      }
     },
   }
 }

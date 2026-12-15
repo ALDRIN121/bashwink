@@ -23,6 +23,13 @@ export const MEMORY_QUEUE_VERSION = 1
 export interface QueuedCandidate extends MemoryCandidate {
   readonly id: string
   readonly queuedAt: string
+  /**
+   * Project identity stamped at creation (recheck c0551da BW-023/029/071).
+   * Absent = legacy/ambiguous: quarantined from ordinary review and recall.
+   */
+  readonly projectKey?: string
+  /** Canonical workspace path at creation, for audit display. */
+  readonly workspace?: string
 }
 
 export interface MemoryQueue {
@@ -46,6 +53,14 @@ export interface ReviewContext {
   readonly approvedBy: string
   readonly evidence: readonly string[]
   readonly now?: string
+  /**
+   * R3-005 (round-1): project key the reviewer is acting for — MANDATORY.
+   * An omitted context must never silently disable ownership checks:
+   * candidates stamped with a different project (or unstamped legacy
+   * candidates) are skipped, never adopted, for every action including
+   * reject — batch review cannot reassign foreign failures.
+   */
+  readonly projectKey: string
 }
 
 export interface BatchResult {
@@ -54,11 +69,17 @@ export interface BatchResult {
   readonly accepted: readonly MemoryRecord[]
   readonly rejected: readonly string[]
   readonly skipped: readonly { readonly id: string; readonly reason: string }[]
+  /** BW-025: supersession/conflict audit events from every committed record. */
+  readonly auditEvents: readonly import("./memory.ts").MemoryAuditEvent[]
 }
 
-function candidateId(candidate: MemoryCandidate): string {
+function candidateId(candidate: MemoryCandidate, projectKey?: string): string {
+  // R3-005: deduplication is scoped by project — identical suggestions in two
+  // projects are independent candidates, not duplicates.
   return createHash("sha256")
-    .update(`${candidate.kind}\u0000${candidate.subject}\u0000${candidate.content}`)
+    .update(
+      `${projectKey ?? ""}\u0000${candidate.kind}\u0000${candidate.subject}\u0000${candidate.content}`,
+    )
     .digest("hex")
     .slice(0, 16)
 }
@@ -93,14 +114,22 @@ export function enqueue(
   queue: MemoryQueue,
   candidates: readonly MemoryCandidate[],
   now: string,
+  origin?: { readonly projectKey: string; readonly workspace: string },
 ): MemoryQueue {
   const seen = new Set(queue.candidates.map((candidate) => candidate.id))
   const added: QueuedCandidate[] = []
   for (const candidate of candidates) {
-    const id = candidateId(candidate)
+    const id = candidateId(candidate, origin?.projectKey)
     if (seen.has(id)) continue
     seen.add(id)
-    added.push({ ...candidate, id, queuedAt: now })
+    added.push({
+      ...candidate,
+      id,
+      queuedAt: now,
+      ...(origin !== undefined
+        ? { projectKey: origin.projectKey, workspace: origin.workspace }
+        : {}),
+    })
   }
   return { version: queue.version, candidates: [...queue.candidates, ...added] }
 }
@@ -109,7 +138,19 @@ export function editCandidate(
   queue: MemoryQueue,
   id: string,
   update: { readonly content?: string; readonly subject?: string },
+  ownership?: { readonly projectKey: string },
 ): MemoryQueue {
+  const target = queue.candidates.find((candidate) => candidate.id === id)
+  // R3-005: an edit mutates a project-owned record, so it passes the same
+  // ownership boundary as accept/reject. A caller that supplies no project
+  // identity is refused once the guard is requested; an absent stamp is
+  // quarantined exactly as in the review core.
+  if (ownership !== undefined) {
+    const project = ownership.projectKey?.trim() ?? ""
+    if (project === "" || target?.projectKey === undefined || target.projectKey !== project) {
+      throw new Error(`candidate '${id}' is not owned by this project`)
+    }
+  }
   return {
     version: queue.version,
     candidates: queue.candidates.map((candidate) =>
@@ -130,10 +171,45 @@ export function applyDecision(
   store: MemoryStore,
   decision: ReviewDecision,
   context: ReviewContext,
-): { queue: MemoryQueue; store: MemoryStore; record?: MemoryRecord; reason?: string } {
+): {
+  queue: MemoryQueue
+  store: MemoryStore
+  record?: MemoryRecord
+  reason?: string
+  auditEvents?: readonly import("./memory.ts").MemoryAuditEvent[]
+} {
   const candidate = queue.candidates.find((entry) => entry.id === decision.id)
   if (candidate === undefined) {
     return { queue, store, reason: `no candidate '${decision.id}' in the review queue` }
+  }
+  // Project boundary (defense in depth at the review core): a candidate whose
+  // stamped project differs from the review context — or with no stamp at
+  // all — can never be decided here, including rejection (R3-005).
+  // R3-005 (round-2): the check is RUNTIME, not just type-level. A context
+  // with an absent/blank projectKey and an unstamped candidate both being
+  // `undefined` must never compare equal and silently authorize a decision.
+  const reviewProject = typeof context.projectKey === "string" ? context.projectKey.trim() : ""
+  if (reviewProject === "") {
+    return {
+      queue,
+      store,
+      reason:
+        "review context has no project identity; refusing to decide a project-owned candidate",
+    }
+  }
+  if (candidate.projectKey === undefined || candidate.projectKey.trim() === "") {
+    return {
+      queue,
+      store,
+      reason: `candidate '${decision.id}' has no stamped project identity (quarantined)`,
+    }
+  }
+  if (candidate.projectKey !== reviewProject) {
+    return {
+      queue,
+      store,
+      reason: `candidate '${decision.id}' belongs to another project (or has no stamped project identity)`,
+    }
   }
   if (decision.action === "reject") {
     return {
@@ -164,11 +240,16 @@ export function applyDecision(
   let committed: ReturnType<typeof commitCandidate>
   try {
     committed = commitCandidate(store, effective, {
-      scope: context.scope,
+      // R3-005 (round-2): the destination scope is the CANDIDATE'S origin
+      // project, never a caller-supplied scope. An inconsistent
+      // projectKey/scope pair previously stored project A's candidate under
+      // project B; the review context can now only act for its own project.
+      scope: candidate.projectKey,
       provenance: context.provenance,
       approvedBy: context.approvedBy,
       evidence: context.evidence,
       ...(context.now === undefined ? {} : { now: context.now }),
+      ...(effective.expiresAt === undefined ? {} : { expiresAt: effective.expiresAt }),
     })
   } catch (error) {
     // A review decision that cannot satisfy the commit gate is reported, not thrown: batch review
@@ -182,6 +263,7 @@ export function applyDecision(
     },
     store: committed.store,
     record: committed.record,
+    auditEvents: committed.auditEvents,
   }
 }
 
@@ -197,18 +279,20 @@ export function reviewBatch(
   const accepted: MemoryRecord[] = []
   const rejected: string[] = []
   const skipped: { id: string; reason: string }[] = []
+  const auditEvents: import("./memory.ts").MemoryAuditEvent[] = []
 
   for (const decision of decisions) {
     const outcome = applyDecision(currentQueue, currentStore, decision, context)
     currentQueue = outcome.queue
     currentStore = outcome.store
+    if (outcome.auditEvents !== undefined) auditEvents.push(...outcome.auditEvents)
     if (outcome.record !== undefined) accepted.push(outcome.record)
     else if (decision.action === "reject" && outcome.reason === undefined)
       rejected.push(decision.id)
     else if (outcome.reason !== undefined) skipped.push({ id: decision.id, reason: outcome.reason })
   }
 
-  return { queue: currentQueue, store: currentStore, accepted, rejected, skipped }
+  return { queue: currentQueue, store: currentStore, accepted, rejected, skipped, auditEvents }
 }
 
 /** Remove a durable memory. It stops being retrievable immediately. */
@@ -216,9 +300,17 @@ export function deleteMemory(store: MemoryStore, id: string): MemoryStore {
   return { version: store.version, memories: store.memories.filter((memory) => memory.id !== id) }
 }
 
+/** R3-006: canonical UTC numeric expiry check. Unparseable expiries are expired. */
+export function expiryInFuture(expiresAt: string): boolean {
+  const t = Date.parse(expiresAt)
+  return !Number.isNaN(t) && t > Date.now()
+}
+
 /**
  * What retrieval is allowed to see: reviewed or trusted records for this scope. Unverified
- * (never reviewed) records and superseded copies never enter a prompt.
+ * (never reviewed) records, superseded copies, and contradicted records (BW-025: both
+ * sides of a live conflict) never enter a prompt. When the workspace branch is known
+ * (BW-068), records captured on a different branch are not recalled as current facts.
  */
 export function retrievableMemories(
   store: MemoryStore,
@@ -226,8 +318,25 @@ export function retrievableMemories(
 ): readonly MemoryRecord[] {
   return store.memories.filter(
     (memory) =>
+      // BW-025 expiry on the active JSON recall path: expired records never
+      // enter recall (enforced here, not assumed from the SQLite prototype).
+      // R3-006 (round-1): numeric canonical-UTC expiry compare — string
+      // comparison breaks on non-Z offsets. Unparseable = expired.
+      (memory.expiresAt === undefined || expiryInFuture(memory.expiresAt)) &&
       scopeMatches(memory.scope, identity) &&
       memory.superseded !== true &&
-      (memory.trust === "reviewed" || memory.trust === "trusted"),
+      memory.conflict !== true &&
+      (memory.trust === "reviewed" || memory.trust === "trusted") &&
+      branchAllowsRecall(memory, identity.branch),
   )
+}
+
+function branchAllowsRecall(
+  memory: MemoryRecord,
+  currentBranch: string | null | undefined,
+): boolean {
+  if (currentBranch === undefined || currentBranch === null) return true
+  const captured = memory.provenance.branch
+  if (captured === null || captured === undefined) return true
+  return captured === currentBranch
 }

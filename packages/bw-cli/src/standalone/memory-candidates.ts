@@ -36,6 +36,8 @@ export interface MemoryCandidate {
   readonly content: string
   readonly sources: readonly MemorySource[]
   readonly proposedAt: string
+  /** R3-006: an expiry proposed with the candidate survives review and commit. */
+  readonly expiresAt?: string
 }
 
 export interface ToolObservation {
@@ -49,8 +51,14 @@ export interface ToolObservation {
 }
 
 export interface ExtractionInput {
-  readonly assistantText?: string
   readonly tools?: readonly ToolObservation[]
+  readonly assistantText?: string
+  /**
+   * R3-007/BW-022: commands of a COMPLETED run (all exit 0). Successful work
+   * becomes one review-only procedure candidate whose sources are the actual
+   * commands — never trust, never store-direct.
+   */
+  readonly completedCommands?: readonly string[]
   readonly now?: string
 }
 
@@ -119,6 +127,22 @@ export function extractMemoryCandidates(input: ExtractionInput): MemoryCandidate
     })
   }
 
+  // R3-007/BW-022 successful-work extraction: a completed run's verified
+  // command sequence is a procedure candidate with real sources.
+  if (input.completedCommands !== undefined && input.completedCommands.length > 0) {
+    candidates.push({
+      kind: "command",
+      subject: "completed-run-procedure",
+      content: `Verified commands from a completed run: ${input.completedCommands.join("; ")}`,
+      sources: input.completedCommands.map((command) => ({
+        kind: "command" as const,
+        ref: command,
+        exitCode: 0,
+      })),
+      proposedAt: now,
+    })
+  }
+
   for (const tool of input.tools ?? []) {
     if (tool.ok) continue
     const line = firstLine(tool.output)
@@ -163,6 +187,8 @@ export interface CommitOptions {
   readonly approvedBy: string
   readonly evidence: readonly string[]
   readonly now?: string
+  /** R3-006: expiry carried from the reviewed candidate into the record. */
+  readonly expiresAt?: string
 }
 
 /**
@@ -175,7 +201,12 @@ export function commitCandidate(
   store: MemoryStore,
   candidate: MemoryCandidate,
   options: CommitOptions,
-): { readonly store: MemoryStore; readonly record: MemoryRecord; readonly conflict: boolean } {
+): {
+  readonly store: MemoryStore
+  readonly record: MemoryRecord
+  readonly conflict: boolean
+  readonly auditEvents: readonly import("./memory.ts").MemoryAuditEvent[]
+} {
   if (candidate.sources.length === 0) {
     throw new Error("candidate has no sources and cannot be committed")
   }
@@ -192,8 +223,11 @@ export function commitCandidate(
     content: candidate.content,
     provenance: options.provenance,
     ...(options.now === undefined ? {} : { now: options.now }),
+    ...(options.expiresAt === undefined && candidate.expiresAt === undefined
+      ? {}
+      : { expiresAt: options.expiresAt ?? candidate.expiresAt! }),
   })
   const reviewed = setMemoryTrust(added.store, added.record.id, "reviewed")
   const record = reviewed.memories.find((memory) => memory.id === added.record.id)!
-  return { store: reviewed, record, conflict: added.conflict }
+  return { store: reviewed, record, conflict: added.conflict, auditEvents: added.auditEvents }
 }

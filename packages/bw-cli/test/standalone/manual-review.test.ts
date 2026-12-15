@@ -37,6 +37,7 @@ function manualReview(overrides: Partial<ManualReviewRecord>): ManualReviewRecor
     reviewer: "qa-human",
     reviewedAt: "2026-12-13T12:00:00.000Z",
     verdict: "pass",
+    scope: "current",
     runId: "manual-test",
     ...overrides,
   }

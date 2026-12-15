@@ -416,3 +416,36 @@ The new prerequisites strengthen existing work without reassigning IDs or claimi
 ### 2026-12-13: criterion evidence, planning and Guardian policy implemented locally
 
 ADR-020 moves from proposed to implemented locally (darwin-arm64) for BW-092, BW-093 and BW-094; BW-030 remains in progress pending clean-machine qualification evidence. Manual reviews are trusted attributed observations bound to run, contract revision and final tree digest — never executed tests, never created by a model or the Guardian. The planner's approval is dispatch authority only while contract, contents and snapshot match, and never substitutes for the contract gate. Guardian policy is runtime-authoritative: the tool-free reviewer fires only on a policy `review` decision, can never grant beyond policy, and high risk always needs a fresh fingerprint-bound one-time decision. TestGuard findings and hard-blocked-from-auto command patterns force an explicit prompt (established semantics) rather than a silent refusal; only untrusted workspaces, ScopeFence/plan-scope violations, cumulative-budget exhaustion and exhausted hard budgets block without a prompt.
+
+### 2026-12-14: verifier-only enforcement in Phase 3 (BW-062/T062-01)
+
+The Phase 3 gate requires the verifier to prevent — not merely detect — modification of author
+evidence, the frozen baseline and pinned tests. Detection shipped first (preflight plus after-the-fact
+digest revalidation), and four review rounds held the gate open because digests establish that
+tampering happened, never that it could not.
+
+**Decision: option B — a narrowly scoped verifier backend under BW-030.** Comparisons run under a
+Seatbelt policy that denies writes to canonicalised protected paths. Reads stay permitted; the
+verifier must read both trees to compare them. Nothing here restricts network access, contains
+arbitrary programs, or isolates workers — BW-031 owns that in Phase 4, and this backend is not a
+substitute for it.
+
+Three premises were measured rather than assumed:
+
+- `/usr/bin/sandbox-exec` is deprecated but still enforces on this host. A deny profile blocks
+  direct writes, descendant writes, symlink indirection and unlink, while reads and unprotected
+  writes proceed normally.
+- A profile naming the wrong path fails **open**: the process exits 0 and writes freely. `/tmp` is a
+  symlink to `/private/tmp`, so the obvious policy is silently inert. Enforcement is therefore never
+  inferred from a profile file. `probeEnforcement` runs five checks, the last of which is a negative
+  control proving the probe notices an inert policy, and a hardcoded `enforced: true` fails the suite.
+- A non-zero exit is not evidence of denial: a broken launcher, usage error and timeout all exit
+  non-zero without enforcing. The probe's scripts self-report `DENIED`/`WROTE` and exit 0, so a
+  broken launcher reads as inconclusive rather than as protection. An earlier version of this probe
+  made exactly that mistake and a mutation test found it.
+
+**Support is limited and recorded as such.** Enforcement is proven on darwin-arm64 only. Linux
+(`bwrap`) is unverified and Windows has no in-box equivalent; both are to be reported unsupported
+rather than widened silently. Dependence on a deprecated launcher is accepted for the v0.2 gate with
+migration treated as a Phase 4 item, and a clean-machine run is still required before BW-062 can be
+called done. This decision does not authorize Phase 4.

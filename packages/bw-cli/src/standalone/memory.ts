@@ -12,6 +12,7 @@
  * that stops.
  */
 
+import { spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import path from "node:path"
@@ -28,6 +29,7 @@ export const MEMORY_KINDS = [
   "gotcha",
   "command",
   "test",
+  "verified-failure",
 ] as const
 
 export type MemoryKind = (typeof MEMORY_KINDS)[number]
@@ -69,6 +71,15 @@ export interface MemoryRecord {
   readonly superseded?: boolean
   /** Set on every record that disagrees with another live record of the same scope/kind/subject. */
   readonly conflict?: boolean
+  /**
+   * R3-006: revision of this record within its (scope, kind, subject) group.
+   * Legacy records without the field are revision 1. Conflicting and
+   * superseding writes get a fresh revision and a distinct id, so a trust,
+   * delete or supersession decision can never mutate two records at once.
+   */
+  readonly revision?: number
+  /** BW-025: optional expiry; expired records leave recall. Absent = no expiry. */
+  readonly expiresAt?: string
 }
 
 export interface MemoryStore {
@@ -81,6 +92,12 @@ export interface RepoIdentity {
   readonly remote?: string
   readonly root: string
   readonly aliases: readonly string[]
+  /**
+   * Current branch of the workspace at retrieval time (BW-068). When known,
+   * memories recorded on a different branch are not recalled as current code
+   * facts; they remain browsable via `memory list`.
+   */
+  readonly branch?: string | null
 }
 
 export type MemoryParseResult =
@@ -94,6 +111,12 @@ export interface NewMemoryInput {
   readonly content: string
   readonly provenance: MemoryProvenance
   readonly now?: string
+  /**
+   * R3-006: expiry survives creation. Accepted as any parseable instant and
+   * normalised to canonical UTC; an unparseable value is refused (never
+   * stored as indefinitely valid).
+   */
+  readonly expiresAt?: string
 }
 
 export interface AddMemoryResult {
@@ -101,6 +124,17 @@ export interface AddMemoryResult {
   readonly record: MemoryRecord
   /** True when this write revealed a disagreement; both records are marked. */
   readonly conflict: boolean
+  /** BW-025: audit events describing supersession/conflict outcomes of this write. */
+  readonly auditEvents: readonly MemoryAuditEvent[]
+}
+
+export interface MemoryAuditEvent {
+  /** BW-025 audit trail: what happened to which record, and when. */
+  readonly at: string
+  readonly kind: "superseded" | "conflict" | "added"
+  readonly subject: string
+  readonly memoryId: string
+  readonly detail?: string
 }
 
 // --- scope resolution -------------------------------------------------------------------------
@@ -160,6 +194,7 @@ export function resolveRepoScope(input: {
   readonly root: string
   readonly remote?: string
   readonly aliases?: readonly string[]
+  readonly branch?: string | null
 }): RepoIdentity {
   const remote = normalizeRemoteUrl(input.remote)
   const aliases = (input.aliases ?? [])
@@ -172,6 +207,7 @@ export function resolveRepoScope(input: {
     ...(remote === undefined ? {} : { remote }),
     root,
     aliases,
+    ...(input.branch !== undefined ? { branch: input.branch } : {}),
   }
 }
 
@@ -179,6 +215,26 @@ export function resolveRepoScope(input: {
 export function scopeMatches(recordScope: string, identity: RepoIdentity): boolean {
   if (recordScope === identity.key) return true
   return identity.aliases.some((alias) => recordScope === `repo:${alias}`)
+}
+
+/**
+ * R3-005: THE canonical project identity resolver. Every producer (task-loop
+ * failure queueing, provider completion extraction) and consumer (CLI review,
+ * recall, benchmark) MUST resolve identity through this one function so a
+ * Git-origin repository stamps and reviews under the same remote key.
+ * Plain directories fall back to the path key.
+ */
+export function resolveProjectIdentity(workspace: string): RepoIdentity {
+  const remote = spawnSync("git", ["remote", "get-url", "origin"], {
+    cwd: workspace,
+    encoding: "utf8",
+    timeout: 5000,
+  })
+  const value = remote.status === 0 && typeof remote.stdout === "string" ? remote.stdout.trim() : ""
+  return resolveRepoScope({
+    root: workspace,
+    ...(value !== "" ? { remote: value } : {}),
+  })
 }
 
 // --- store ------------------------------------------------------------------------------------
@@ -352,6 +408,26 @@ export function parseMemoryStore(
       updatedAt: asString(record["updatedAt"], createdAt),
       ...(record["superseded"] === true ? { superseded: true } : {}),
       ...(record["conflict"] === true ? { conflict: true } : {}),
+      // R3-006: revision identity survives persistence. Legacy records are
+      // revision 1; a malformed value is normalized to 1 rather than dropped.
+      ...(typeof record["revision"] === "number" &&
+      Number.isInteger(record["revision"]) &&
+      record["revision"] > 0
+        ? { revision: record["revision"] }
+        : {}),
+      // R3-006 (round-1): expiry must survive persistence AND compare
+      // canonically. Valid expiries normalize to canonical UTC ISO; a
+      // malformed expiry can never become indefinitely valid — it is
+      // normalized to already-expired.
+      ...(record["expiresAt"] !== undefined
+        ? {
+            expiresAt:
+              typeof record["expiresAt"] === "string" &&
+              !Number.isNaN(Date.parse(record["expiresAt"]))
+                ? new Date(record["expiresAt"]).toISOString()
+                : "1970-01-01T00:00:00.000Z",
+          }
+        : {}),
     })
   }
 
@@ -409,9 +485,25 @@ export function addMemory(store: MemoryStore, input: NewMemoryInput): AddMemoryR
   const existing = liveFor(store, input.scope, input.kind, input.subject)
   const conflicts = existing.filter((memory) => memory.content.trim() !== input.content.trim())
   const supersedable = existing.filter((memory) => memory.content.trim() === input.content.trim())
-
+  // R3-006: a write that leaves a prior record in the store gets its own
+  // revision identity. Reusing the subject's base id for both records made a
+  // trust/delete decision mutate two records at once (independently
+  // reproduced), so revision > 1 appends a stable suffix to the id.
+  const revision =
+    Math.max(
+      0,
+      ...store.memories
+        .filter(
+          (memory) =>
+            memory.scope === input.scope &&
+            memory.kind === input.kind &&
+            memory.subject === input.subject,
+        )
+        .map((memory) => memory.revision ?? 1),
+    ) + 1
+  const baseId = stableId(input.scope, input.kind, input.subject)
   const record: MemoryRecord = {
-    id: stableId(input.scope, input.kind, input.subject),
+    id: revision === 1 ? baseId : `${baseId}-r${revision}`,
     kind: input.kind,
     scope: input.scope,
     subject: input.subject,
@@ -420,7 +512,15 @@ export function addMemory(store: MemoryStore, input: NewMemoryInput): AddMemoryR
     trust: "unverified",
     createdAt: now,
     updatedAt: now,
+    ...(revision === 1 ? {} : { revision }),
     ...(conflicts.length > 0 ? { conflict: true } : {}),
+    ...(input.expiresAt !== undefined
+      ? {
+          expiresAt: Number.isNaN(Date.parse(input.expiresAt))
+            ? "1970-01-01T00:00:00.000Z"
+            : new Date(input.expiresAt).toISOString(),
+        }
+      : {}),
   }
 
   const memories = store.memories.map((memory) =>
@@ -431,10 +531,64 @@ export function addMemory(store: MemoryStore, input: NewMemoryInput): AddMemoryR
         : memory,
   )
 
+  // BW-025: record supersession/conflict decisions in an audit trail so a
+  // reviewer can see why an entry stopped (or failed) to be preferred.
+  const auditEvents: MemoryAuditEvent[] = [
+    { at: now, kind: "added", subject: input.subject, memoryId: record.id },
+    ...supersedable.map((candidate) => ({
+      at: now,
+      kind: "superseded" as const,
+      subject: input.subject,
+      memoryId: candidate.id,
+      detail: `superseded by ${record.id} (identical content)`,
+    })),
+    ...conflicts.map((candidate) => ({
+      at: now,
+      kind: "conflict" as const,
+      subject: input.subject,
+      memoryId: candidate.id,
+      detail: `contradicted by ${record.id} (different content); neither side is preferred`,
+    })),
+  ]
+
   return {
     store: { version: store.version, memories: [...memories, record] },
     record,
     conflict: conflicts.length > 0,
+    auditEvents,
+  }
+}
+
+/**
+ * BW-071: promote an observed failure into retrievable memory ONLY when it is
+ * verified — a sealed failing check on the run's final tree. Assistant guesses
+ * about failures (unverified trust, no failing evidence) can never promote:
+ * the gate requires an evidence reference and a failing-check digest, and the
+ * resulting record enters the candidate flow as `unverified` trust like every
+ * other memory; review still decides retrievability.
+ */
+export function verifiedFailureMemory(input: {
+  readonly scope: string
+  readonly subject: string
+  readonly content: string
+  readonly checkDigest: string
+  readonly evidenceRef: string
+  readonly provenance: MemoryProvenance
+  readonly now?: string
+}): NewMemoryInput {
+  if (!/^[a-f0-9]{64}$/.test(input.checkDigest)) {
+    throw new Error("verified-failure memory requires a 64-hex failing-check digest")
+  }
+  if (input.evidenceRef.trim() === "") {
+    throw new Error("verified-failure memory requires an evidence reference")
+  }
+  return {
+    kind: "verified-failure",
+    scope: input.scope,
+    subject: input.subject,
+    content: `${input.content} [evidence: ${input.evidenceRef}, check: ${input.checkDigest.slice(0, 12)}]`,
+    provenance: input.provenance,
+    ...(input.now !== undefined ? { now: input.now } : {}),
   }
 }
 

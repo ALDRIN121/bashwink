@@ -5,7 +5,19 @@
  * communicates with `runTask` through plain `TaskInput`, `ApprovalRequest`, and `TaskEvent`s.
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { spawnSync } from "node:child_process"
+import { createHash } from "node:crypto"
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
+import os, { tmpdir } from "node:os"
 import path from "node:path"
 import { createInterface, type Interface as ReadlineInterface } from "node:readline/promises"
 import { ensurePaths } from "../paths.ts"
@@ -32,6 +44,17 @@ import {
   renderContractSummary,
   reviseActiveContract,
 } from "./contract-store.ts"
+import { renderActionCard } from "./action-card.ts"
+import { buildImpactMap } from "./impact-map.ts"
+import { buildReviewPack, renderReviewPack } from "./review-pack.ts"
+import { captureWorkspaceTreeDigest } from "./workspace-digest.ts"
+import { PersistentDebugLedger } from "./phase4-audit.ts"
+import {
+  freezeVerificationSnapshot,
+  parseVerificationSnapshot,
+  runIndependentVerification,
+} from "./verifier.ts"
+import { compareVerificationTrees } from "./verification-plan.ts"
 import {
   attachManualReviews,
   exportProofBundle,
@@ -56,6 +79,8 @@ import {
   isValidPermissionMode,
   isWorkspaceTrusted,
   loadRunRecord,
+  listRunRecords,
+  evidencePrefixDigestAt,
   loadWorkspacePermissions,
   nextPermissionMode,
   purgeExpiredArtifacts,
@@ -67,6 +92,8 @@ import {
 } from "./security.ts"
 import { runMemoryCommand } from "./memory-cli.ts"
 import { createMemoryEngine } from "./memory-engine.ts"
+import { PHASE4_COMMANDS, runPhase4Command } from "./phase4-cli.ts"
+import type { ParentGrant } from "./coordinator.ts"
 import {
   appendPromptHistory,
   appendTurnToSession,
@@ -93,14 +120,24 @@ import {
   type ApprovalRequest,
 } from "./task-loop.ts"
 import { captureWorkspaceBaseline } from "./baseline.ts"
+import {
+  buildCheckPlan,
+  registerGeneratedCheck,
+  verifyCheckPlan,
+  type CheckPlan,
+} from "./check-plan.ts"
 import { complete as providerComplete } from "./provider.ts"
 import {
   approvePlanForContract,
   draftPlan,
   loadPlan,
+  loadPlanApproval,
+  loadPlanRejection,
   planScopePaths,
+  rejectPlanForContract,
   renderPlanSummary,
   savePlanDraft,
+  verifyPlanForContract,
   type PlanDraft,
 } from "./planner.ts"
 import { PROVIDER_CATALOG, findProviderPreset, type ProviderPreset } from "./provider-catalog.ts"
@@ -175,7 +212,7 @@ import type {
   ToolDispatchResult,
 } from "./types.ts"
 
-export const STANDALONE_VERSION = "0.2.0-alpha.3"
+export const STANDALONE_VERSION = "0.2.0-alpha.4"
 
 /** Strip ANSI escape sequences and unsafe control characters from untrusted model/file/command text. */
 export function sanitizeTerminalText(text: string): string {
@@ -561,6 +598,7 @@ export function renderHelp(configDir: string, dataDir: string): string {
     "                           Review and manage Memory Engine project notes",
     "  bashwink contract new|show|approve|reject|edit|revise|status",
     "  bashwink proof show [runId] | proof verify [file|runId]",
+    "  bashwink proof verify-confined --base <dir> --candidate <dir> --test <path>",
     "  bashwink --require-contract --max-requests <n> --max-tokens <n> --max-time-ms <ms>",
     "  bashwink --version       Print version",
     "  bashwink --help          Print this help",
@@ -2356,12 +2394,12 @@ function handleContractCli(
   return 2
 }
 
-function handleProofCli(
+async function handleProofCli(
   subArgs: readonly string[],
   cwd: string,
   dataDir: string,
   io: TerminalIO,
-): number {
+): Promise<number> {
   const action = subArgs[0] ?? "show"
   const target = subArgs[1]
   if (action === "show") {
@@ -2387,6 +2425,91 @@ function handleProofCli(
     }
     io.write(`${renderProofSummary(syntheticResult)}\n`)
     return 0
+  }
+
+  if (action === "verify-confined") {
+    // BW-062/T062-01: exercise the verifier-only restriction through the installed CLI.
+    //
+    //   bashwink proof verify-confined --base <dir> --candidate <dir> --test <path>
+    //                                  [--protect <path>]... [--command <exe> [args...]]
+    //
+    // Prints one JSON record: host, revision, policy identity, the five enforcement checks, the
+    // comparison classification and both exit codes. Exits 0 only when enforcement was demonstrated
+    // AND the comparison classified `fixed`. Anything else is a non-zero exit with the reason, so a
+    // caller cannot mistake an unenforced run for a passing one.
+    const readFlag = (flag: string): string | undefined => {
+      const idx = subArgs.indexOf(flag)
+      return idx === -1 ? undefined : subArgs[idx + 1]
+    }
+    const readRepeated = (flag: string): string[] => {
+      const out: string[] = []
+      for (let i = 0; i < subArgs.length; i += 1) {
+        if (subArgs[i] === flag && subArgs[i + 1] !== undefined) out.push(subArgs[i + 1]!)
+      }
+      return out
+    }
+    const baseDir = readFlag("--base")
+    const candidateDir = readFlag("--candidate")
+    const testPath = readFlag("--test")
+    if (!baseDir || !candidateDir || !testPath) {
+      io.writeError(
+        "usage: bashwink proof verify-confined --base <dir> --candidate <dir> --test <path> [--protect <path>]... [--command <exe> [args...]]\n",
+      )
+      return 2
+    }
+    const cmdIdx = subArgs.indexOf("--command")
+    const command = cmdIdx !== -1 ? subArgs.slice(cmdIdx + 1) : [process.execPath, testPath]
+    const scratchDir = mkdtempSync(path.join(tmpdir(), "bw-verify-confined-"))
+    const record: Record<string, unknown> = {
+      command: "proof verify-confined",
+      revision: (() => {
+        const r = spawnSync("git", ["rev-parse", "HEAD"], { cwd, encoding: "utf8" })
+        return r.status === 0 ? r.stdout.trim() : "unknown"
+      })(),
+      executable: process.argv[1] ?? "unknown",
+      os: { platform: process.platform, arch: process.arch, release: os.release() },
+      testPath,
+      baseDir: path.resolve(cwd, baseDir),
+      candidateDir: path.resolve(cwd, candidateDir),
+    }
+    try {
+      // Protected by default: the author's test file in both trees. `--protect` adds more.
+      const protectedTargets = [
+        path.join(path.resolve(cwd, baseDir), testPath),
+        path.join(path.resolve(cwd, candidateDir), testPath),
+        ...readRepeated("--protect").map((t) => path.resolve(cwd, t)),
+      ]
+      const comparison = await compareVerificationTrees({
+        testPath,
+        command,
+        // R4-020: bounded repeats through the operator-confined path too.
+        candidateRepeats: 2,
+        baseDir: path.resolve(cwd, baseDir),
+        candidateDir: path.resolve(cwd, candidateDir),
+        authority: {
+          actor: "proof-verify-confined",
+          baseDir: path.resolve(cwd, baseDir),
+          candidateDir: path.resolve(cwd, candidateDir),
+        },
+        confinement: { protectedTargets, scratchDir },
+      })
+      record.comparison = comparison
+      const enforced =
+        comparison.classification === "fixed" &&
+        comparison.base.executionUncertain === false &&
+        comparison.candidate.executionUncertain === false
+      record.accepted = enforced && comparison.classification === "fixed"
+      io.write(`${JSON.stringify(record, null, 2)}\n`)
+      if (comparison.classification !== "fixed") {
+        io.writeError(
+          `confined comparison did not establish a red-to-green fix (${comparison.classification}); T062-01 not satisfied\n`,
+        )
+        return 1
+      }
+      return 0
+    } finally {
+      rmSync(scratchDir, { recursive: true, force: true })
+    }
   }
 
   if (action === "review") {
@@ -2434,8 +2557,31 @@ function handleProofCli(
       return 1
     }
     const evidenceDir = path.dirname(run.proofPack.evidenceFile)
+    // Audit BW-092 recheck: require an intact original seal before attaching ANY
+    // manual review — including reviews onto unverified receipts. A tampered or
+    // superseded receipt must never gain an attributed observation.
+    const originalCheck = verifyProofPack(run.proofPack)
+    if (!originalCheck.ok) {
+      io.writeError(
+        `Run '${runId}' proof does not verify (${originalCheck.issues[0] ?? "unknown issue"}); refusing to attach a manual review.\n`,
+      )
+      return 1
+    }
     const recorder = createStandaloneRecorder(evidenceDir, run.runId)
     const reviewedAt = new Date().toISOString()
+    // Audit BW-092: the review attests to the bytes the reviewer actually sees now.
+    // Compare the live tree digest with the run's sealed final digest. A match is a
+    // current-tree review that may support verification; a mismatch (or an
+    // incomputable digest) is recorded as historical-only and can never upgrade.
+    // The original seal is also re-verified before anything is attached.
+    const sealedDigest = run.proofPack.binding.finalTreeDigest
+    const liveDigest = captureWorkspaceTreeDigest(canonicalWorkspace(cwd))
+    const scope: "current" | "historical" =
+      sealedDigest !== undefined &&
+      liveDigest.digest !== undefined &&
+      liveDigest.digest === sealedDigest
+        ? "current"
+        : "historical"
     const draft: ManualReviewRecord = {
       criterionId,
       contractId: contract.id,
@@ -2445,6 +2591,7 @@ function handleProofCli(
       verdict: verdictRaw,
       ...(note !== undefined && note.trim() !== "" ? { note: note.trim() } : {}),
       runId: run.runId,
+      scope,
       ...(run.proofPack.binding.finalTreeDigest
         ? { finalTreeDigest: run.proofPack.binding.finalTreeDigest }
         : {}),
@@ -2475,14 +2622,24 @@ function handleProofCli(
     const stillUnmet = attached.criteria.some(
       (c) => c.required && (c.status === "failed" || c.status === "not_run"),
     )
+    // Recheck2 BW-064: the governor gates reviewed upgrades exactly as it
+    // gates initial claims. Governor blockers survive in unverifiedReasons
+    // via attachManualReviews; an upgrade requires them absent.
+    const governorBlocks = attached.unverifiedReasons.some((r) => /governor/i.test(r))
     const upgraded =
       verdictRaw === "pass" &&
+      scope === "current" &&
       !stillUnmet &&
+      !governorBlocks &&
       !attached.checks.some((c) => c.status === "failed" && !c.superseded && !c.exploratory) &&
       attached.testIntegrity.length === 0 &&
       attached.evidenceChainOk &&
       !attached.baseline?.partial &&
       !attached.unobservableMutations
+    const historicalReason =
+      scope === "historical"
+        ? `Manual review for '${criterionId}' is historical: the workspace changed after the run, so it attests to the run's final tree only and cannot verify the current bytes.`
+        : undefined
     const candidate: ProofPackManifest = {
       ...attached,
       verified: upgraded,
@@ -2491,7 +2648,11 @@ function handleProofCli(
         : attached.claimStatus === "verified"
           ? "done_unverified"
           : attached.claimStatus,
-      unverifiedReasons: upgraded ? [] : reasons,
+      unverifiedReasons: upgraded
+        ? []
+        : historicalReason
+          ? [...reasons, historicalReason]
+          : reasons,
     }
     const digest = proofBindingDigest(candidate, contract, run.proofPack.binding.finalTreeDigest)
     const anchor = recorder.recordTool(
@@ -2559,7 +2720,495 @@ function handleProofCli(
     return 0
   }
 
-  io.writeError(`Unknown proof subcommand '${action}'. Use: show, verify, review.\n`)
+  if (action === "review-pack") {
+    // BW-065 production surface: navigable explanation of a run. Links every
+    // claim to its evidence or marks it unverified; folds in the latest
+    // independent verdict (if any) and ImpactMap impacted tests.
+    const run = loadRunRecord(dataDir, target)
+    if (!run?.proofPack) {
+      io.writeError(target ? `Run '${target}' not found.\n` : "No recorded runs found.\n")
+      return 1
+    }
+    // Recheck c0551da BW-065: attach ONLY a report bound to this run's
+    // workspace, contract revision, and evidence digest. Latest-by-date is
+    // forbidden — another project's newer report must show as unknown.
+    let verifierReport
+    try {
+      const reportsDir = path.join(dataDir, "verifier-reports")
+      const bound = run.proofPack.binding?.contract
+      const runWorkspace = run.proofPack.workspace ?? run.workspace
+      const runFinalTree = run.proofPack.binding?.finalTreeDigest
+      if (existsSync(reportsDir)) {
+        const candidates = readdirSync(reportsDir)
+          .filter((f) => f.endsWith(".json"))
+          .sort()
+          .reverse()
+        for (const file of candidates) {
+          let parsed
+          try {
+            parsed = JSON.parse(readFileSync(path.join(reportsDir, file), "utf8"))
+          } catch {
+            continue
+          }
+          const b = parsed?.binding
+          if (parsed?.independent !== true || b === undefined) continue
+          // R3-004: a report attaches ONLY to the exact run it judged — same
+          // runId, same candidate final-tree digest, same sealed evidence
+          // range. Workspace+contract+whole-file digest is not enough: a
+          // later edit must never retroactively pass an earlier failing run.
+          const runBindingOk =
+            b.runId !== undefined &&
+            b.runId === run.runId &&
+            runFinalTree !== undefined &&
+            b.candidateDigest === runFinalTree &&
+            run.evidenceRange !== undefined &&
+            b.evidenceEntries === run.evidenceRange.entries &&
+            b.evidencePrefixDigest === run.evidenceRange.prefixDigest
+          if (
+            runBindingOk &&
+            runWorkspace !== undefined &&
+            path.resolve(b.workspace) === path.resolve(runWorkspace) &&
+            bound !== undefined &&
+            b.contractId === bound.id &&
+            b.contractRevision === bound.revision
+          ) {
+            verifierReport = parsed
+            break
+          }
+        }
+      }
+    } catch {
+      verifierReport = undefined
+    }
+    const pack = buildReviewPack(run.proofPack, verifierReport)
+    io.write(`${renderReviewPack(pack)}\n`)
+    if (verifierReport === undefined) {
+      io.write(
+        "Independent verification: unknown (no report bound to this run's workspace, contract revision, and evidence)\n",
+      )
+    }
+    try {
+      const runWorkspace = run.proofPack.workspace ?? run.workspace
+      if (
+        runWorkspace !== undefined &&
+        path.resolve(canonicalWorkspace(cwd)) === path.resolve(runWorkspace)
+      ) {
+        const impact = buildImpactMap(canonicalWorkspace(cwd), run.changedFiles ?? [])
+        if (impact.entries.length > 0) {
+          io.write("\nImpactMap:\n")
+          for (const entry of impact.entries) {
+            io.write(
+              `  ${entry.file}: dependents=${entry.dependents.length} impactedTests=${entry.impactedTests.join(", ") || "none"}\n`,
+            )
+          }
+          io.write(`  note: ${impact.note}\n`)
+        }
+      } else {
+        io.write("ImpactMap: unavailable (current directory is not the reviewed run's workspace)\n")
+      }
+    } catch {
+      io.write("ImpactMap: unavailable (could not be established for the reviewed tree)\n")
+    }
+    return 0
+  }
+
+  if (action === "check-plan") {
+    // BW-095 production path: plan every bound criterion into an executable
+    // check, optionally bind a generated test the executor authored through a
+    // reviewed edit, and revalidate the pins against this tree.
+    const flag = (name: string): string | undefined => {
+      const idx = subArgs.indexOf(name)
+      if (idx >= 0 && subArgs[idx + 1] !== undefined) return subArgs[idx + 1]
+      const eq = subArgs.find((a) => a.startsWith(`${name}=`))
+      return eq === undefined ? undefined : eq.slice(name.length + 1)
+    }
+    let contract
+    try {
+      contract = loadActiveContract(dataDir, canonicalWorkspace(cwd))
+    } catch (err) {
+      io.writeError(`${err instanceof Error ? err.message : String(err)}\n`)
+      return 1
+    }
+    if (!contract) {
+      io.writeError("No active contract for this workspace; a check plan needs one.\n")
+      return 1
+    }
+    const baselinePath = flag("--baseline")
+    let frozen: Record<string, string> | undefined
+    if (baselinePath !== undefined) {
+      try {
+        const parsed = JSON.parse(readFileSync(path.resolve(cwd, baselinePath), "utf8")) as {
+          files?: Record<string, string>
+          protectedTestHashes?: Record<string, string>
+        }
+        frozen =
+          parsed.files !== undefined && Object.keys(parsed.files).length > 0
+            ? parsed.files
+            : parsed.protectedTestHashes
+      } catch {
+        io.writeError(`baseline '${baselinePath}' is not valid JSON.\n`)
+        return 2
+      }
+    }
+    let plan: CheckPlan = buildCheckPlan({
+      contract,
+      treeDir: cwd,
+      ...(frozen === undefined ? {} : { frozen }),
+    })
+    const generated = flag("--generated")
+    if (generated !== undefined) {
+      const eq = generated.indexOf("=")
+      if (eq <= 0) {
+        io.writeError("--generated expects <criterionId>=<test-path>.\n")
+        return 2
+      }
+      const criterionId = generated.slice(0, eq)
+      const rel = generated.slice(eq + 1)
+      const full = path.resolve(cwd, rel)
+      if (!existsSync(full)) {
+        io.writeError(`generated test '${rel}' does not exist; author it first.\n`)
+        return 2
+      }
+      plan = registerGeneratedCheck(plan, {
+        criterionId,
+        path: rel,
+        content: readFileSync(full, "utf8"),
+        command: ["node", "--test", rel],
+      })
+    }
+    const drift = verifyCheckPlan(plan, cwd)
+    const outPath = flag("--out")
+    if (outPath !== undefined) {
+      const target = path.resolve(cwd, outPath)
+      mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 })
+      writeFileSync(target, `${JSON.stringify(plan, null, 2)}\n`, { mode: 0o600, encoding: "utf8" })
+    }
+    io.write(
+      `Check plan: contract=${plan.contractId}r${plan.contractRevision} checks=${plan.checks.length} missing=${plan.missing.length}${outPath === undefined ? "" : ` out=${outPath}`}\n`,
+    )
+    for (const check of plan.checks) {
+      io.write(
+        `  ${check.criterionId} [${check.provenance}] ${check.checkId} testHash=${check.testHash.slice(0, 12)}\n`,
+      )
+    }
+    for (const finding of drift.findings) io.write(`  finding: ${finding}\n`)
+    if (plan.missing.length > 0) return 2
+    return drift.ok ? 0 : 1
+  }
+
+  if (action === "freeze") {
+    // BW-095 supported freeze path: write the snapshot the verifier accepts,
+    // refusing to omit any declared file it cannot read.
+    const flag = (name: string): string | undefined => {
+      const idx = subArgs.indexOf(name)
+      if (idx >= 0 && subArgs[idx + 1] !== undefined) return subArgs[idx + 1]
+      const eq = subArgs.find((a) => a.startsWith(`${name}=`))
+      return eq === undefined ? undefined : eq.slice(name.length + 1)
+    }
+    const target = flag("--baseline")
+    if (target === undefined) {
+      io.writeError(
+        "Usage: bashwink proof freeze <dir> --baseline <out> --files a,b [--protected c]\n",
+      )
+      return 2
+    }
+    const dir =
+      subArgs[1] !== undefined && !subArgs[1].startsWith("--")
+        ? path.resolve(cwd, subArgs[1])
+        : path.resolve(cwd, ".")
+    const files = (flag("--files") ?? "")
+      .split(",")
+      .map((f) => f.trim())
+      .filter(Boolean)
+    if (files.length === 0) {
+      io.writeError("proof freeze requires --files <comma-separated paths>.\n")
+      return 2
+    }
+    const protectedPaths = (flag("--protected") ?? "")
+      .split(",")
+      .map((f) => f.trim())
+      .filter(Boolean)
+    const out = path.resolve(cwd, target)
+    const frozenRoot = path.resolve(dir)
+    // Canonicalize through existing filesystem ancestors so symlink aliases resolving inside the
+    // frozen tree are refused, not just lexical paths.
+    const canonicalJoin = (targetPath: string): string => {
+      let current = targetPath
+      const suffix: string[] = []
+      while (!existsSync(current)) {
+        const parent = path.dirname(current)
+        if (parent === current) break
+        suffix.unshift(path.basename(current))
+        current = parent
+      }
+      let resolved = current
+      try {
+        resolved = realpathSync(current)
+      } catch {
+        /* keep lexical */
+      }
+      return path.join(resolved, ...suffix)
+    }
+    const canonicalOut = canonicalJoin(out)
+    const canonicalRoot = canonicalJoin(frozenRoot)
+    const outRelative = path.relative(canonicalRoot, canonicalOut)
+    const outSegments = outRelative === "" ? [] : outRelative.split(path.sep)
+    const insideFrozenTree =
+      outRelative === "" || (outSegments[0] !== ".." && !path.isAbsolute(outRelative))
+    if (insideFrozenTree) {
+      io.writeError(
+        "proof freeze refused: --baseline output is inside the frozen tree; writing it would invalidate the captured treeDigest.\n",
+      )
+      return 2
+    }
+    const roleFlags: string[] = []
+    for (let i = 0; i < subArgs.length; i += 1) {
+      const arg = subArgs[i]!
+      if (arg.startsWith("--role=")) roleFlags.push(arg.slice("--role=".length))
+      else if (arg === "--role") {
+        if (subArgs[i + 1] === undefined) {
+          io.writeError("proof freeze --role expects a <path>=<role> value.\n")
+          return 2
+        }
+        roleFlags.push(subArgs[i + 1]!)
+      }
+    }
+    const roles: Record<string, string> = {}
+    for (const raw of roleFlags) {
+      const eq = raw.indexOf("=")
+      if (eq <= 0) {
+        io.writeError("proof freeze --role expects <path>=<role>.\n")
+        return 2
+      }
+      const rel = raw.slice(0, eq)
+      const role = raw.slice(eq + 1)
+      if (roles[rel] !== undefined && roles[rel] !== role) {
+        io.writeError(
+          `proof freeze conflicting roles for '${rel}': '${roles[rel]}' and '${role}'.\n`,
+        )
+        return 2
+      }
+      if (roles[rel] !== undefined && roles[rel] === role) {
+        io.writeError(`proof freeze duplicate role declaration for '${rel}'.\n`)
+        return 2
+      }
+      roles[rel] = role
+    }
+    // Also accept the space-separated form `--role path=role` already handled above when the
+    // equals form is absent; validate every declared role before freezing.
+    const validRoles = new Set([
+      "test",
+      "assertion-helper",
+      "fixture",
+      "runner-config",
+      "implementation",
+    ])
+    for (const [rel, role] of Object.entries(roles)) {
+      if (!validRoles.has(role)) {
+        io.writeError(`proof freeze role for '${rel}' is not a valid verification role: ${role}\\n`)
+        return 2
+      }
+      if (!files.includes(rel)) {
+        io.writeError(`proof freeze role declared for '${rel}', which is not in --files.\\n`)
+        return 2
+      }
+    }
+    try {
+      const snapshot = freezeVerificationSnapshot(
+        dir,
+        files,
+        protectedPaths,
+        roles as Record<string, never>,
+      )
+      const problems = parseVerificationSnapshot(snapshot).problems
+      if (problems.length > 0) {
+        io.writeError(
+          `proof freeze refused to write an invalid snapshot: ${problems.join("; ")}\\n`,
+        )
+        return 2
+      }
+      mkdirSync(path.dirname(out), { recursive: true, mode: 0o700 })
+      writeFileSync(out, `${JSON.stringify(snapshot, null, 2)}\n`, {
+        mode: 0o600,
+        encoding: "utf8",
+      })
+      io.write(
+        `Frozen ${Object.keys(snapshot.files).length} file(s) from ${dir} to ${target} (protected=${snapshot.protected.length}).\n`,
+      )
+      return 0
+    } catch (err) {
+      io.writeError(`${err instanceof Error ? err.message : String(err)}\n`)
+      return 2
+    }
+  }
+
+  if (action === "independent") {
+    // BW-062/063: `proof independent <baseDir> [--baseline <file>] [--candidate <dir>]`
+    // runs the independent checker: it executes BW-095 red/green comparisons
+    // itself (separate budget/evidence) against the active contract, then
+    // judges. baseDir is the frozen baseline tree; candidate defaults to cwd.
+    const baseDir = target
+    const readFlag = (flag: string): string | undefined => {
+      const idx = subArgs.indexOf(flag)
+      if (idx >= 0 && subArgs[idx + 1] !== undefined) return subArgs[idx + 1]
+      const eq = subArgs.find((a) => a.startsWith(`${flag}=`))
+      return eq === undefined ? undefined : eq.slice(flag.length + 1)
+    }
+    if (!baseDir) {
+      io.writeError(
+        "Usage: bashwink proof independent <baseDir> [--baseline <file>] [--candidate <dir>]\n",
+      )
+      return 2
+    }
+    let contract
+    try {
+      contract = loadActiveContract(dataDir, canonicalWorkspace(cwd))
+    } catch (err) {
+      io.writeError(`${err instanceof Error ? err.message : String(err)}\n`)
+      return 1
+    }
+    if (!contract) {
+      io.writeError(
+        "No active approved contract for this workspace; independent verification needs one.\n",
+      )
+      return 1
+    }
+    // Recheck2: a draft contract cannot authorize verification execution.
+    if (contract.approval !== "approved") {
+      io.writeError(
+        `Active contract ${contract.id} r${contract.revision} is ${contract.approval}, not approved; refusing to run independent verification.\n`,
+      )
+      return 3
+    }
+    const candidateDir = path.resolve(cwd, readFlag("--candidate") ?? cwd)
+    const baselineFile = readFlag("--baseline")
+    const checkPlanFile = readFlag("--check-plan")
+    let checkPlan: CheckPlan | undefined
+    if (checkPlanFile !== undefined) {
+      try {
+        checkPlan = JSON.parse(readFileSync(path.resolve(cwd, checkPlanFile), "utf8")) as CheckPlan
+      } catch {
+        io.writeError(`check plan '${checkPlanFile}' is not valid JSON.\n`)
+        return 2
+      }
+    }
+    const verifierDir = path.join(dataDir, "verifier-reports")
+    // R3-004: bind the verification to ONE recorded run of the candidate
+    // workspace under the active contract, on the candidate's CURRENT final
+    // tree, with that run's sealed evidence range. No matching run → the
+    // report is written unbound (it can never attach to a ReviewPack) and
+    // the verdict cannot pass on unrelated shared evidence.
+    const candidateDigestNow = captureWorkspaceTreeDigest(candidateDir).digest
+    // R3-004 (round-3): the bound run must carry a SEALED proof whose manifest
+    // demonstrably validates against the live evidence chain — a marker field
+    // by name is not attribution. Multiple valid matches are ambiguous and are
+    // refused unless the caller names the run explicitly with --run.
+    const verifyRunSeal = (
+      r: (typeof runRecords)[number],
+    ): { ok: true; digest: string } | { ok: false; reason: string } => {
+      if (r.proofPack === undefined)
+        return { ok: false, reason: `run '${r.runId}' has no sealed proof` }
+      if (r.evidenceRange === undefined)
+        return { ok: false, reason: `run '${r.runId}' sealed no evidence range` }
+      const seal = verifyProofPack(r.proofPack)
+      if (!seal.ok) {
+        return {
+          ok: false,
+          reason: `run '${r.runId}' proof does not validate: ${seal.issues[0] ?? "unknown"}`,
+        }
+      }
+      const binding = r.proofPack.binding
+      if (binding?.finalTreeDigest === undefined) {
+        return { ok: false, reason: `run '${r.runId}' proof has no final tree digest` }
+      }
+      if (
+        binding.contract?.id !== contract.id ||
+        binding.contract?.revision !== contract.revision
+      ) {
+        return { ok: false, reason: `run '${r.runId}' proof binds another contract revision` }
+      }
+      if (binding.finalTreeDigest !== candidateDigestNow) {
+        return { ok: false, reason: `run '${r.runId}' proof binds a different final tree` }
+      }
+      // Appends beyond the sealed prefix never disturb a correctly bound
+      // historical run — validate the prefix AT the sealed entry count.
+      const prefixNow = evidencePrefixDigestAt(r.evidenceFile, r.evidenceRange.entries)
+      if (prefixNow === undefined || prefixNow !== r.evidenceRange.prefixDigest) {
+        return { ok: false, reason: `run '${r.runId}' evidence no longer matches its sealed range` }
+      }
+      return { ok: true, digest: binding.finalTreeDigest }
+    }
+    const runRecords = listRunRecords(dataDir)
+    const selectRun = readFlag("--run")
+    let boundRun: (typeof runRecords)[number] | undefined
+    if (selectRun !== undefined) {
+      const named = runRecords.find((r) => r.runId === selectRun)
+      if (named === undefined) {
+        io.writeError(`No run '${selectRun}' is recorded in this profile.\n`)
+        return 3
+      }
+      const seal = verifyRunSeal(named)
+      if (!seal.ok) {
+        io.writeError(`Selected run cannot be bound: ${seal.reason}.\n`)
+        return 3
+      }
+      boundRun = named
+    } else {
+      const valid = runRecords
+        .map((r) => ({ run: r, seal: verifyRunSeal(r) }))
+        .filter(
+          (x): x is { run: (typeof runRecords)[number]; seal: { ok: true; digest: string } } =>
+            x.seal.ok,
+        )
+      if (valid.length > 1) {
+        io.writeError(
+          `Ambiguous run binding: ${valid.length} sealed runs match this workspace, contract and tree (${valid
+            .map((x) => x.run.runId)
+            .join(", ")}). Re-run with --run <id> to select one.\n`,
+        )
+        return 3
+      }
+      boundRun = valid[0]?.run
+    }
+    const evidenceFile = boundRun?.evidenceFile ?? path.join(dataDir, "evidence", "evidence.jsonl")
+    const actor = process.env["USER"] ?? process.env["USERNAME"] ?? "terminal-user"
+    const { report, reportPath } = await runIndependentVerification({
+      evidenceFile,
+      ...(baselineFile !== undefined ? { baselineFile } : {}),
+      verifierDir,
+      scope: `independent:${contract.id}r${contract.revision}`,
+      contract,
+      baseDir: path.resolve(cwd, baseDir),
+      candidateDir,
+      ...(boundRun?.evidenceRange !== undefined
+        ? {
+            runBinding: {
+              runId: boundRun.runId,
+              workspace: boundRun.workspace,
+              contractId: contract.id,
+              contractRevision: contract.revision,
+              // The filter above guarantees the run sealed a final tree digest.
+              finalTreeDigest: boundRun.proofPack!.binding!.finalTreeDigest!,
+              evidenceEntries: boundRun.evidenceRange.entries,
+              evidencePrefixDigest: boundRun.evidenceRange.prefixDigest,
+            },
+          }
+        : {}),
+      ...(subArgs.includes("--diagnostic") ? { mode: "diagnostic" as const } : {}),
+      ...(checkPlan === undefined ? {} : { checkPlan }),
+      env: process.env,
+      authority: { actor },
+    })
+    io.write(
+      `Independent verification: verdict=${report.verdict} comparisons=${(report.comparisons ?? []).map((c) => `${c.criterionId}:${c.classification}`).join(", ") || "none"} report=${reportPath}\n`,
+    )
+    for (const finding of report.findings) io.write(`  finding: ${finding}\n`)
+    return report.verdict === "pass" ? 0 : report.verdict === "fail" ? 1 : 3
+  }
+
+  io.writeError(
+    `Unknown proof subcommand '${action}'. Use: show, verify, review, independent, check-plan, freeze.\n`,
+  )
   return 2
 }
 
@@ -2736,6 +3385,52 @@ export async function runStandalone(
     if (firstRaw === "memory") {
       return runMemoryCommand(argv.slice(1), { dataDir: resolved.data, cwd, io })
     }
+    if (firstRaw !== undefined && PHASE4_COMMANDS.includes(firstRaw)) {
+      // Phase 4 surfaces (BW-033..038/072/074/078/079/097..102): coordinator, handoff,
+      // skills audit/review, debug ledger, sandbox suite. Config is loaded when saved;
+      // commands that need it refuse explicitly rather than guessing.
+      ensurePaths(resolved)
+      const loaded = loadStandaloneConfig(resolved.config)
+      // R4-001: trusted parent authority comes from runtime state (saved
+      // config model + persisted workspace trust), never from a spec file.
+      let trustedParent: ParentGrant | undefined
+      if (loaded.status === "ok") {
+        // R4-001: trust resolves for the TARGET repository (--repo selects
+        // the checkout the run will mutate), never for cwd alone. An
+        // untrusted --repo target gets a read-only grant even from a
+        // trusted cwd.
+        const repoIdx = argv.indexOf("--repo")
+        const repoFlag = repoIdx >= 0 ? argv[repoIdx + 1] : undefined
+        const targetDir = repoFlag !== undefined ? path.resolve(cwd, repoFlag) : cwd
+        const boundary = createBoundaryContext(targetDir, resolved, loaded.config, env)
+        trustedParent = {
+          tools: boundary.trusted
+            ? ["list_files", "read_file", "edit_file", "run_command", "execute_code"]
+            : ["list_files", "read_file"],
+          writablePaths: boundary.trusted ? ["."] : [],
+          readablePaths: ["."],
+          network: false,
+          credentials: [],
+          budget: {
+            maxRequests: 10_000,
+            maxTokens: 10_000_000,
+            maxSteps: 200,
+            timeoutMs: 1_800_000,
+          },
+          model: loaded.config.model,
+        }
+      }
+      return await runPhase4Command(
+        argv,
+        {
+          cwd,
+          dataDir: resolved.data,
+          ...(loaded.status === "ok" ? { config: loaded.config } : {}),
+          ...(trustedParent !== undefined ? { trustedParent } : {}),
+        },
+        io,
+      )
+    }
     if (firstRaw === "trust") {
       const args = argv.slice(1)
       let dir = cwd
@@ -2767,7 +3462,7 @@ export async function runStandalone(
     }
     if (firstRaw === "proof") {
       ensurePaths(resolved)
-      return handleProofCli(argv.slice(1), cwd, resolved.data, io)
+      return await handleProofCli(argv.slice(1), cwd, resolved.data, io)
     }
     if (firstRaw === "evidence") {
       const sub = argv[1]
@@ -2933,6 +3628,11 @@ export async function runStandalone(
     const initialPerms = loadWorkspacePermissions(resolved.config, canonical)
     let permissionMode: PermissionMode = initialPerms.mode
     let pendingPlanRef: { readonly id: string; readonly revision: number } | undefined
+    // Audit BW-093: a failed /plan resume latches. The next task is refused with
+    // zero provider calls until the user approves a valid plan or explicitly
+    // clears the selection — a failed selection must never silently degrade to
+    // plan-free execution under the broader contract scope.
+    let planSelectionFailed: string | undefined
     let savedRules: readonly SavedPermissionRule[] = initialPerms.rules
 
     const confirmCrossWorkspaceSession = async (
@@ -3485,7 +4185,121 @@ export async function runStandalone(
           )
           return "continue"
         }
+        if (cmdName === "agents" || cmdName === "team") {
+          // BW-101: live team console — render the persisted run projection
+          // and apply pause/resume/cancel controls. Controls write the same
+          // console.json the scheduler gates on, so a pause issued here
+          // holds the next launch and a cancel aborts in-flight children.
+          const parts = (cmdArgs ?? "").trim().split(/\s+/).filter(Boolean)
+          const verb = parts.find((p) => p === "pause" || p === "resume" || p === "cancel")
+          const runArg = parts.find((p) => p !== "pause" && p !== "resume" && p !== "cancel")
+          const phase4Dir = path.join(resolved.data, "phase4")
+          const runIds = existsSync(phase4Dir)
+            ? readdirSync(phase4Dir, { withFileTypes: true })
+                .filter((e) => e.isDirectory())
+                .map((e) => e.name)
+                .sort()
+            : []
+          const runId = runArg ?? [...runIds].sort().at(-1)
+          if (runId === undefined) {
+            io.write(
+              "No delegated runs yet. Start one with `bashwink team run --file <team.json> --run <id>`.\n",
+            )
+            return "continue"
+          }
+          if (runId !== undefined && !/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(runId)) {
+            io.write(`Invalid run id '${runId}'.\n`)
+            return "continue"
+          }
+          const runDir = path.join(phase4Dir, runId!)
+          const consoleFile = path.join(runDir, "console.json")
+          const state = existsSync(consoleFile)
+            ? (JSON.parse(readFileSync(consoleFile, "utf8")) as {
+                paused: boolean
+                cancelled: boolean
+              })
+            : { paused: false, cancelled: false }
+          if (verb !== undefined) {
+            const next =
+              verb === "pause"
+                ? { paused: true, cancelled: state.cancelled }
+                : verb === "resume"
+                  ? { paused: false, cancelled: state.cancelled }
+                  : { paused: state.paused, cancelled: true }
+            mkdirSync(runDir, { recursive: true, mode: 0o700 })
+            writeFileSync(consoleFile, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 })
+            io.write(`${verb}: run ${runId} paused=${next.paused} cancelled=${next.cancelled}\n`)
+            return "continue"
+          }
+          const resultsFile = path.join(runDir, "results.json")
+          const results = existsSync(resultsFile)
+            ? (JSON.parse(readFileSync(resultsFile, "utf8")) as {
+                envelope: { id: string }
+                status: string
+                reasons?: readonly string[]
+              }[])
+            : []
+          const boardFile = path.join(runDir, "board.json")
+          const boardPosts = existsSync(boardFile)
+            ? (JSON.parse(readFileSync(boardFile, "utf8")) as { posts: readonly unknown[] }).posts
+                .length
+            : 0
+          io.write(
+            `Run ${runId}: paused=${state.paused} cancelled=${state.cancelled} boardPosts=${boardPosts}\n`,
+          )
+          if (results.length === 0) io.write("  (no child results recorded)\n")
+          for (const r of results) {
+            io.write(
+              `  ${r.envelope.id}: ${r.status}${r.reasons && r.reasons.length > 0 ? ` (${r.reasons.join("; ")})` : ""}\n`,
+            )
+          }
+          io.write("Controls: /agents <run-id> pause|resume|cancel\n")
+          return "continue"
+        }
+        if (cmdName === "board") {
+          // BW-100/101: render the persisted run board (posts + mentions).
+          const parts = (cmdArgs ?? "").trim().split(/\s+/).filter(Boolean)
+          const phase4Dir = path.join(resolved.data, "phase4")
+          const runIds = existsSync(phase4Dir)
+            ? readdirSync(phase4Dir, { withFileTypes: true })
+                .filter((e) => e.isDirectory())
+                .map((e) => e.name)
+                .sort()
+            : []
+          const runId = parts[0] ?? [...runIds].sort().at(-1)
+          if (runId === undefined) {
+            io.write("No delegated runs yet.\n")
+            return "continue"
+          }
+          // R4-024 (round 4): canonical run id before any path join --
+          // malformed ids refuse instead of traversing/colliding.
+          if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(runId)) {
+            io.write(`Invalid run id '${runId}'.\n`)
+            return "continue"
+          }
+          const boardFile = path.join(phase4Dir, runId, "board.json")
+          if (!existsSync(boardFile)) {
+            io.write(`No board posts for run ${runId}.\n`)
+            return "continue"
+          }
+          const data = JSON.parse(readFileSync(boardFile, "utf8")) as {
+            posts: readonly {
+              seq: number
+              sender: string
+              text: string
+              mentions: readonly string[]
+            }[]
+          }
+          io.write(`Board ${runId} (${data.posts.length} post(s)):\n`)
+          for (const p of data.posts) {
+            io.write(
+              `  #${p.seq} ${p.sender}: ${p.text}${p.mentions.length > 0 ? ` (mentions ${p.mentions.join(", ")})` : ""}\n`,
+            )
+          }
+          return "continue"
+        }
         if (cmdName === "plan") {
+          let planSub = ""
           try {
             const active = (() => {
               try {
@@ -3496,13 +4310,28 @@ export async function runStandalone(
             })()
             const parts = (cmdArgs ?? "").trim().split(/\s+/).filter(Boolean)
             const sub = (parts[0] ?? "show").toLowerCase()
+            planSub = sub
             const rest = parts.slice(1).join(" ").trim()
             if (!activeConfig && sub !== "show") {
               io.write("No model configured; cannot draft a plan. Run /connect first.\n")
               return "continue"
             }
             if (sub === "draft" || sub === "revise") {
-              const objective = rest !== "" ? rest : (active?.objective ?? "Plan the next task")
+              // Audit BW-093: `/plan revise <planId> <revision> <text>` keeps lineage —
+              // same plan id, revision + 1 — instead of minting an unrelated draft.
+              let reviseId: string | undefined
+              let reviseRevision: number | undefined
+              let objective = rest !== "" ? rest : (active?.objective ?? "Plan the next task")
+              if (sub === "revise") {
+                const idToken = parts[1] ?? ""
+                const revToken = Number(parts[2] ?? "")
+                if (idToken !== "" && Number.isSafeInteger(revToken) && revToken >= 1) {
+                  reviseId = idToken
+                  reviseRevision = revToken + 1
+                  const remainder = parts.slice(3).join(" ")
+                  objective = remainder !== "" ? remainder : objective
+                }
+              }
               const baseline = captureWorkspaceBaseline(canonical)
               const files = [
                 ...new Set([
@@ -3521,6 +4350,9 @@ export async function runStandalone(
                 complete: async (req) =>
                   completeImpl ? await completeImpl(req) : await providerComplete(req),
                 env,
+                ...(reviseId !== undefined && reviseRevision !== undefined
+                  ? { planId: reviseId, revision: reviseRevision }
+                  : {}),
               })
               const file = savePlanDraft(resolved.data, canonical, draft, required)
               io.write(`\n${renderPlanSummary(draft)}\nSaved draft: ${file}\n`)
@@ -3559,15 +4391,39 @@ export async function runStandalone(
                   active,
                 )
                 pendingPlanRef = { id: approval.id, revision: approval.revision }
+                // Recheck BW-093: a successful approve clears an earlier failed
+                // resume latch — recovery must not leave the next task refused.
+                planSelectionFailed = undefined
                 io.write(
                   `Approved plan ${approval.id} r${approval.revision} for contract ${active.id} r${active.revision} (digest ${approval.digest.slice(0, 12)}…).\n` +
                     "The next task runs under this plan; scope or snapshot changes require a new revision.\n",
                 )
               }
             } else if (sub === "reject") {
-              io.write(
-                "Plan draft left unapproved. Revise with `/plan revise <text>` or discard by ignoring it.\n",
-              )
+              const planId = parts[1] ?? ""
+              const revision = Number(parts[2] ?? "1")
+              if (!planId) {
+                io.writeError("Usage: /plan reject <planId> [revision] [reason]\\n")
+              } else {
+                const reviewer = env["USER"] ?? env["USERNAME"] ?? "terminal-user"
+                const rejection = rejectPlanForContract(
+                  resolved.data,
+                  canonical,
+                  planId,
+                  Number.isSafeInteger(revision) && revision >= 1 ? revision : 1,
+                  reviewer,
+                  parts.slice(3).join(" "),
+                )
+                if (
+                  pendingPlanRef?.id === rejection.id &&
+                  pendingPlanRef.revision === rejection.revision
+                ) {
+                  pendingPlanRef = undefined
+                }
+                io.write(
+                  `Rejected plan ${rejection.id} r${rejection.revision} by ${rejection.reviewer}. This revision can never be dispatched; revise with \`/plan revise <planId> <revision> <text>\`.\\n`,
+                )
+              }
             } else if (sub === "resume") {
               const planId = parts[1] ?? ""
               const revision = Number(parts[2] ?? "1")
@@ -3576,22 +4432,41 @@ export async function runStandalone(
                   "Usage: /plan resume <planId> [revision] (requires an active contract)\n",
                 )
               } else {
-                const plan = loadPlan(
-                  resolved.data,
-                  canonical,
-                  planId,
-                  Number.isSafeInteger(revision) && revision >= 1 ? revision : 1,
-                )
+                const rev = Number.isSafeInteger(revision) && revision >= 1 ? revision : 1
+                const plan = loadPlan(resolved.data, canonical, planId, rev)
+                // Audit BW-093: resume requires a stored approval that still
+                // verifies against the live contract and snapshot. An unapproved,
+                // rejected, stale or mismatched draft must never be selected.
+                const rejection = loadPlanRejection(resolved.data, canonical, planId, rev)
+                if (rejection) {
+                  throw new Error(
+                    `Plan ${planId} r${rev} was rejected by ${rejection.reviewer}; it cannot be resumed.`,
+                  )
+                }
+                const approval = loadPlanApproval(resolved.data, canonical, planId, rev)
+                const check = verifyPlanForContract(resolved.data, canonical, approval, active)
+                if (!check.ok) {
+                  throw new Error(
+                    `Plan ${planId} r${rev} approval no longer verifies (${check.reason ?? "unknown"}); re-approve or revise it.`,
+                  )
+                }
                 pendingPlanRef = { id: plan.id, revision: plan.revision }
+                planSelectionFailed = undefined
                 io.write(
                   `Plan ${plan.id} r${plan.revision}: ${planScopePaths(plan).allPaths.join(", ") || "(no files)"}. Resume re-verifies the approval against the live contract and snapshot at dispatch.\n`,
                 )
               }
+            } else if (sub === "clear") {
+              pendingPlanRef = undefined
+              planSelectionFailed = undefined
+              io.write("Plan selection cleared; tasks run plan-free under the contract.\n")
             } else {
-              io.write("Usage: /plan draft|show|approve|reject|resume ...\n")
+              io.write("Usage: /plan draft|show|approve|reject|resume|clear ...\n")
             }
           } catch (err) {
-            io.writeError(`${err instanceof Error ? err.message : String(err)}\n`)
+            const message = err instanceof Error ? err.message : String(err)
+            if (planSub === "resume") planSelectionFailed = message
+            io.writeError(`${message}\n`)
           }
           return "continue"
         }
@@ -3611,7 +4486,7 @@ export async function runStandalone(
           return "continue"
         }
         if (cmdName === "proof") {
-          handleProofCli(["show", ...(cmdArgs ? [cmdArgs] : [])], cwd, resolved.data, io)
+          await handleProofCli(["show", ...(cmdArgs ? [cmdArgs] : [])], cwd, resolved.data, io)
           return "continue"
         }
         return "continue"
@@ -3866,6 +4741,13 @@ export async function runStandalone(
             }
             let activePlan: PlanDraft | undefined
             let activePlanApproval: import("./planner.ts").ContractPlanApproval | undefined
+            if (planSelectionFailed !== undefined) {
+              io.writeError(
+                `Plan selection failed earlier (${planSelectionFailed}). Refusing to run this task plan-free; approve a valid plan with /plan approve, resume one with /plan resume, or clear the selection with /plan clear.\n`,
+              )
+              currentAbort = undefined
+              return
+            }
             if (activeContract && pendingPlanRef) {
               try {
                 activePlan = loadPlan(
@@ -3874,29 +4756,29 @@ export async function runStandalone(
                   pendingPlanRef.id,
                   pendingPlanRef.revision,
                 )
-                const { createHash } = await import("node:crypto")
-                const { realpathSync } = await import("node:fs")
-                const planDir = path.join(
+                activePlanApproval = loadPlanApproval(
                   resolved.data,
-                  "plan-drafts",
-                  createHash("sha256").update(realpathSync(canonical)).digest("hex"),
+                  canonical,
+                  pendingPlanRef.id,
+                  pendingPlanRef.revision,
                 )
-                const storedApproval = JSON.parse(
-                  readFileSync(
-                    path.join(
-                      planDir,
-                      pendingPlanRef.id +
-                        ".r" +
-                        pendingPlanRef.revision +
-                        ".json.contract-approval",
-                    ),
-                    "utf8",
-                  ),
-                ) as import("./planner.ts").ContractPlanApproval
-                activePlanApproval = storedApproval
-              } catch {
-                activePlan = undefined
-                activePlanApproval = undefined
+              } catch (err) {
+                // Audit BW-093: a selected plan that cannot be loaded or has no
+                // stored approval must STOP the turn with zero provider calls.
+                // Silently clearing the selection ran the task plan-free under a
+                // broader contract scope — the exact failure the audit reproduced.
+                io.writeError(
+                  `Selected plan ${pendingPlanRef.id} r${pendingPlanRef.revision} could not be loaded with its approval (${err instanceof Error ? err.message : String(err)}). Refusing to run without it; approve the plan again with /plan approve.\\n`,
+                )
+                currentAbort = undefined
+                return
+              }
+              if (activePlanApproval === undefined) {
+                io.writeError(
+                  `Selected plan ${pendingPlanRef.id} r${pendingPlanRef.revision} has no stored approval. Refusing to run; approve it with /plan approve first.\\n`,
+                )
+                currentAbort = undefined
+                return
               }
             }
             let result: TaskResult
@@ -3921,6 +4803,26 @@ export async function runStandalone(
                 {
                   paths: resolved,
                   env,
+                  // R4-019: production caller supplies the persistent
+                  // run/workspace-scoped debug ledger. The task loop stamps
+                  // hypotheses with its runId + canonical workspace; the
+                  // file is keyed by workspace hash so CLI diagnosis and
+                  // loop-recorded opens share one scope.
+                  // R4-008: durable per-run ledger so nested broker spend
+                  // is reserved/settled across programs and crashes.
+                  // R4-008 (round 3): runTask creates the run-bound durable
+                  // broker ledger itself (keyed by its own runId); the
+                  // terminal no longer invents an unrelated timestamp
+                  // ledger whose creation failure silently disabled
+                  // durable nested accounting. deps.brokerLedger remains
+                  // available to shared-run callers/tests.
+                  debugLedger: new PersistentDebugLedger({
+                    file: path.join(
+                      resolved.data,
+                      "phase4",
+                      `debug-ledger-${createHash("sha256").update(canonical).digest("hex").slice(0, 16)}.json`,
+                    ),
+                  }),
                   contextProvider: createMemoryEngine({ dataDir: resolved.data }),
                   ...(options.completeImpl ? { completeImpl: options.completeImpl } : {}),
                   onSavePermissionRule: (rule) => {
@@ -4036,6 +4938,60 @@ export async function runStandalone(
                         io.write(
                           `Waiting for ${event.model} at ${formatDestination(event.endpoint)}...\n`,
                         )
+                      }
+                      startSpinnerAndCancel()
+                    } else if (event.type === "policy_decision") {
+                      // BW-096: automatic operations remain visible. Decisions that
+                      // never reach a prompt (allow/review) and hard blocks render
+                      // the same accessible card as prompted actions. Ask decisions
+                      // are rendered by the confirmation path itself.
+                      if (event.decision !== "ask") {
+                        clearSpinnerLine()
+                        flushReadBurst()
+                        for (const line of renderActionCard(
+                          {
+                            level: event.level,
+                            risk: event.risk,
+                            tool: event.tool,
+                            actor:
+                              event.decision === "allow"
+                                ? "policy auto-allow (no prompt in this mode)"
+                                : event.decision === "review"
+                                  ? "Guardian review"
+                                  : "policy block",
+                            impact:
+                              event.decision === "block"
+                                ? "will not execute"
+                                : "executes without a prompt in the current permission mode",
+                            boundary: "workspace scope fence",
+                            recovery:
+                              event.decision === "block"
+                                ? "adjust the request or permissions, then retry"
+                                : "switch permission mode to manual to require prompts",
+                            reasons: event.reasons,
+                          },
+                          terminalCols(io),
+                        )) {
+                          io.write(`  ${line}\n`)
+                        }
+                        startSpinnerAndCancel()
+                      }
+                    } else if (event.type === "tool_denied") {
+                      clearSpinnerLine()
+                      flushReadBurst()
+                      for (const line of renderActionCard(
+                        {
+                          level: "blocked",
+                          tool: event.tool,
+                          actor: "policy block",
+                          impact: "will not execute",
+                          boundary: "workspace scope fence",
+                          recovery: "adjust the request, then retry",
+                          reasons: [event.reason],
+                        },
+                        terminalCols(io),
+                      )) {
+                        io.write(`  ${line}\n`)
                       }
                       startSpinnerAndCancel()
                     } else if (event.type === "guardian_review") {
@@ -4161,6 +5117,31 @@ export async function runStandalone(
                         const cleanPatch = sanitizeTerminalText(
                           sanitizeSecretText(req.prepared.diffPreview, cred.secret),
                         )
+                        // BW-096: accessible risk notice before the decision. Plain text;
+                        // identical at every width and under NO_COLOR.
+                        for (const line of renderActionCard(
+                          {
+                            level: req.level ?? "yellow",
+                            ...(req.risk ? { risk: req.risk } : {}),
+                            tool: "edit_file",
+                            target: sanitizeTerminalText(
+                              sanitizeSecretText(req.prepared.relativePath, cred.secret),
+                            ),
+                            purpose: sanitizeTerminalText(
+                              sanitizeSecretText(req.purpose ?? "", cred.secret),
+                            ),
+                            actor: "user decision required",
+                            impact: req.prepared.create
+                              ? "creates a new file in the workspace"
+                              : "modifies an existing workspace file",
+                            boundary: "workspace scope fence + contract scope",
+                            recovery: "decline to abort; edits are atomic when applied",
+                            reasons: req.reason ? [req.reason] : [],
+                          },
+                          terminalCols(io),
+                        )) {
+                          io.write(`  ${line}\n`)
+                        }
                         renderEditPreview(
                           io,
                           cleanPatch,
@@ -4200,12 +5181,116 @@ export async function runStandalone(
                           ...(currentAbort ? { signal: currentAbort.signal } : {}),
                         })
                       }
+                      if (req.kind === "execute_code") {
+                        // BW-098: isolated generated-program approval. The program text itself
+                        // is digest-bound by the runtime policy fingerprint; show the digest
+                        // and the sandbox boundary, never execute from the prompt path.
+                        for (const line of renderActionCard(
+                          {
+                            level: req.level ?? "red",
+                            ...(req.risk ? { risk: req.risk } : {}),
+                            tool: "execute_code",
+                            purpose: sanitizeTerminalText(
+                              sanitizeSecretText(req.purpose ?? "", cred.secret),
+                            ),
+                            actor: "user decision required",
+                            impact:
+                              "runs generated code in the qualified native sandbox (writes confined to a scratch tree, no network)",
+                            boundary:
+                              "measured Seatbelt policy; descendants terminated; timeout kill",
+                            recovery: "decline to abort without running",
+                            reasons: req.reason ? [req.reason] : [],
+                          },
+                          terminalCols(io),
+                        )) {
+                          io.write(`  ${line}\n`)
+                        }
+                        io.write(
+                          `  ${style.yellow("┃")} ${style.bold("execute_code")} ${sanitizeTerminalText(sanitizeSecretText(req.programId, cred.secret))} digest=${req.programDigest.slice(0, 16)}…\n`,
+                        )
+                        // R4-009: show the ACTUAL reviewed source + enforced limits,
+                        // bound by the digest above — never an opaque program.
+                        if (req.programText !== undefined) {
+                          const shown = sanitizeTerminalText(
+                            sanitizeSecretText(req.programText, cred.secret),
+                          )
+                            .split("\n")
+                            .slice(0, 40)
+                            .join("\n")
+                          io.write(
+                            `  ${style.muted("Program\n")}${shown
+                              .split("\n")
+                              .map((l) => `    ${l}`)
+                              .join("\n")}\n`,
+                          )
+                          if (req.programText.split("\n").length > 40)
+                            io.write(
+                              `  ${style.muted("    … (truncated; full source bound by digest)")}\n`,
+                            )
+                        }
+                        if (req.timeoutMs !== undefined)
+                          io.write(
+                            `  ${style.muted(`Timeout  ${req.timeoutMs}ms (capped by remaining run budget)`)}\n`,
+                          )
+                        io.write(
+                          `  ${style.yellow("┃")} ${style.muted(`Warning  ${req.sandboxWarning}`)}\n`,
+                        )
+                        const purpose =
+                          sanitizeTerminalText(
+                            sanitizeSecretText(req.purpose ?? "Purpose not provided.", cred.secret),
+                          )
+                            .replace(/\s+/g, " ")
+                            .trim()
+                            .slice(0, 180) || "Purpose not provided."
+                        io.write(`  ${style.yellow("┃")} ${style.muted(`Purpose  ${purpose}`)}\n`)
+                        if (req.reason) {
+                          const prefix = req.smartDenied
+                            ? style.red("Blocked:")
+                            : style.yellow("Note:")
+                          io.write(
+                            `  ${style.yellow("┃")} ${prefix} ${sanitizeTerminalText(sanitizeSecretText(req.reason, cred.secret))}\n`,
+                          )
+                        }
+                        io.write(`  ${style.dim("╹")}\n`)
+                        return await askPermissionDecision(
+                          io,
+                          "Run this program in the sandbox? [y/N]",
+                          {
+                            allowAlways: false,
+                            ...(currentAbort ? { signal: currentAbort.signal } : {}),
+                          },
+                        )
+                      }
+                      if (req.kind !== "run_command") return "reject"
                       const cmdLine = sanitizeTerminalText(
                         sanitizeSecretText(
                           [req.prepared.command, ...req.prepared.args].join(" "),
                           cred.secret,
                         ),
                       )
+                      // BW-096: accessible risk notice before the decision.
+                      for (const line of renderActionCard(
+                        {
+                          level: req.level ?? "yellow",
+                          ...(req.risk ? { risk: req.risk } : {}),
+                          tool: "run_command",
+                          purpose: sanitizeTerminalText(
+                            sanitizeSecretText(req.purpose ?? "", cred.secret),
+                          ),
+                          actor: "user decision required",
+                          impact: "runs a command as the current user",
+                          boundary: "workspace scope fence + contract scope",
+                          recovery: "decline to abort (esc / ctrl+c cancels a running command)",
+                          commandLine: cmdLine,
+                          cwd: sanitizeTerminalText(
+                            sanitizeSecretText(req.prepared.cwd, cred.secret),
+                          ),
+                          reasons: req.reason ? [req.reason] : [],
+                        },
+                        terminalCols(io),
+                      )) {
+                        io.write(`  ${line}\n`)
+                      }
                       io.write(
                         `\n  ${style.yellow("┃")} ${style.bold("$")} ${style.bold(cmdLine)}\n`,
                       )

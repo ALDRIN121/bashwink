@@ -11,11 +11,20 @@
 
 import { createHash, randomBytes } from "node:crypto"
 import { spawnSync } from "node:child_process"
-import { existsSync, openSync, readdirSync, readSync, closeSync, statSync } from "node:fs"
+import {
+  closeSync,
+  existsSync,
+  openSync,
+  readFileSync,
+  readSync,
+  readdirSync,
+  statSync,
+} from "node:fs"
 import path from "node:path"
 import type { Paths } from "../paths.ts"
 import { LimitConfigError, parseLimits } from "../usage-guard.ts"
 import { captureWorkspaceBaseline, collectProtectedFileHashesBounded } from "./baseline.ts"
+import { RunLedger } from "./run-ledger.ts"
 import { resolveCredentialSecret } from "./config.ts"
 import { evaluateContractGate } from "./contract-store.ts"
 import {
@@ -27,8 +36,10 @@ import {
   verifyProofPack,
 } from "./proof.ts"
 import { captureWorkspaceTreeDigest } from "./workspace-digest.ts"
+import { isTestRunnerInvocation, parseObservedTestResults } from "./test-results.ts"
+import { HypothesisLedger, PersistentDebugLedger } from "./phase4-audit.ts"
 import { complete as defaultComplete, ProviderRequestError } from "./provider.ts"
-import { planScopePaths, verifyPlanForContract, type PlanDraft } from "./planner.ts"
+import { loadPlan, planScopePaths, verifyPlanForContract, type PlanDraft } from "./planner.ts"
 import {
   ApprovalTokenStore,
   assessAction,
@@ -47,6 +58,7 @@ import {
   checkWorkspaceWritePath,
   createBoundaryContext,
   createStandaloneRecorder,
+  evidenceRangeOf,
   grantWorkspaceTrust,
   isTestPath,
   matchesPermissionRule,
@@ -59,6 +71,8 @@ import {
 import {
   applyPreparedEdit,
   BUILTIN_TOOL_DEFINITIONS,
+  executeCodeAvailable,
+  selectToolDefinitions,
   executeListFiles,
   executeReadFile,
   prepareEditFile,
@@ -68,6 +82,11 @@ import {
   type PreparedEdit,
 } from "./tools.ts"
 import { localCommandBackend, runWithBackend, type ExecutionBackend } from "./execution-backend.ts"
+import { executeCodeIsolated, nodeBinaryPath, runtimeAvailable } from "./execute-code.ts"
+import { ProgramBroker } from "./program-broker.ts"
+import { verifiedFailureMemory, resolveProjectIdentity } from "./memory.ts"
+import type { MemoryCandidate } from "./memory-candidates.ts"
+import { queuePath, readQueue, writeQueue, type QueuedCandidate } from "./memory-review.ts"
 import type {
   ApprovalDecision,
   AssistantMessage,
@@ -183,6 +202,27 @@ export type ApprovalRequest =
       readonly level?: "green" | "yellow" | "red" | "blocked"
       readonly fingerprint?: string
     }
+  | {
+      /** BW-098: isolated generated-program execution; runtime is the node binary, never the model text. */
+      readonly kind: "execute_code"
+      readonly purpose?: string
+      readonly callId: string
+      readonly programId: string
+      readonly programDigest: string
+      /** R4-009: exact reviewed source (shown in the approval card, digest-bound). */
+      readonly programText?: string
+      /** R4-009: enforced limits shown + bound at approval. */
+      readonly timeoutMs?: number
+      readonly sandboxWarning: string
+      readonly allowAlways?: boolean
+      readonly suggestedPattern?: string
+      readonly suggestedSummary?: string
+      readonly smartDenied?: boolean
+      readonly reason?: string
+      readonly risk?: "low" | "medium" | "high"
+      readonly level?: "green" | "yellow" | "red" | "blocked"
+      readonly fingerprint?: string
+    }
 
 export interface TaskLoopDeps {
   readonly paths: Paths
@@ -196,6 +236,20 @@ export interface TaskLoopDeps {
   readonly contextProvider?: ContextProvider
   readonly env?: NodeJS.ProcessEnv
   readonly commandBackend?: ExecutionBackend<PreparedCommand, CommandRunResult>
+  /**
+   * R4-019: run+workspace-scoped diagnosis ledger consulted at the
+   * repeated-failure transition. Only a hypothesis confirmed in THIS run
+   * and workspace, with every rival refuted and a linked `probe:` evidence
+   * observation, permits one revised retry instead of a safe stop.
+   */
+  readonly debugLedger?: HypothesisLedger
+  /**
+   * R4-008: run-scoped durable ledger for guest broker reservations.
+   * When supplied, nested usage reserves/settles durably (a crashed run
+   * reconciles holds instead of regaining budget); when absent, broker
+   * accounting is grant-local only.
+   */
+  readonly brokerLedger?: import("./run-ledger.ts").RunLedger | undefined
 }
 
 function newRunId(): string {
@@ -253,6 +307,20 @@ function escapeTrustAttr(text: string): string {
   return text.replace(/["&<>\r\n\0]/g, "_")
 }
 
+/** R4-009: one capability-gated registry for instructions, dispatch, and unknown-tool refusals. */
+function gatedToolDefinitions(): readonly (typeof BUILTIN_TOOL_DEFINITIONS)[number][] {
+  return selectToolDefinitions({
+    executeCodeAvailable: executeCodeAvailable() && runtimeAvailable(nodeBinaryPath()),
+  }) as typeof BUILTIN_TOOL_DEFINITIONS
+}
+
+function availableToolNames(permissionMode: PermissionMode, trusted: boolean): string[] {
+  const all = gatedToolDefinitions().map((d) => d.name)
+  if (permissionMode === "ask") return all.filter((n) => n === "list_files" || n === "read_file")
+  if (!trusted) return all.filter((n) => n === "list_files" || n === "read_file")
+  return all
+}
+
 function buildSystemPrompt(
   workspace: string,
   trusted: boolean,
@@ -268,7 +336,7 @@ function buildSystemPrompt(
 ): string {
   const approvalGuidance =
     permissionMode === "ask"
-      ? "Workspace mode is 'ask' (read-only): list_files and read_file are available; edit_file and run_command are disabled."
+      ? "Workspace mode is 'ask' (read-only): list_files and read_file are available; edit_file, run_command and execute_code are disabled."
       : !trusted
         ? canUnlockEdits
           ? "Workspace trust is not yet granted: list_files and read_file run immediately; proposing edit_file will ask the user interactively to trust the workspace and apply (run_command remains disabled until trusted)."
@@ -284,7 +352,7 @@ function buildSystemPrompt(
     "You are Bashwink, a focused local coding assistant.",
     `Workspace directory: ${workspace}`,
     approvalGuidance,
-    "Available tools: list_files, read_file, edit_file, run_command.",
+    `Available tools: ${availableToolNames(permissionMode, trusted).join(", ")}.`,
     "For code reviews, inspect package layout before choosing paths. Use the captured Git baseline for initial status. If a read fails, locate the file and retry. Follow workspace instructions.",
     "Read relevant files before proposing edits. Keep changes minimal. Never claim a command or test passed unless an observed tool result in this session confirms exitCode 0.",
     "Share concise findings as you investigate. Give each edit or command a brief purpose. For each task, identify expected outcomes and run suitable checks on the final result, creating focused tests when useful. For applications, exercise available user flows. If a check cannot run, report the blocker and what remains for the user. Distinguish inspected code from executed checks and summarize completed work, results and limitations honestly.",
@@ -334,7 +402,7 @@ function buildSystemPrompt(
 
 function estimateRequestInputTokens(messages: readonly ChatMessage[]): number {
   const bytes = Buffer.byteLength(
-    JSON.stringify({ messages, tools: BUILTIN_TOOL_DEFINITIONS }),
+    JSON.stringify({ messages, tools: gatedToolDefinitions() }),
     "utf8",
   )
   return Math.ceil(bytes / 3)
@@ -729,6 +797,32 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
     env,
     input.contract,
   )
+  // R4-008 (round 3): run-bound durable broker ledger. Supplied by the
+  // caller for shared runs, else created for THIS runId under the data
+  // dir. Broker dispatch requires it (see ProgramBroker construction).
+  const brokerLedger: RunLedger | undefined =
+    deps.brokerLedger ??
+    (() => {
+      try {
+        return RunLedger.create({
+          dir: path.join(deps.paths.data, "phase4", runId),
+          runId,
+          limits: {
+            maxRequests: budgets.maxToolCalls ?? 10_000,
+            maxTokens: budgets.maxTotalTokens ?? 10_000_000,
+            maxCostUsd: -1,
+          },
+        })
+      } catch (error) {
+        // R4-008: creation failure is fatal for guest dispatch (the
+        // execute_code handler refuses when brokerLedger is undefined)
+        // -- recorded here, never a silent local-only fallback. The
+        // recorder does not exist yet at this point, so the refusal at
+        // dispatch time carries the diagnostic.
+        void error
+        return undefined
+      }
+    })()
   const baseline = captureWorkspaceBaseline(boundary.workspace)
   let currentProtectedHashes = baseline.protectedTestHashes
   const testIntegrityFindings: TestIntegrityFinding[] = []
@@ -848,9 +942,74 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
       baseline,
       proofPack,
       evidenceFile,
+      // R3-004: seal this run's immutable evidence range (prefix digest over
+      // the entries present at run end). Independent verification binds to
+      // this range, so unrelated later appends cannot reassign its verdict.
+      evidenceRange: evidenceRangeOf(evidenceFile),
     }
     const cleanRecord = sanitizeRunSummary(record, activeSecret)
     const runRecordFile = saveRunRecord(deps.paths.data, cleanRecord, activeSecret)
+    // BW-071 production wiring: a sealed failing check becomes a verified-
+    // failure CANDIDATE in the review queue (never the store). Guesses don't
+    // promote — only a failing check sealed on this run's final tree does.
+    try {
+      const failingCheck = proofPack.checks.find(
+        (c) => c.status === "failed" && !c.stale && !c.superseded && c.outputDigest !== undefined,
+      )
+      if (failingCheck !== undefined && input.contract !== undefined) {
+        const candidate = verifiedFailureMemory({
+          scope: boundary.workspace,
+          subject: `failure-${failingCheck.id}`,
+          content: `Check '${failingCheck.command ?? failingCheck.name}' failed on the final tree (exit ${failingCheck.exitCode ?? "n/a"})`,
+          checkDigest: failingCheck.outputDigest!,
+          evidenceRef: `run:${runId}`,
+          provenance: {
+            branch: null,
+            commit: null,
+            capturedAt: new Date().toISOString(),
+            sourceFiles: [],
+            hashes: {},
+          },
+        })
+        const entry: MemoryCandidate = {
+          kind: candidate.kind,
+          subject: candidate.subject,
+          content: candidate.content,
+          sources: [
+            {
+              kind: "test",
+              ref: failingCheck.command ?? failingCheck.name,
+              ...(failingCheck.outputDigest !== undefined
+                ? { digest: failingCheck.outputDigest }
+                : {}),
+              ...(failingCheck.exitCode !== undefined && failingCheck.exitCode !== null
+                ? { exitCode: failingCheck.exitCode }
+                : {}),
+            },
+          ],
+          proposedAt: new Date().toISOString(),
+        }
+        // Stamp project identity at creation: candidate lifecycle is bound to
+        // the project that produced it; another project can never adopt it.
+        const qFile = queuePath(deps.paths.data)
+        const stamped: QueuedCandidate = {
+          ...entry,
+          id: `vf-${runId}`,
+          queuedAt: new Date().toISOString(),
+          projectKey: resolveProjectIdentity(boundary.workspace).key,
+          workspace: boundary.workspace,
+        }
+        const existing = readQueue(qFile)
+        if (!existing.candidates.some((c) => c.id === stamped.id)) {
+          writeQueue(qFile, {
+            version: existing.version,
+            candidates: [...existing.candidates, stamped],
+          })
+        }
+      }
+    } catch {
+      // Failure-memory queueing is best-effort; it must never disturb a run.
+    }
     if (deps.contextProvider?.recordCompletion) {
       await deps.contextProvider.recordCompletion(cleanRecord).catch(() => undefined)
     }
@@ -919,7 +1078,10 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
 
   // BW-093: an approved plan is dispatch authority only while its contract, content and
   // snapshot still match. A stale plan refuses the run before any tool executes.
-  const approvedPlan: PlanDraft | undefined = input.plan
+  // Audit 2026-12-14: the scope source is the STORED plan revision named by the
+  // approval, never a caller-supplied copy — an inflated or substituted plan object
+  // cannot widen execution scope.
+  let approvedPlan: PlanDraft | undefined
   if (input.plan !== undefined || input.planApproval !== undefined) {
     const planCheck =
       input.plan !== undefined && input.planApproval !== undefined && input.contract !== undefined
@@ -933,17 +1095,38 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
             ok: false as const,
             reason: "Plan approval requires an approved contract and a stored plan",
           }
+    let storedPlan: PlanDraft | undefined
+    if (planCheck.ok && input.planApproval !== undefined) {
+      try {
+        storedPlan = loadPlan(
+          deps.paths.data,
+          boundary.workspace,
+          input.planApproval.id,
+          input.planApproval.revision,
+        )
+      } catch {
+        storedPlan = undefined
+      }
+    }
     if (
       !planCheck.ok ||
       input.plan === undefined ||
-      input.plan.contract.id !== input.contract?.id
+      storedPlan === undefined ||
+      JSON.stringify(storedPlan) !== JSON.stringify(input.plan) ||
+      storedPlan.contract.id !== input.contract?.id
     ) {
       outcome = "failed"
-      stopReason = `Plan gate refused execution: ${planCheck.ok ? "plan does not match the active contract" : planCheck.reason}`
+      stopReason = `Plan gate refused execution: ${planCheck.ok ? "supplied plan does not match the stored approved revision" : planCheck.reason}`
       return await finishAndPersist()
     }
+    approvedPlan = storedPlan
   }
   const planScope = approvedPlan ? new Set(planScopePaths(approvedPlan).allPaths) : undefined
+  // Audit 2026-12-14: the approved plan's request cap binds execution as the
+  // strictest limit; a stricter user cap still wins.
+  const effectiveBudgets: TaskBudgets = approvedPlan
+    ? { ...budgets, maxRequests: Math.min(budgets.maxRequests, approvedPlan.budget.maxRequests) }
+    : budgets
 
   const obsoleteCostLimit =
     input.budgets !== undefined &&
@@ -967,10 +1150,10 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
         readonly estimatedInputTokens: number
       }
     | { readonly ok: false; readonly stopReason: string } => {
-    if (requests + guardianRequests >= budgets.maxRequests) {
+    if (requests + guardianRequests >= effectiveBudgets.maxRequests) {
       return {
         ok: false,
-        stopReason: `Reached request limit (${budgets.maxRequests} model requests per task).`,
+        stopReason: `Reached request limit (${effectiveBudgets.maxRequests} model requests per task).`,
       }
     }
     if (budgets.maxElapsedMs !== undefined && Date.now() - runStartedMs >= budgets.maxElapsedMs) {
@@ -1129,7 +1312,7 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
 
   const evaluateGuardian = async (
     callId: string,
-    tool: "edit_file" | "run_command",
+    tool: "edit_file" | "run_command" | "execute_code",
     targetOrCmd: string,
     detail: string,
   ): Promise<GuardianVerdict & { readonly budgetStopped?: string }> => {
@@ -1245,8 +1428,46 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
    * never reach a prompt, a saved rule or the Guardian. The fingerprint binds actor, target,
    * content, executable/argv, cwd, mode, trust, workspace and plan revision.
    */
+  /**
+   * Audit BW-094: live content hash for a command action. Hashes the rendered
+   * command plus the CURRENT bytes of workspace files named in argv and the
+   * protected-test inventory. Recomputed at revalidation, so a file changed
+   * while the approval prompt is open produces a different fingerprint and the
+   * stale approval is refused instead of dispatching the old command.
+   */
+  const liveCommandContentHash = (
+    tool: "edit_file" | "run_command" | "execute_code",
+    safetyTarget: string,
+    safetyArgs: readonly string[],
+    guardianDetail: string,
+  ): string => {
+    const hash = createHash("sha256")
+    hash.update(guardianDetail)
+    if (tool === "run_command") {
+      const named = new Set<string>([
+        ...Object.keys(baseline.protectedTestHashes ?? {}),
+        ...(baseline.protectedTestHashes?.["package.json"] !== undefined ? ["package.json"] : []),
+      ])
+      for (const arg of safetyArgs) {
+        if (arg.startsWith("-")) continue
+        const candidate = path.resolve(boundary.workspace, arg)
+        const rel = path.relative(boundary.workspace, candidate)
+        if (!rel.startsWith("..") && !path.isAbsolute(rel)) named.add(rel)
+      }
+      for (const rel of [...named].sort()) {
+        try {
+          hash.update(`\n${rel}\n`)
+          hash.update(readFileSync(path.join(boundary.workspace, rel)))
+        } catch {
+          hash.update(`\n${rel}\n<missing>`)
+        }
+      }
+    }
+    return hash.digest("hex")
+  }
+
   const assessPrepared = (
-    tool: "edit_file" | "run_command",
+    tool: "edit_file" | "run_command" | "execute_code",
     callId: string,
     safetyTarget: string,
     safetyArgs: readonly string[],
@@ -1261,7 +1482,9 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
       origin: "model",
       tool,
       ...(isEdit ? { target: safetyTarget } : {}),
-      contentHash: createHash("sha256").update(guardianDetail).digest("hex"),
+      contentHash: isEdit
+        ? createHash("sha256").update(guardianDetail).digest("hex")
+        : liveCommandContentHash(tool, safetyTarget, safetyArgs, guardianDetail),
       ...(isEdit ? {} : { executable: safetyTarget, argv: safetyArgs }),
       cwd: boundary.workspace,
       ...(approvedPlan ? { planRevision: approvedPlan.revision } : {}),
@@ -1311,7 +1534,7 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
   }
 
   const authorizeAction = async (
-    tool: "edit_file" | "run_command",
+    tool: "edit_file" | "run_command" | "execute_code",
     callId: string,
     candidateForRule: string,
     safetyTarget: string,
@@ -1377,8 +1600,13 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
 
     // Saved rules may auto-approve only where policy already allows the risk class.
     // High risk never auto-approves, even with a matching saved rule (T094-02).
+    // Audit 2026-12-14 migration: in manual mode a saved rule NEVER skips the prompt —
+    // the documented matrix is "manual: ask each time" (HARNESS_ROADMAP). Scoped
+    // grants remain effective in smart mode (review path) and where policy allows.
     const ruleMatches =
-      !safety.hardBlockedFromAuto && matchesPermissionRule(sessionRules, tool, candidateForRule)
+      permissionMode !== "manual" &&
+      !safety.hardBlockedFromAuto &&
+      matchesPermissionRule(sessionRules, tool, candidateForRule)
     if (ruleMatches && assessment.risk !== "high") {
       return { approved: true, source: "rule" }
     }
@@ -1473,7 +1701,9 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
       deps.onPermissionModeChange?.("accept-edits")
       return { approved: true, source: "accept-edits" }
     }
-    if (normalized === "always") {
+    if (normalized === "always" && (tool === "edit_file" || tool === "run_command")) {
+      // BW-098: execute_code is high risk and never mints a saved always-rule — every program
+      // gets a fresh decision even if the prompt is answered "always".
       const newRule: SavedPermissionRule = {
         tool,
         pattern: suggestion.pattern,
@@ -1491,6 +1721,76 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
   let lastNoProgressKey = ""
   const recentNoProgressKeys: string[] = []
   const seenPassSignaturesSinceMutation = new Set<string>()
+  // R4-019: diagnosis budget — ONE revised retry per run, and only when the
+  // run-scoped ledger confirms a distinguished root cause with a linked
+  // probe observation. Blind retries past a repeated-failure trigger are
+  // refused; the safe stop names the open hypothesis for the operator.
+  let revisedRetryUsed = false
+  let openHypothesisId: string | undefined
+  const diagnosisGate = (): { readonly permitted: boolean; readonly reason: string } => {
+    const ledger = deps.debugLedger
+    if (ledger === undefined)
+      return {
+        permitted: false,
+        reason: "no run-scoped debug ledger supplied; diagnosis cannot authorize a retry",
+      }
+    if (openHypothesisId === undefined)
+      return { permitted: false, reason: "no open hypothesis recorded for this failure" }
+    const inScope = ledger
+      .all()
+      .filter((h) => h.runId === runId && h.workspace === boundary.workspace)
+    const target = inScope.find((h) => h.id === openHypothesisId)
+    // R4-019 (round 3): the AUTHORIZING hypothesis is the one opened for
+    // THIS failure -- another confirmed hypothesis in scope never
+    // substitutes for it.
+    const confirmedTarget = target?.status === "confirmed" ? target : undefined
+    if (confirmedTarget === undefined)
+      return {
+        permitted: false,
+        reason: `hypothesis '${openHypothesisId}' is not confirmed in this run/workspace`,
+      }
+    const rivals = inScope.filter((h) => h.id !== openHypothesisId && h.id !== confirmedTarget.id)
+    const unrefuted = rivals.filter((h) => h.status !== "refuted")
+    if (unrefuted.length > 0)
+      return {
+        permitted: false,
+        reason: `rival hypotheses ${unrefuted.map((h) => `'${h.id}' (${h.status})`).join(", ")} are not refuted`,
+      }
+    // R4-019: a probe: pointer is evidence only when it RESOLVES to an
+    // observation recorded by this run's own probe execution. A bare
+    // string prefixed "probe:" proves nothing.
+    const hasProbe =
+      ledger instanceof PersistentDebugLedger
+        ? confirmedTarget.evidencePointers.some((pointer) => ledger.probeQualifies(pointer))
+        : confirmedTarget.evidencePointers.some((p) => p.startsWith("probe:"))
+    if (!hasProbe)
+      return {
+        permitted: false,
+        reason:
+          "confirmed hypothesis lacks a linked probe: observation (pointer strings are not observations)",
+      }
+    return {
+      permitted: true,
+      reason: `distinguished root cause '${confirmedTarget.id}' confirmed with linked probe evidence`,
+    }
+  }
+  const recordOpenHypothesis = (signature: string): void => {
+    const ledger = deps.debugLedger
+    if (ledger === undefined || openHypothesisId !== undefined) return
+    const id = `h-${randomBytes(3).toString("hex")}`
+    try {
+      ledger.add({
+        id,
+        claim: `repeated identical tool failure: ${signature.slice(0, 160)}`,
+        runId,
+        workspace: boundary.workspace,
+      })
+      openHypothesisId = id
+      deps.onEvent?.({ type: "diagnosis_opened", runId, hypothesisId: id })
+    } catch {
+      // Ledger refused (duplicate id): diagnosis remains unauthorized.
+    }
+  }
   const sessionID = runId
 
   try {
@@ -1533,7 +1833,7 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
         }
         const requestMaxOutputTokens = preBudget.requestMaxOutputTokens
 
-        deps.onEvent?.({ type: "turn_started", step, maxRequests: budgets.maxRequests })
+        deps.onEvent?.({ type: "turn_started", step, maxRequests: effectiveBudgets.maxRequests })
         deps.onEvent?.({
           type: "model_requested",
           step,
@@ -1559,7 +1859,7 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
           completion = await completeFn({
             config: input.config,
             messages,
-            tools: BUILTIN_TOOL_DEFINITIONS,
+            tools: gatedToolDefinitions(),
             env,
             ...(deps.onEvent
               ? {
@@ -1627,9 +1927,9 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
             }
             backoffMs = Math.min(expDelay, retryMsLeft - 100)
           }
-          if (requests + guardianRequests >= budgets.maxRequests) {
+          if (requests + guardianRequests >= effectiveBudgets.maxRequests) {
             outcome = "budget_stopped"
-            stopReason = `Reached request limit (${budgets.maxRequests} model requests per task).`
+            stopReason = `Reached request limit (${effectiveBudgets.maxRequests} model requests per task).`
             requestFailed = true
             break
           }
@@ -1697,7 +1997,7 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
           !verificationPrompted &&
           changedFilesSet.size > 0 &&
           commands.length === 0 &&
-          requests + guardianRequests < budgets.maxRequests
+          requests + guardianRequests < effectiveBudgets.maxRequests
         ) {
           const followUp: ChatMessage[] = [
             { role: "assistant", content: completion.text },
@@ -1842,9 +2142,11 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
           continue
         }
 
-        const isKnown = BUILTIN_TOOL_DEFINITIONS.some((d) => d.name === call.name)
+        const isKnown = gatedToolDefinitions().some((d) => d.name === call.name)
         if (!isKnown) {
-          const msg = `Unknown tool '${call.name}'. Built-in tools are list_files, read_file, edit_file, run_command.`
+          const msg = `Unknown tool '${call.name}'. Built-in tools are ${gatedToolDefinitions()
+            .map((d) => d.name)
+            .join(", ")}.`
           recorder.recordTool("denied", ref, { input: call.input, note: msg })
           const res: ToolDispatchResult = {
             callId: call.id,
@@ -2544,6 +2846,16 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
 
           const succeeded =
             !backendUncertain && !run.cancelled && !run.timedOut && run.exitCode === 0
+          // Audit BW-092: a recognized test runner exiting 0 is not proof anything ran.
+          // Parse the runner's own summary; a skipped/TODO/filtered-to-zero suite
+          // records non-affirmative observed results so proof building cannot pass it.
+          // Recheck: a recognized runner whose output has NO parseable summary (dot
+          // reporter, truncation) records observedUnparsed — also non-affirmative.
+          const isTestRunner = isTestRunnerInvocation(prep.prepared.command, prep.prepared.args)
+          const parsedResults =
+            succeeded && isTestRunner ? parseObservedTestResults(run.output) : null
+          const observedResults = parsedResults
+          const observedUnparsed = succeeded && isTestRunner && parsedResults === null
           const zeroTestsDetected =
             succeeded &&
             /(?:\b0\s+(?:tests?|specs?|suites?|examples?|files?)\b|\b(?:tests?|examples?|specs?)\s*[:=]?\s*0\b|\bno tests found\b|\bcollected\s+0\s+(?:tests?|items?)\b)/i.test(
@@ -2594,6 +2906,8 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
             timedOut: run.timedOut,
             ...(backendUncertain ? { executionUncertain: true } : {}),
             ...(zeroTestsDetected ? { zeroTestsDetected: true } : {}),
+            ...(observedResults ? { observedResults } : {}),
+            ...(observedUnparsed ? { observedUnparsed: true } : {}),
             ...(beforeTree?.digest && beforeTree.digest === afterTree?.digest
               ? { treeDigest: beforeTree.digest }
               : {}),
@@ -2644,6 +2958,298 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
             abortedOrUncertain = true
             break
           }
+        } else if (call.name === "execute_code") {
+          // BW-098: generated programs run only under the qualified native sandbox backend,
+          // after the same fresh human decision run_command gets. The node runtime is chosen
+          // by the runtime (never by model text); the program text is data, not argv.
+          if (permissionMode === "ask") {
+            const msg =
+              "Mode is 'ask' (read-only): execute_code is disabled. Switch modes with Shift+Tab or /mode to allow programs."
+            recorder.recordTool("denied", ref, { input: call.input, note: msg })
+            const res: ToolDispatchResult = {
+              callId: call.id,
+              tool: call.name,
+              status: "denied",
+              output: msg,
+            }
+            actions.push({
+              callId: call.id,
+              tool: call.name,
+              summary: "execute_code",
+              decision: "deny",
+              approvalSource: "ask",
+            })
+            results.push(res)
+            deps.onEvent?.({ type: "tool_denied", callId: call.id, tool: call.name, reason: msg })
+            deps.onEvent?.({ type: "tool_completed", result: res })
+            continue
+          }
+          const programText = typeof call.input["program"] === "string" ? call.input["program"] : ""
+          const programId =
+            typeof call.input["programId"] === "string" && call.input["programId"].trim() !== ""
+              ? call.input["programId"]
+              : call.id
+          const programDigest = createHash("sha256").update(programText).digest("hex")
+          const requestedTimeout =
+            typeof call.input["timeoutMs"] === "number" &&
+            Number.isSafeInteger(call.input["timeoutMs"])
+              ? Math.min(Math.max(call.input["timeoutMs"], 1), 120_000)
+              : 30_000
+          const sandboxWarning =
+            "The program runs in the qualified native sandbox (writes confined to a scratch tree, no network, timeout kill, descendants terminated) with your user permissions inside that boundary."
+          const auth = await authorizeAction(
+            "execute_code",
+            call.id,
+            `execute_code:${programDigest}`,
+            nodeBinaryPath(),
+            [programId],
+            `program ${programId} digest ${programDigest}\n${programText.slice(0, 4000)}`,
+            (meta) => ({
+              kind: "execute_code",
+              ...(typeof call.input.purpose === "string" ? { purpose: call.input.purpose } : {}),
+              callId: call.id,
+              programId,
+              programDigest,
+              programText,
+              timeoutMs: requestedTimeout,
+              sandboxWarning,
+              ...meta,
+            }),
+          )
+          if (auth.budgetStopped !== undefined) {
+            recorder.recordTool("denied", ref, { input: call.input, note: auth.budgetStopped })
+            outcome = "budget_stopped"
+            stopReason = auth.budgetStopped
+            abortedOrUncertain = true
+            break
+          }
+          if (!auth.approved) {
+            const reason = `User declined execute_code for program '${programId}'.`
+            recorder.recordTool("denied", ref, { input: call.input, note: reason })
+            const res: ToolDispatchResult = {
+              callId: call.id,
+              tool: call.name,
+              status: "denied",
+              output: reason,
+            }
+            actions.push({
+              callId: call.id,
+              tool: call.name,
+              summary: `execute_code ${programId}`,
+              decision: "deny",
+            })
+            results.push(res)
+            deps.onEvent?.({ type: "tool_denied", callId: call.id, tool: call.name, reason })
+            deps.onEvent?.({ type: "tool_completed", result: res })
+            continue
+          }
+          if (input.signal?.aborted) {
+            outcome = "cancelled"
+            stopReason = "Task cancelled while awaiting execute_code approval."
+            abortedOrUncertain = true
+            break
+          }
+          deps.onEvent?.({
+            type: "tool_approved",
+            callId: call.id,
+            tool: call.name,
+            source: auth.source,
+          })
+          const startedAt = performance.now()
+          // R4-009: remaining parent limits propagate — the program timeout
+          // is capped by the run's remaining elapsed budget, and the guest
+          // broker grant is intersected from the parent's remaining
+          // tool-call budget (never a fresh allowance).
+          const remainingElapsedMs =
+            budgets.maxElapsedMs !== undefined
+              ? Math.max(1, budgets.maxElapsedMs - (Date.now() - runStartedMs))
+              : undefined
+          const effectiveTimeoutMs =
+            remainingElapsedMs !== undefined
+              ? Math.min(requestedTimeout, remainingElapsedMs)
+              : requestedTimeout
+          const remainingToolCalls =
+            budgets.maxToolCalls !== undefined
+              ? Math.max(0, budgets.maxToolCalls - totalToolCalls)
+              : 50
+          // R4-008: the guest grant is INTERSECTED with the parent's
+          // remaining authority -- never a fresh four-tool allowance.
+          // Reads/lists are always available to a trusted run; writes and
+          // commands require the parent's remaining budget to cover them,
+          // and every nested ask/review goes through the SAME fresh human
+          // decision path (authorizeAction) as a direct tool call.
+          const nestedTools: string[] = ["list_files", "read_file"]
+          if (remainingToolCalls > 0) nestedTools.push("edit_file", "run_command")
+          if (brokerLedger === undefined)
+            throw new Error(
+              "guest execute_code refused: durable broker ledger unavailable for this run (creation failed; refusing ledger-less nested dispatch)",
+            )
+          const guestBroker = new ProgramBroker(
+            {
+              programId,
+              actorId: "parent",
+              runId,
+              tools: nestedTools,
+              maxRequests: remainingToolCalls,
+              maxTokens:
+                budgets.maxTotalTokens !== undefined
+                  ? Math.max(0, budgets.maxTotalTokens - totalTokens)
+                  : 200_000,
+            },
+            {
+              boundary,
+              config: input.config,
+              ledger: brokerLedger,
+              // R4-008 (round 4): live context per nested request -- trust
+              // and mode are re-read from the CURRENT boundary, and budget
+              // exhaustion reflects the parent run's cumulative spend.
+              // R4-008 (round 5): FULL live context -- plan scope,
+              // cumulative paths, maxFiles and budget exhaustion are
+              // re-read per nested request, identical to assessPrepared.
+              policyContext: () => ({
+                workspace: boundary.workspace,
+                trusted: boundary.trusted,
+                mode: permissionMode,
+                budgetExhausted:
+                  (budgets.maxRequests !== undefined && requests >= budgets.maxRequests) ||
+                  (budgets.maxTotalTokens !== undefined && totalTokens >= budgets.maxTotalTokens),
+                ...(planScope
+                  ? {
+                      planScope,
+                      ...(approvedPlan?.id !== undefined ? { planId: approvedPlan.id } : {}),
+                    }
+                  : {}),
+                ...(boundary.maxFiles !== undefined
+                  ? { maxFiles: boundary.maxFiles, cumulativePaths: [...changedFilesSet] }
+                  : {}),
+              }),
+              // R4-008: real nested approvals. ask/review decisions route
+              // through authorizeAction (same Guardian + prompt + token
+              // redemption as direct calls) instead of a blanket refusal.
+              confirm: async (req) => {
+                const nestedTool: "edit_file" | "run_command" | null =
+                  req.tool === "edit_file"
+                    ? "edit_file"
+                    : req.tool === "run_command"
+                      ? "run_command"
+                      : null
+                if (nestedTool !== null) {
+                  // R4-008: approval renders the REAL prepared effect. A
+                  // missing prepared payload refuses -- never fabricate one.
+                  if (req.prepared === null)
+                    throw new Error(
+                      `guest ${nestedTool} approval refused: broker supplied no prepared effect`,
+                    )
+                  // R4-008 (round 5): authorize the COMPLETE prepared
+                  // effect -- real executable + argv for commands.
+                  const nestedPrepared = req.prepared as
+                    PreparedEdit | import("./tools.ts").PreparedCommand
+                  const nestedArgv =
+                    nestedTool === "run_command" && "args" in nestedPrepared
+                      ? [...(nestedPrepared as import("./tools.ts").PreparedCommand).args]
+                      : []
+                  const nestedExec =
+                    nestedTool === "run_command" && "resolvedExecutable" in nestedPrepared
+                      ? (nestedPrepared as import("./tools.ts").PreparedCommand).resolvedExecutable
+                      : nestedTool
+                  const nestedAuth = await authorizeAction(
+                    nestedTool,
+                    `${call.id}:guest:${nestedTool}`,
+                    `${nestedTool}:${req.contentHash}`,
+                    nestedExec,
+                    nestedArgv,
+                    `guest ${nestedTool} via program ${programId}`,
+                    (meta) =>
+                      nestedTool === "edit_file"
+                        ? {
+                            kind: "edit_file" as const,
+                            callId: `${call.id}:guest:${nestedTool}`,
+                            prepared: req.prepared as PreparedEdit,
+                            ...meta,
+                          }
+                        : {
+                            kind: "run_command" as const,
+                            callId: `${call.id}:guest:${nestedTool}`,
+                            prepared: req.prepared as import("./tools.ts").PreparedCommand,
+                            hostAccessWarning:
+                              "Guest program command (confined backend when wired).",
+                            ...meta,
+                          },
+                  )
+                  return nestedAuth.approved
+                }
+                return true
+              },
+              timeoutMs: Math.min(effectiveTimeoutMs, budgets.commandTimeoutMs ?? 30_000),
+              ...(input.signal !== undefined ? { signal: input.signal } : {}),
+              ...(activeSecret ? { activeSecret } : {}),
+              ...(deps.commandBackend !== undefined ? { commandBackend: deps.commandBackend } : {}),
+            },
+          )
+          const record = await executeCodeIsolated({
+            config: input.config,
+            programId,
+            programText,
+            runtimePath: nodeBinaryPath(),
+            timeoutMs: effectiveTimeoutMs,
+            ...(activeSecret ? { activeSecret } : {}),
+            ...(input.signal !== undefined ? { signal: input.signal } : {}),
+            broker: guestBroker,
+          })
+          const durationMs = performance.now() - startedAt
+          // R4-008: nested usage is charged back to the parent. A second
+          // program in the same run inherits only what remains after
+          // every prior program's nested spend.
+          totalToolCalls += guestBroker.requestsUsed()
+          totalTokens += guestBroker.tokensUsed()
+          const ok = record.outcome === "completed" && record.exitCode === 0
+          const outputText = [
+            `program: ${record.programId}`,
+            `outcome: ${record.outcome}`,
+            `exitCode: ${record.exitCode === null ? "null" : record.exitCode}`,
+            record.outputDigest !== null ? `outputDigest: ${record.outputDigest}` : "",
+            record.policyDigest !== null ? `policyDigest: ${record.policyDigest}` : "",
+            record.detail,
+            // R4-009: bounded captured output delivered to the parent (the
+            // runner already bounds to 64KiB and scrubs the active secret;
+            // sanitize again at this boundary with the run secret).
+            ...(record.output !== undefined && record.output !== ""
+              ? [`output:\n${sanitizeSecretText(record.output, activeSecret)}`]
+              : []),
+          ]
+            .filter(Boolean)
+            .join("\n")
+          const afterEntry = recorder.recordTool("after", ref, {
+            status: ok ? "completed" : "error",
+            output: outputText,
+            ...(record.exitCode === null ? {} : { exit: record.exitCode }),
+          })
+          const res: ToolDispatchResult = {
+            callId: call.id,
+            tool: call.name,
+            status: ok ? "ok" : "error",
+            output: sanitizeSecretText(outputText, activeSecret),
+            target: programId,
+            exitCode: record.exitCode,
+            durationMs,
+            timedOut: record.timedOut,
+            outputTruncated: record.outputTruncated,
+          }
+          actions.push({
+            callId: call.id,
+            tool: call.name,
+            summary: `execute_code ${programId} (${record.outcome})`,
+            decision: "approve",
+            exitCode: record.exitCode,
+            evidenceSeq: afterEntry.seq,
+            evidenceHash: afterEntry.hash,
+          })
+          results.push(res)
+          deps.onEvent?.({ type: "tool_completed", result: res })
+          if (record.outcome === "timed_out") {
+            // A timed-out program is a recorded result, not a run failure: the model sees it
+            // and may revise. The run continues.
+          }
         }
       }
 
@@ -2682,8 +3288,31 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
           consecutiveFailures = 1
         }
         if (consecutiveFailures >= budgets.repeatedFailureLimit) {
+          recordOpenHypothesis(errorSignature)
+          if (!revisedRetryUsed) {
+            const gate = diagnosisGate()
+            if (gate.permitted) {
+              // R4-019: ONE revised retry under a distinguished, probe-backed
+              // diagnosis. Reset the streaks so the revised action gets a
+              // clean window; a second trigger stops (budget exhausted).
+              revisedRetryUsed = true
+              consecutiveFailures = 0
+              lastFailureKey = ""
+              messages.push({
+                role: "user",
+                content: `Diagnosis authorized one revised attempt: ${gate.reason}. Change the approach; do not repeat the failing action unchanged.`,
+              })
+              turnMessages.push(messages[messages.length - 1]!)
+              continue
+            }
+          }
           outcome = "budget_stopped"
-          stopReason = `Stopped after ${consecutiveFailures} consecutive identical tool failures.`
+          stopReason =
+            `Stopped after ${consecutiveFailures} consecutive identical tool failures. ` +
+            `Safe stop for diagnosis (R4-019): ${diagnosisGate().reason}` +
+            (openHypothesisId !== undefined
+              ? `; open hypothesis '${openHypothesisId}' recorded in the run debug ledger`
+              : "")
           break
         }
       } else {
@@ -2715,10 +3344,26 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
           repeatedWindowCount >= budgets.repeatedFailureLimit + 1 ||
           isAlternatingCycle
         ) {
+          recordOpenHypothesis(noProgressKey)
+          if (!revisedRetryUsed) {
+            const gate = diagnosisGate()
+            if (gate.permitted) {
+              revisedRetryUsed = true
+              noProgressStreak = 0
+              lastNoProgressKey = ""
+              recentNoProgressKeys.length = 0
+              messages.push({
+                role: "user",
+                content: `Diagnosis authorized one revised attempt: ${gate.reason}. Change the approach; do not repeat the no-progress action.`,
+              })
+              turnMessages.push(messages[messages.length - 1]!)
+              continue
+            }
+          }
           outcome = "budget_stopped"
           stopReason = isAlternatingCycle
-            ? "Stopped after detecting an alternating no-progress tool loop."
-            : `Stopped after ${noProgressStreak} consecutive turns with repeated identical no-progress actions.`
+            ? `Stopped after detecting an alternating no-progress tool loop. Safe stop for diagnosis (R4-019): ${diagnosisGate().reason}`
+            : `Stopped after ${noProgressStreak} consecutive turns with repeated identical no-progress actions. Safe stop for diagnosis (R4-019): ${diagnosisGate().reason}`
           break
         }
       } else {

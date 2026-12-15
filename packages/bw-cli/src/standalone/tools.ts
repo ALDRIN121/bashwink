@@ -1,9 +1,12 @@
 /**
- * Fixed 4-tool registry and executor for standalone Bashwink:
+ * Fixed 5-tool registry and executor for standalone Bashwink:
  *   1. `list_files`  — bounded workspace directory listing
  *   2. `read_file`   — bounded UTF-8 text read inside readable workspace scope
  *   3. `edit_file`   — unique-match diff preview, stale check, atomic same-dir write
  *   4. `run_command` — argv-based command execution with scrubbed env, timeout & tree termination
+ *   5. `execute_code` — isolated generated-program execution (BW-098): the program runs under the
+ *      qualified native sandbox backend with a measured policy, timeout and digested evidence;
+ *      on a platform without a qualified backend it reports unavailable instead of running free.
  */
 
 import { createHash, randomBytes } from "node:crypto"
@@ -47,6 +50,53 @@ const MAX_EDIT_FILE_BYTES = 10 * 1024 * 1024
 const MAX_COMMAND_OUTPUT_BYTES = 32 * 1024
 const COMMAND_HEAD_BYTES = 12 * 1024
 const COMMAND_TAIL_BYTES = 20 * 1024
+
+/**
+ * R4-009: capability-gated tool registry. `execute_code` is exposed ONLY
+ * when the qualified native backend can actually run it (darwin Seatbelt
+ * launcher present). On unavailable hosts the registry has exactly the
+ * four classic tools and forged execute_code calls refuse as unknown.
+ * Instructions and dispatch consult this one selector — never the raw list.
+ */
+export function selectToolDefinitions(capabilities: {
+  readonly executeCodeAvailable: boolean
+}): readonly ToolDefinition[] {
+  return capabilities.executeCodeAvailable
+    ? BUILTIN_TOOL_DEFINITIONS
+    : BUILTIN_TOOL_DEFINITIONS.filter((d) => d.name !== "execute_code")
+}
+
+let executeCodeQualifiedCache: boolean | undefined
+
+/**
+ * R4-009 (round 3): availability means QUALIFIED. The synchronous
+ * registry gate is darwin + sandbox-exec present + not disabled; the
+ * first actual dispatch probe REFINES the cache via
+ * `recordExecuteCodeQualification` (enforced -> qualified, refused ->
+ * disqualified for the rest of the process), so the registry never
+ * keeps advertising a capability the backend has just refused.
+ * Dispatch still re-probes and refuses on its own -- the cache only
+ * stops advertisement after an observed refusal.
+ */
+export function executeCodeAvailable(): boolean {
+  if (executeCodeQualifiedCache !== undefined) return executeCodeQualifiedCache
+  const disabled =
+    process.env["BASHWINK_DISABLE_SANDBOX"] === "1" ||
+    process.env["BASHWINK_DISABLE_SANDBOX"] === "true"
+  executeCodeQualifiedCache =
+    !disabled && process.platform === "darwin" && existsSync("/usr/bin/sandbox-exec")
+  return executeCodeQualifiedCache
+}
+
+/** R4-009: refine the cached verdict from an observed probe outcome. */
+export function recordExecuteCodeQualification(enforced: boolean): void {
+  executeCodeQualifiedCache = enforced
+}
+
+/** Test hook: forget the cached qualification verdict. */
+export function resetExecuteCodeAvailabilityCache(): void {
+  executeCodeQualifiedCache = undefined
+}
 
 export const BUILTIN_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
   {
@@ -117,6 +167,31 @@ export const BUILTIN_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
         purpose: { type: "string", description: "Briefly explain what this command does and why." },
       },
       required: ["command"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "execute_code",
+    description:
+      "Run a generated program (JavaScript/CommonJS text) in the qualified native sandbox: measured Seatbelt policy, scrubbed environment, timeout kill, descendants terminated, output returned as bounded digested evidence. Requires user approval. On platforms without a qualified backend this reports unavailable rather than running unconfined.",
+    parameters: {
+      type: "object",
+      properties: {
+        program: {
+          type: "string",
+          description: "Program source text (CommonJS JavaScript, max 256000 bytes).",
+        },
+        programId: {
+          type: "string",
+          description: "Stable identifier for this program in run evidence (default: the call id).",
+        },
+        timeoutMs: {
+          type: "integer",
+          description: "Wall-clock limit in milliseconds (default 30000, max 120000).",
+        },
+        purpose: { type: "string", description: "Briefly explain what this program does and why." },
+      },
+      required: ["program"],
       additionalProperties: false,
     },
   },
@@ -1361,6 +1436,8 @@ export async function executePreparedCommand(
     readonly signal?: AbortSignal
     readonly baseEnv?: NodeJS.ProcessEnv
     readonly activeSecret?: string
+    /** R4-007: exact spawned pid (workload root identity for retirement). */
+    readonly onPid?: (pid: number) => void
   },
 ): Promise<CommandRunResult> {
   if (options.signal?.aborted) {
@@ -1396,6 +1473,7 @@ export async function executePreparedCommand(
       windowsVerbatimArguments: prepared.isWindowsCmdShim,
     })
 
+    if (child.pid !== undefined) options.onPid?.(child.pid)
     const headChunks: Buffer[] = []
     let headBytes = 0
     const tailChunks: Buffer[] = []

@@ -8,6 +8,7 @@
  * - `test-changes.ts` (`isTestPath`)
  */
 
+import { createHash } from "node:crypto"
 import {
   existsSync,
   mkdirSync,
@@ -283,6 +284,44 @@ export function scrubbedChildEnv(
     if (key === declaredVar || SECRET_ENV_PATTERN.test(key)) continue
     out[key] = val
   }
+  // R4-015 (round 3): coordinator-delivered worker context survives the
+  // scrub -- the isolated per-child brief and id are set by the
+  // coordinator itself (never inherited ambient values), so they are
+  // copied explicitly. Secret-pattern keys still refuse.
+  // Coordinator-set worker context (brief, id, board identity). These
+  // keys are set by the coordinator itself -- never inherited ambient
+  // values -- so they are copied explicitly. BASHWINK_BOARD_TOKEN is a
+  // per-run bearer token deliberately delivered to THIS worker only;
+  // it matches SECRET_ENV_PATTERN (TOKEN) by design, which is exactly
+  // why it must be named here rather than weakening the pattern.
+  for (const key of [
+    "BASHWINK_CHILD_BRIEF",
+    "BASHWINK_CHILD_ID",
+    "BASHWINK_BOARD_RUN",
+    "BASHWINK_BOARD_ACTOR",
+    "BASHWINK_BOARD_TOKEN",
+  ]) {
+    // R4-014 (round 5): only EXPLICITLY COORDINATOR-SET values travel.
+    // Callers that inherit ambient process.env (tools.ts fallbacks)
+    // must not leak bearer keys to unrelated commands: board keys are
+    // copied only when `base` is not the ambient environment itself --
+    // marked by the coordinator setting BASHWINK_BOARD_RUN for THIS
+    // dispatch (its three keys travel together, set by one site).
+    const val = base[key]
+    if (val === undefined) continue
+    if (
+      (key === "BASHWINK_BOARD_RUN" ||
+        key === "BASHWINK_BOARD_ACTOR" ||
+        key === "BASHWINK_BOARD_TOKEN") &&
+      !(
+        base["BASHWINK_BOARD_RUN"] !== undefined &&
+        base["BASHWINK_BOARD_ACTOR"] !== undefined &&
+        base["BASHWINK_BOARD_TOKEN"] !== undefined
+      )
+    )
+      continue
+    out[key] = val
+  }
   return out
 }
 
@@ -346,6 +385,37 @@ export function sanitizeRunSummary(
   }
 }
 
+/** Sealed evidence range for a run: entry count + prefix digest (R3-004). */
+export function evidenceRangeOf(evidenceFile: string): {
+  readonly entries: number
+  readonly prefixDigest: string
+} {
+  let text = ""
+  try {
+    text = readFileSync(evidenceFile, "utf8")
+  } catch {
+    return { entries: 0, prefixDigest: createHash("sha256").update("").digest("hex") }
+  }
+  const lines = text.split("\n").filter((l) => l.trim() !== "")
+  return {
+    entries: lines.length,
+    prefixDigest: createHash("sha256").update(lines.join("\n")).digest("hex"),
+  }
+}
+
+/** Prefix digest over the first `entries` JSONL lines of an evidence file. */
+export function evidencePrefixDigestAt(evidenceFile: string, entries: number): string | undefined {
+  try {
+    const lines = readFileSync(evidenceFile, "utf8")
+      .split("\n")
+      .filter((l) => l.trim() !== "")
+    if (lines.length < entries) return undefined
+    return createHash("sha256").update(lines.slice(0, entries).join("\n")).digest("hex")
+  } catch {
+    return undefined
+  }
+}
+
 export function saveRunRecord(
   dataDir: string,
   record: RunSummaryRecord,
@@ -383,6 +453,22 @@ export function loadRunRecord(dataDir: string, runId?: string): RunSummaryRecord
   } catch {
     return undefined
   }
+}
+
+export function listRunRecords(dataDir: string): readonly RunSummaryRecord[] {
+  const runsDir = path.join(dataDir, "runs")
+  if (!existsSync(runsDir)) return []
+  const out: RunSummaryRecord[] = []
+  for (const file of readdirSync(runsDir)
+    .filter((f) => f.endsWith(".json") && !f.startsWith("."))
+    .sort()) {
+    try {
+      out.push(JSON.parse(readFileSync(path.join(runsDir, file), "utf8")) as RunSummaryRecord)
+    } catch {
+      // Skip unreadable run records; they can never bind a verification.
+    }
+  }
+  return out
 }
 
 export function purgeExpiredArtifacts(
@@ -584,7 +670,10 @@ export function setWorkspacePermissionMode(
 export function saveAlwaysPermissionRule(
   configDirectory: string,
   workspace: string,
-  rule: { readonly tool: "edit_file" | "run_command"; readonly pattern: string },
+  rule: {
+    readonly tool: "edit_file" | "run_command"
+    readonly pattern: string
+  },
 ): WorkspacePermissionState {
   const canonical = canonicalWorkspace(workspace)
   const file = permissionsFilePath(configDirectory)
@@ -673,7 +762,7 @@ function normalizeRuleCommandCandidate(candidate: string): string {
 
 export function matchesPermissionRule(
   rules: readonly SavedPermissionRule[],
-  tool: "edit_file" | "run_command",
+  tool: "edit_file" | "run_command" | "execute_code" | "execute_code" | "execute_code",
   candidate: string,
 ): boolean {
   const normalized = tool === "run_command" ? normalizeRuleCommandCandidate(candidate) : candidate
@@ -737,7 +826,7 @@ const EXACT_ONLY_COMMANDS = new Set([
 ])
 
 export function suggestPermissionPattern(
-  tool: "edit_file" | "run_command",
+  tool: "edit_file" | "run_command" | "execute_code" | "execute_code" | "execute_code",
   targetOrCommand: string,
   args: readonly string[] = [],
 ): { readonly pattern: string; readonly summary: string } {
@@ -881,7 +970,7 @@ function hasShellMetaChars(text: string): boolean {
 }
 
 export function assessActionSafety(
-  tool: "edit_file" | "run_command",
+  tool: "edit_file" | "run_command" | "execute_code" | "execute_code" | "execute_code",
   targetOrCommand: string,
   args: readonly string[] = [],
 ): ActionSafetyAssessment {

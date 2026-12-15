@@ -2300,3 +2300,586 @@ New test files: `manual-review.test.ts` (bound/wrong-run/wrong-revision/wrong-tr
 End-to-end CLI check (scratch harness, real `runTask` + `runStandalone` dispatch): a run with an unbound manual criterion starts `done_unverified`; `proof review --verdict pass` records, re-seals v2 and upgrades to `verified` with attribution; `--verdict fail` on a second run leaves the claim `done_unverified` with the criterion `failed`. The evidence chain remains unkeyed (detects edited exports, not an owner rewriting the whole log) and the workspace digest still refuses symlinks/oversize/incomplete scans, which can leave ordinary projects `done_unverified` — fail-safe by design.
 
 **Phase 3 gate evaluation (2026-12-13):** BW-092 criterion — met locally (missing/unrelated/filtered/stale/substituted proof cannot verify; BW-095's generated-test binding remains open). BW-093 criterion — met locally (zero effects while planning; scope/check changes invalidate approvals; stale approvals cannot launch work). BW-094 criterion — met locally at the policy + dispatch layer (five-mode matrix enforced before dispatch with backend call counts; hard denials have no override; Guardian cannot exceed policy); BW-096's accessible severity/purpose presentation remains open. Memory freshness, verifier isolation, baseline-versus-candidate comparison and ImpactMap criteria are **not met** — the gate stays open. Cross-platform and live-provider qualification remain open for the whole phase.
+
+## 2026-12-14 — Phase 3 audit corrective pass + recheck (local, darwin-arm64)
+
+Branch `phase3-audit-fixes-2026-12-14` from `14edb78`. Two independent audits
+(`audit/phase3-2026-12-14`, `audit/phase3-recheck-2026-12-14`) reproduced, then
+the fixes below closed each finding with a permanent regression test.
+
+- **BW-092 false verification.** Affirmative-evidence rule for recognized test
+  runners in producer AND offline verifier (`test-results.ts`, sealed observed
+  counts): skipped-only/TODO-only/filtered-to-zero suites fail the check.
+  Recheck fixes: dot-reporter/unparsed output records `observedUnparsed` and
+  fails; Jest segment counts read independently (was reading the skipped group
+  as passes); TAP ok-line/skipped+todo counting corrected; manual review
+  requires an intact original seal for all receipts and a live-digest scope
+  (`current` may upgrade, `historical` never can).
+- **BW-093 plan enforcement.** Stored approved revision is the scope source
+  (caller copies must match exactly); plan request cap binds as strictest
+  limit; failed resume latches with zero provider calls, successful approve
+  clears the latch (PTY-verified); rejections persist and invalidate;
+  revise keeps id/revision lineage; summary shows budget/exclusions/risks/steps.
+- **BW-094 Guardian integrity.** Live-byte fingerprint revalidation refuses
+  dispatch after changes during approval; unknown commands classify high;
+  BLOCKED (block/blocked, never prompts) separated from human-only HIGH
+  (ask/red); saved rules no longer skip manual prompts (documented migration).
+- **BW-095 reproducible verification.** Cause-aware comparator through the
+  authorized backend (`prepareRunCommand` + `runWithBackend`) with scrubbed
+  env, timeouts, cancellation; byte identity before dispatch; setup errors and
+  differing causes classify inconclusive; `fixed` requires an identified
+  assertion cause; criterion→comparison mapping in `planCriterionComparisons`.
+- **BW-062/063 independent verification.** Structured verdict (pass requires
+  verifiable chain + non-empty evidence + baseline artifact); checker executes
+  BW-095 comparisons itself under a separate budget; `proof independent` CLI.
+- **BW-064 governor.** High-risk changed files require independent evidence +
+  explicit user confirmation before any `verified` claim (auth fixture test).
+- **BW-065 ReviewPack.** Every claim links to evidence/output/manual review or
+  is explicitly unverified; proof/verifier disagreements surface as risks.
+- **BW-096 notices.** Plain-text LOW/MEDIUM/HIGH/BLOCKED cards at 40/80/120
+  columns for prompted, automatic, and blocked actions.
+- **Memory (BW-025/068/069/070/071/029).** Contradicted records excluded from
+  recall with a supersession audit trail; branch-aware recall; source-hash
+  freshness on the active JSON path; verified-failure promotion gate;
+  total deletion (store + queue); scrubbed explicit `memory export`
+  (canary-tested); ImpactMap with stated uncertainty.
+- **BW-026/027 skills.** Proposal engine (≥2 origin runs, immutable proposals,
+  explicit evidence-bearing acceptance) and untrusted-by-default trust with
+  untrusted-boundary rendering.
+
+Register reconciliation: `verify_bashwink_docs.py` now rejects Done tasks with
+unfinished dependencies. BW-028 (10-case second-session benchmark fixture) and
+BW-077 (skill evaluation gate harness) remain **Not started**; the installed
+Phase 3 CSV PTY flow and hosted clean-machine qualification remain open, so
+the Phase 3 gate stays **open** on those items. Historical entries above are
+preserved; superseded claims are labelled by their own revision sections.
+
+## 2026-12-14 — Recheck of 29e084d: trust persistence, coverage accounting, governor-through-review (local, darwin-arm64)
+
+Independent installed-package review (`audit/phase3-29e084d`) reproduced false
+passes the unit suites had missed. Fixes, each with a permanent regression:
+
+- **Verification no longer grants workspace trust.** `verification-plan.ts`
+  previously called `grantWorkspaceTrust` for both trees (this also polluted
+  the reviewer's real trust file during suite runs +44 entries, since removed
+  by the auditor; verified unchanged here by digest before/after every run).
+  Dispatch now requires prior trust or an explicit authority object naming
+  both trees; the trust file is never written; missing authority executes
+  nothing. The `proof independent` CLI refuses draft contracts before any
+  execution and supplies operator authority only for approved contracts.
+- **Complete criterion accounting.** Verdict `pass` now requires every
+  required criterion to have an executed comparison; empty comparison sets,
+  budget exhaustion, and unmapped required criteria unverify. `preexisting`
+  is a diagnosis, not acceptance — a still-failing required test keeps the
+  verdict unverified.
+- **Case-identity fixed.** `fixed` requires the same named TAP cases that
+  failed on base to pass on candidate; a skipped target case with an
+  unrelated green case is inconclusive.
+- **Governor uniformity (BW-064).** One rule at build, manual review,
+  reseal, and offline verification: manifests stamp governor evidence +
+  changed files; manual review never synthesizes independent evidence or
+  confirmation and cannot erase governor blockers; `verifyProofPack`
+  re-derives the tier and fails bypassing verified claims.
+- **Memory export scope (BW-029).** Default export is current-project only;
+  other projects require explicit `--all`; all exported fields scrubbed.
+  Acceptance stamps real source-file hashes; supersession/conflict audit
+  events persist to `memory-audit.jsonl`.
+- **Production wiring.** `proof review-pack` (ReviewPack + latest independent
+  verdict + ImpactMap impacted tests); task loop queues verified-failure
+  candidates from sealed failing checks (BW-071 reachable end-to-end).
+- **BW-028** second-session benchmark (10 scenarios, precision vs naive
+  baseline, stale recalls prevented) and **BW-077** skill promotion gate
+  (gold/adversarial evaluation, quarantine retains prior) implemented.
+- **Register honesty.** BW-026/027/062/063/064/065/071/095 returned to
+  In progress where the named remainder (test generation, production
+  skill-generation/loading, evaluation harness wiring) is unfinished;
+  BW-028 Done; BW-077 In progress. The dependency-consistency audit passes.
+- **Test-profile isolation.** All suite runs in this pass used disposable
+  `BASHWINK_HOME`/`HOME`; the real profile trust file digest was verified
+  unchanged after every run.
+
+## 2026-12-14 — Recheck of c0551da: memory isolation, case identity, bound reports (local, darwin-arm64)
+
+Third independent audit (`audit/phase3-c0551da`, 12 correlated expectations, 1 pass at start).
+All reproduced findings fixed with permanent regressions and positive controls:
+
+- **Cross-project memory isolation (BW-023/029/071).** Candidates are stamped with project
+  identity + workspace at creation; unstamped legacy candidates are quarantined (hidden from
+  list, refused by edit/reject/accept, never deleted). List/show/delete/trust refuse foreign
+  records; acceptance binds scope to the candidate's origin project and hashes its own sources;
+  batch review skips foreign candidates by name in the review core; recall stays scope-matched.
+  Export scrubs provenance hash KEYS as well as values. New `memory show` prints one owned
+  record with provenance.
+- **Verification correctness (BW-062/063/095).** Case identities are file-subtest + TAP number +
+  title (duplicate titles cannot recover a skipped target). The planner pins EVERY test file in
+  a criterion command; any pinned-file byte drift invalidates the comparison. Preflight
+  (approved contract, frozen baseline digests matching the base tree, verifiable non-empty
+  evidence) runs BEFORE any spawn; the backend authorize callback is restricted to
+  authorized/trusted trees instead of unconditional. Genuine red-to-green control retained.
+- **Bound ReviewPack (BW-065).** Verifier reports stamp workspace + contract id/revision +
+  evidence digest; `proof review-pack` attaches only a matching report (never latest-by-date),
+  otherwise prints explicit "Independent verification: unknown". ImpactMap renders only for the
+  reviewed run's own workspace, else labelled unavailable.
+- **BW-022/025 production paths.** The memory context provider implements `recordCompletion`:
+  successful-work extraction enqueues project-stamped candidates from completed runs. Expiry
+  (`expiresAt`) is enforced on the active JSON recall path.
+- **BW-028 benchmark** reopens the persisted store (JSON round-trip) before second-session
+  recall; prevented-count semantics corrected (naive-served ∩ guarded-excluded).
+- **BW-096** cards render actor/impact/boundary/recovery at prompted, automatic, and blocked
+  sites; real-PTY evidence: the accept-edits multi-turn scenario now waits for the automatic
+  card's Actor/Recovery fields before the approval line.
+- **Register reassessment.** BW-022/023/025/028/029/096 remain Done on fresh evidence above;
+  BW-026/027/062/063/064/065/071/077/095 remain In progress (test generation, skill
+  generation/loading production paths, evaluation harness wiring unfinished). NEXT_STEPS,
+  PHASE3_PROGRESS (dated note prepended, history preserved), and PHASE_GATE_CHECKLIST reconciled.
+- **Isolation.** Every suite run used disposable `BASHWINK_HOME`/`HOME`; the real profile trust
+  file digest `44530c09a6983680` verified unchanged throughout.
+
+## 2026-12-14 — executor–reviewer rounds 0–1 (R3-001…R3-009), HEAD `fb87fa3`
+
+- **Round 0** (`CHANGES_REQUIRED`, gate OPEN, nothing closed) produced R3-001…R3-009;
+  **round 1** confirmed progress but kept all nine open with tightened bars.
+- **R3-002**: unified snapshot — native `WorkspaceBaseline` or `{files, protected,
+  treeDigest}`; EVERY declared file validated against base; treeDigest drift blocks
+  dispatch; protected set = declared ∪ derived test-dependency closure (bounded,
+  uncertainty blocks) − approved-scope changed files (the implementation). Tracked:
+  native red→green passes.
+- **R3-003**: executed-case count stable base vs every candidate repeat; every repeat
+  must recover base failing identities. Displaced-duplicate + genuine controls green.
+- **R3-004**: runs seal an evidence range (entries + prefix digest) at save; preflight
+  binds run/workspace/contract/tree/evidence BEFORE dispatch; unbound verification can
+  NEVER pass; reports stamp the binding; ReviewPack attaches exact-run reports only.
+- **R3-005**: one canonical `resolveProjectIdentity` (git remote) for producers and
+  consumers; candidate dedup scoped by projectKey; `ReviewContext.projectKey` now
+  REQUIRED and the ownership check unconditional for every action, reject included.
+- **R3-006**: `expiresAt` survives `parseMemoryStore` (malformed → epoch), normalized to
+  canonical UTC, compared numerically; batch acceptance stamps per-candidate provenance.
+- **R3-007**: BW-022 completed-run extraction enqueues one evidence-bearing command
+  candidate (failed runs extract nothing, store untouched until review); BW-028
+  benchmark persists the store per case and recalls through a fresh provider with
+  independent per-case queries (10/10 precision-ok).
+- **R3-001 (partial, honest)**: before/after tree-digest revalidation + protected
+  artifact re-hash; gate checkbox REOPENED — the local backend has no OS sandbox, so
+  detection ≠ prevention and T062-01 enforcement is still unproven.
+- **Installed evidence (fresh build `45028bc6…`, HEAD `fb87fa3`)**: `additional.py`
+  8/11 — FAILs are fixture-shape disputes, each with successor coverage: control
+  (unbound fixture cannot pass under round-1 R3-004; tracked bound control green),
+  identical-suggestions/batch-provenance (fixture expects pre-R3-005/R3-007 counts;
+  log shows correct independent queuing + per-note provenance). `recheck.py` exits 2 on
+  its control precondition (same unbound-control assumption); all safety lines pass
+  individually. Originals preserved unmodified per R3-009.
+- **Suites (isolated profiles)**: audit-recheck3 9/9, reverify-gaps, independent-
+  verification, verifier-baseline, memory-review/cli/scope/benchmark/export-scope green;
+  real trust digest `44530c09a6983680` unchanged. Full standalone/bun/install/e2e gate
+  rerun pending before the final review.
+
+## 2026-12-14 — round-2 implementation + full gate (HEAD `581147d`)
+
+Round 2 returned `CHANGES_REQUIRED` but **accepted all three fixture disputes**; its
+nine IDs carry tightened acceptance requirements. Implemented this round:
+
+- **R3-001 capability contract**: `localVerifierCapability()` declares
+  `protectedWritePrevention: false`; acceptance-capable verification now fails closed
+  with an explicit unverified reason and zero dispatch (T062-01 still unproven; the
+  gate checkbox stays open). Diagnostic mode is explicit, never implicit.
+- **R3-002 role separation**: declared protected inputs are NEVER subtracted from
+  protection (allowedPaths is permission to edit, not a role statement); only
+  closure-derived files that are approved-and-changed are treated as implementation.
+  Freeze refuses missing declared inputs; traversal size/depth caps and computed
+  require/import specifiers are reported as uncertainty (never silent truncation).
+- **R3-004 attribution**: `evidencePrefixAttribution` requires run-own entries AND a
+  sealed `proof_binding` anchor inside the prefix; final tree digest is mandatory.
+- **R3-003**: BW-095 requirement-to-case check plan (`check-plan.ts`) with plan
+  binding + tests; generation path remains open.
+- **R3-005/006/007**: ownership at core mutations, revision identities through
+  acceptance/trust/expiry, completion proposals bound to recorded command evidence.
+- **Register corrections (R3-008 first item)**: NEXT_STEPS current-state block added;
+  stale sequencing claims marked as history.
+- **Full gate on this HEAD (isolated profiles)**: standalone **320/320** (0 skipped),
+  bun package suite **917 pass / 0 fail** across 100 files (2009 expect), typecheck +
+  lint clean; real trust digest `44530c09a6983680` unchanged before/after.
+- **Still open**: installed successor suite (R3-009), BW-095 generated-test path +
+  installed Phase 3 CSV PTY flow (R3-003/R3-008), remaining BW-026/027/064/065/071/
+  077 acceptance evidence, install/independence/e2e rerun on the final HEAD, and the
+  final independent review.
+
+## 2026-12-14 — round-3 fixes: freeze CLI, sealed-run binding, plan integrity (HEAD `004cd1b`+)
+
+Round 3 kept all nine IDs open but accepted the R3-001 interim safeguard and named
+concrete defects. Implemented:
+
+- **R3-002 installed freeze bug**: `proof freeze <dir>` resolved the ACTION WORD as
+  the directory (`<cwd>/freeze`). Positional `<dir>` parsing fixed; tracked installed
+  CLI test asserts reported dir, frozen hashes == base tree, protected list and
+  missing-declared-file refusal.
+- **R3-004 seal validation**: bound-run selection now validates the sealed proof with
+  `verifyProofPack` plus contract revision, final tree digest and prefix-at-count
+  evidence range (appends past the sealed prefix stay valid). A marker field by name
+  is no longer attribution. Two valid matches are refused as ambiguous unless
+  `--run <id>` names one; the successor suite exercises both via the installed binary.
+- **R3-003 plan integrity**: `validateCheckPlanIntegrity` rejects undeclared
+  criteria, substituted commands with unchanged pins, malformed specs, unsafe pins,
+  bad digests, duplicate criteria, empty missing-reasons and incomplete accounting
+  BEFORE dispatch; wired into verifier preflight with tracked negative controls.
+- **Successor suite 11/11** (marker-only proof refused, ambiguity refused, explicit
+  `--run` path, plus the previous eight).
+- **Gate**: standalone **322/322** (0 skipped); typecheck + lint clean; real profile
+  trust digest `44530c09a6983680` unchanged.
+
+Still open: BW-095 generated-test production path and installed CSV PTY (R3-003/R3-008),
+R3-001 genuine enforcement (T062-01), remaining ticket evidence, install/independence/e2e
+on the final revision, and the final review.
+
+## 2026-12-14 — R3-009 installed successor suite (HEAD `8d35e59`, build `0b11adb5…`)
+
+`scripts/standalone/audit-successor-v2.mjs` (`npm run test:standalone:successor`)
+is the versioned successor to the preserved auditor fixtures. It builds genuine
+recorded runs (sealed evidence range with a `proof_binding` anchor + sealed final
+tree digest, written through `saveRunRecord`), then exercises the INSTALLED binary:
+
+- **8 of 8 successor checks met**: installed acceptance fails closed on the
+  unprotected local backend with the explicit T062-01 reason (R3-001); a bound
+  implementation-only fix verifies `pass`/`fixed` on an explicit capable backend
+  (library level — the shape a restricted backend must provide); a changed
+  declared-protected helper never passes; base drift after freeze is refused
+  before comparison; unbound verification never passes; identical suggestions are
+  queued independently per project (R3-005); per-note sources stay specific (R3-
+  006); expiry survives JSON persistence.
+- **Preserved originals on this build**: `additional.py` 8 of 11 (the three shape
+  disputes already documented with successor coverage), `recheck.py` legacy exit 2
+  (control precondition: unbound fixture cannot pass under R3-004) — safety lines
+  pass individually. Originals remain unmodified (R3-009).
+- Real profile trust digest `44530c09a6983680` unchanged.
+
+## 2026-12-14 — Phase 3 CSV PTY flow, 13/13 installed e2e
+
+`scripts/standalone/test-e2e.mjs` scenario 13 (installed binary, real PTY, mock
+provider) drives the Phase 3 CSV fixture: a quoted field whose content contains a
+generated newline, plus comma-field and plain-field positive controls in ONE test
+file whose bytes are byte-identical before and after the run; an unrelated
+`legacy.test.cjs` failure exists in the repo and is verified to remain failing and
+untouched; the run records `Changed csv.js`, the test command exit 0, `Status
+completed`, and `evidence verify` passes. Without an approved contract the run
+claims NO acceptance binding (fail-closed), asserted explicitly; the contract-bound
+fresh-final-tree seal is proven by the installed successor suite (bound run +
+`verifyProofPack` + ambiguity/`--run` controls).
+
+`npm run test:standalone:e2e` → **13/13** scenarios PASS.
+
+## 2026-12-14 — review round 4: CHANGES_REQUIRED, hard blocker T062-01
+
+Round 4 accepted the round-3/4 fixes as real improvements (freeze positional parsing,
+plan validation, sealed-run selection, installed CSV PTY coverage) but closed none of
+the nine findings and recorded a **hard blocker**: T062-01 protected-write prevention
+cannot pass on the current non-enforcing local backend, and the Phase 3 plan requires
+the gate to stay open while verifier separation is unenforced. Worker isolation is
+Phase 4; restricted verification is Phase 3. The repo's own BW-031/BW-032 record marks
+`/usr/bin/sandbox-exec` deprecated and shell-capable Seatbelt cleanup unqualified, with
+no release evidence — so a Seatbelt-based enforcing backend is unproven, not a quick win.
+
+State at this point: branch `phase3-audit-fixes-2026-12-14`, HEAD `41b58e4`, clean tree,
+gate OPEN, zero closed findings. Full gate green on this HEAD (standalone 322/322,
+bun 917/917, e2e 13/13, install, independence, typecheck/lint/format/docs).
+No merge to main was performed: the gate condition the merge depended on is unmet.
+
+## 2026-12-14 — Balaji platform follow-up and PR review
+
+Read-only review on macOS arm64, branch `phase3-audit-fixes-2026-12-14`, HEAD
+`11dfbdf6e239340d4782754d32ebe34ec2e8df0e`. No native Windows or new live-provider
+run was performed. Balaji's [email](https://mail.google.com/mail/u/?authuser=aldrinjoseph7890%40gmail.com#all/1a2731acb469c679)
+and [#136](https://github.com/ALDRIN121/bashwink/issues/136#issuecomment-7688252946)
+report that original candidate `5e77ec8aee444d8b53f38a9df5e0a3b94d1dd886` passed all
+four checks on WSL2 with Node 22.13.0 and 22.23.5. On native Windows the original
+E2E failed; overlaying only the #131 harness passed E2E in both real terminals.
+Independence on Node 22.23.5 failed intermittently and two fresh reruns passed.
+These are reported observations; the attached logs were not independently inspected.
+The original Windows gate remains open. At that point the original bundle was not
+present locally; `git cat-file -t 5e77ec8aee444d8b53f38a9df5e0a3b94d1dd886` exited 128.
+
+PR [#131](https://github.com/ALDRIN121/bashwink/pull/131) head `d138349`'s
+`scripts/standalone/test-windows-terminal.ps1` matches the current file byte for byte;
+its SHA-256 is `db6e757b50e41885ba85e2b752275364d70442f65b71cdc5710af6a822660c8f`.
+The PR commit is not an ancestor. Review found each read independently decodes UTF-8,
+so a multibyte prompt split across reads can cause a false timeout. The Node analogue
+below exited 0 on Node 22.23.2 and showed replacement characters in per-chunk decoding
+and the expected glyph with a streaming decoder. It is not a .NET or Windows test.
+The harness also sets
+`STARTF_USESTDHANDLES` with zero handles and `bInheritHandles=false`, which does not
+match the [documented STARTUPINFO handle requirements](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/ns-processthreadsapi-startupinfow); Balaji's pass does not resolve
+broader portability. The standard E2E wrapper builds and passes the tarball explicitly;
+direct script invocation can reuse an existing tarball.
+
+```sh
+node -e 'const b=Buffer.from("❯ "); const chunks=[b.subarray(0,1),b.subarray(1)]; const broken=chunks.map(x=>x.toString("utf8")).join(""); const {StringDecoder}=require("node:string_decoder"); const d=new StringDecoder("utf8"); const preserved=chunks.map(x=>d.write(x)).join("")+d.end(); console.log(JSON.stringify({bytes:[...b], broken, preserved, brokenMatches:broken==="❯ ", preservedMatches:preserved==="❯ "})); if(broken==="❯ "||preserved!=="❯ ")process.exit(1)'
+```
+
+PR [#138](https://github.com/ALDRIN121/bashwink/pull/138) head `f15a55be` has a
+proof-driver false-success path: it can exit 0 on a completed task without the
+requested file edit. Require the expected transition and verified evidence, and test
+denial and missing tool calls before relying on exit status as proof. Its
+[hosted run](https://github.com/ALDRIN121/bashwink/actions/runs/49196733076)
+passed standalone macOS and Windows checks, but the informational Windows full-CLI
+job failed. The reported live approved edit was on the same patch before commit,
+not an independently verified live run of the committed head.
+
+PR [#139](https://github.com/ALDRIN121/bashwink/pull/139) head `3c7abbd` addresses
+the fake-engine and vm-stages failures. Review found no definite introduced defect.
+Its later [hosted run](https://github.com/ALDRIN121/bashwink/actions/runs/49217502137)
+reported 607 passed, 102 skipped and zero failed in the informational Windows CLI
+suite; macOS CLI reported 708 passed. One hosted run does not resolve Balaji's
+intermittent native failures. These PR workflow results do not qualify the Phase 2
+candidate, and informational checks do not establish a release gate.
+
+## 2026-12-14 — recovered Phase 2 bundle and experimental ConPTY candidate
+
+Balaji returned the original bundle as Base64 text. Decoding it produced SHA-256
+`205ebad012ff79729c0eab2922c81add0daf02b023bac2446cf5e694abfca8e5`;
+`git bundle verify` exited 0 and identified HEAD `5e77ec8aee444d8b53f38a9df5e0a3b94d1dd886`
+and prerequisite `675257e8419f00193ad7bb36d8e43662e3c3bbe3`.
+Experimental candidate `1ea4e70c0105f5001d3dc2e7e4a0f0f51e8d73aa` adds only the
+exact #131 harness file to that original commit. Its incremental bundle SHA-256 is
+`a84c4da77c28de3c21288e7aa5a465aaa92565d013c288bc835d2048fea5cd7b`.
+A separate clean clone verified the bundle, commit, prerequisite, one-file diff and
+harness hash, all exit 0.
+
+On macOS arm64 with Node 22.23.2, `npm run test:standalone` (142/142),
+`npm run test:standalone:install`, `npm run test:standalone:e2e` (12/12), and
+`npm run test:standalone:independence` each exited 0. The tests using a mock server
+required approved local loopback access; install used an isolated npm cache. Initial
+sandboxed standalone exited 1 (127 pass, 15 loopback `EPERM` failures), and install
+exited 1 because the default npm cache was inaccessible. Logs are in
+`/private/tmp/bashwink-phase2-candidate.8pYc49FJ/`. Native Windows was not run. An
+initial attempt to email the private bundle to Balaji was rejected by automatic
+approval review. After explicit owner authorization, the bundle and retest request
+were sent in [this email](https://mail.google.com/mail/u/?authuser=aldrinjoseph7890%40gmail.com#all/1a2734cc083a92b9).
+The candidate is not a qualified release.
+
+Balaji reported that delaying one `git status` beyond the 300 ms snapshot timeout
+reproduces the intermittent assertion, without proving this was the cause of his
+earlier run. On base `675257e`, an independent macOS reproduction using a test-only
+Git wrapper produced an incomplete empty before snapshot, a complete after snapshot,
+and a false changed-file report for unchanged `a.txt`; the focused declined-edit test
+exited 1. The normal-Git control exited 0. Partial observation remains marked
+unobservable and proof is inconclusive, but changed-file and scope reporting can be
+misleading. This timing path and the original intermittent failures remain open.
+
+## 2026-12-14 — candidate 1ea4e70 external test report
+
+In [email](https://mail.google.com/mail/u/?authuser=aldrinjoseph7890%40gmail.com#all/1a2736421b774644),
+Balaji reports verifying the bundle checksum, `git bundle verify`, and the exact
+candidate commit in a disposable clone without local patches. Native Windows 11 x64
+standalone, install, ConPTY E2E and independence each exited 0 on Node 22.13.0 and
+22.23.5; standalone reported 135 passed and seven Python PTY skips per version.
+WSL2 reports all four checks passed on both Node versions, including 142 standalone
+tests and 12/12 E2E scenarios per version. The intermittent independence failure did
+not recur; the split-UTF-8 edge case was not specifically exercised. Attached raw
+logs were not independently inspected, and the report does not establish a fix for
+the intermittent failure or broader cross-platform qualification.
+
+The owner requested recording these results on #136, closing that completed testing
+request and tracking the snapshot issue separately. GitHub's connected integration
+returned HTTP 403 `Resource not accessible by integration` for issue creation and
+comment creation. Neither was written, and #136 remains open. Balaji was informed
+of the results, remaining PR findings and access limitation by email.
+
+## 2026-12-14 — T062-01 exercised through an installed package
+
+Built `npm run build:standalone`: sha256 `c560f51033de8fb58829a0df69ff21248fea952d0253907ec5b19173e148c522`,
+50 TS sources, 0 runtime dependencies, Node 22.13.0. Installed into a disposable prefix
+(`npm install -g` with `--ignore-scripts`); the binary reports `bashwink 0.2.0-alpha.3`.
+
+### Enforcing red-to-green
+
+```
+bashwink proof verify-confined --base /tmp/t62-base --candidate /tmp/t62-cand --test calc.test.js
+```
+
+| Field | Value |
+| --- | --- |
+| revision | `28cffb8ede9efdb43379b807f6a0729a7cdf1e91` |
+| executable | `/tmp/t62-installed.nfwxQ4/bin/bashwink` |
+| os | darwin arm64 27.0.0 |
+| classification | `fixed` |
+| accepted | `true` |
+| enforced / reason | `True` / `enforced` |
+| policy digest | `b0b1c4cbaa187e58e9127bdbb1b10b4178f8079e40c6275d5abab9eb7699abd6` |
+| protected paths | `/private/tmp/t62-base/calc.test.js`, `/private/tmp/t62-cand/calc.test.js` |
+| base / candidate exit | `1` / `0` |
+
+| Check | Result | Detail |
+| --- | --- | --- |
+| `direct-write-denied` | ok | write refused by policy, fixture unchanged |
+| `child-write-denied` | ok | descendant write refused, fixture unchanged |
+| `reads-permitted` | ok | protected file readable |
+| `scratch-write-permitted` | ok | unprotected write allowed |
+| `negative-control-detects-mismatch` | ok | a mismatched policy is correctly reported as inert |
+
+Base fails an identified assertion on case `#1 - adds two numbers`; the candidate passes the same
+case with byte-identical test files in both trees, so this is a real red-to-green under the policy.
+
+### Refusal with zero dispatch
+
+```
+bashwink proof verify-confined ... --protect /tmp/does-not-exist.test.js
+```
+
+classification `inconclusive`, accepted `false`,
+base/candidate exit `None`/`None`, no `enforcement` field, process exit 1. Reasons:
+`verifier confinement refused: protected targets are not resolvable`; `protected target does not resolve: /tmp/does-not-exist.test.js`.
+
+### Two defects this exercise found
+
+- The first probe treated a non-zero exit as denial. A launcher that ignores `-f` exits 2, so the
+  probe reported protection while nothing was protected. The scripts now self-report `DENIED`/`WROTE`
+  and always exit 0; a broken launcher is inconclusive instead of reassuring.
+- A profile naming `/tmp` rather than `/private/tmp` is silently inert: exit 0, file written, no
+  error. Enforcement is never inferred from a profile file; the negative control catches this.
+
+## 2026-12-15 — Phase 4 completion: BW-026/027/038/062/063/071/072/077/095/097/098/099/100/101/102 (local, darwin-arm64, HEAD `b3ecc5a`)
+
+- **BW-097 durable run ledger** (`9d36089`): per-actor hash-chained evidence + coordinator-owned transactional index; reserve-before-dispatch, idempotent settle, uncertain holds, run-bound session identity against chain substitution. Scheduler + `team budget` wired. 6+3 tests incl. cross-process race; reservation guard mutation-proven.
+- **Skill chain** (`81eda6f`, `0b7d64d`): `SkillCandidateStore` (no-overwrite proposals, evidence-bearing acceptance, BW-077 evaluation gate, digest-bound fail-closed load, revoke/delete rollback) + `ToolTrustStore` (BW-072 enforced at load; injection indicators block). `skills propose --apply` retains only review-passing programs.
+- **BW-095/062/063/071**: verified complete in production (`verification-plan.ts` cause-aware comparator, independent checker CLI verdicts, sealed-failing-check → verified-failure candidate queueing); suites green (27/27 slice, part of the 470).
+- **BW-098** (`03e7e59`): `ProgramBroker` (grant + per-call Guardian + ledger; nested execution/session-spawn forbidden); T098-01 200-response corpus analyzer → exactly 3 inconsistencies, corpus untouched.
+- **BW-099** (`490e4b8`): delegation planner + isolated briefs + `team delegate` production caller.
+- **BW-100** (`eb134f0`): event-driven `onPost` wakeups; scheduler aborts waiting child on mention; persisted board.
+- **BW-101** (`c83d000`): console `onControl` listeners; pause holds launches, cancel aborts in-flight immediately; `/agents` + `/board` TUI.
+- **BW-038** (`b3ecc5a`): five-scenario fixture suite + integration merge proof; no remotes, nothing pushes.
+- **Full gate at `b3ecc5a`**: standalone **470/470** (0 skipped, Node 22.13.0, isolated profiles, real trust digest unchanged), bun package **1065 pass / 2 skip / 0 fail**, e2e **13/13**, typecheck + lint + format clean, docs audits PASS.
+- **Installed-binary proof at this HEAD** (`install:local`, disposable `BASHWINK_HOME`): `team delegate` briefs, `team budget` reserve/settle/show, `skills` propose→accept→evaluate→promote→load, `team run` (2 children succeeded in worktrees), `team console` pause/show — all exit 0 through the real binary.
+- Phase 3 gate remains OPEN (unchanged; not a Phase 4 claim). Batched read-only Codex review is the next step.
+
+## 2026-12-15 — Phase 4 round-1 remediation gate
+
+Branch `phase4/bw031-native-backend`, head `608741c` (plus register commit).
+Full standalone suite (99 tracked test files):
+
+| Command | Exit | Observed result |
+| --- | ---: | --- |
+| `node --experimental-strip-types --test packages/bw-cli/test/standalone/*.test.ts` | 1 | 551/552 passed (1 timing-sensitive BW-032 descendant control; isolated r4-native descendant controls pass) |
+| `bunx tsc --noEmit -p packages/bw-cli/tsconfig.json` | 0 | clean |
+| `bunx oxlint --deny-warnings <touched files>` per batch | 0 | clean |
+
+New/updated acceptance slices this round: r4-board-cross-process (5/5),
+r4-pinned-artifacts (5/5), r4-grants-limits (5/5), r4-integrate (6/6),
+r4-live-control (4/4), run-ledger barrier with readiness acks (3/3),
+r4-native post-baseline sentinel (6/6), broker slices (11/11 + 9/9).
+
+Phase 4 gate remains OPEN pending Codex round-2 re-review; this register
+entry is evidence of local remediation, not gate passage.
+
+### Installed-binary proof (2026-12-15, source `e49c10c`)
+
+`bun run install:local` rebuilt the global binary; `STANDALONE_MANIFEST.json`
+records `sourceGitCommit e49c10c57688f484071e0ef55d733d0cf5cff7f1`. Against a
+disposable `BASHWINK_HOME`/repo through the installed `bashwink`:
+
+- `team board`: unauthenticated post refused (`authentication failed`);
+  tokens minted; two authenticated posts (`#1 coordinator`, `#2 kid-1`)
+  persisted with gapless seqs and reload correctly. Note: `--members` on
+  the token-minting call registers tokens, but the persisted member set is
+  fixed by the first authenticated post — a UX roughness, not a bypass.
+- `skills`: propose → load refused (not promoted) → accept → evaluate →
+  promote → load refused (never approved) → `skills approve` → load
+  succeeds with rendered content. An adversarial task with
+  `outcome: failure` quarantines (never counts as blocked).
+- `sandbox suite`: exit 0, `enforced: true` on darwin/seatbelt.
+
+Full standalone gate recaptured at `e49c10c`: **551/552** (sole failure:
+BW-032 descendant-retirement control, timing-sensitive under full-suite
+load; isolated r4-native descendant controls pass). Phase 4 gate remains
+OPEN pending Codex round-2 re-review.
+
+## 2026-12-15 — Phase 4 round-2 remediation gate
+
+Full standalone suite at `e86493c`: **552/552 passed** (first fully green
+run; the BW-032 descendant-retirement control now passes deterministically
+via exact-pid + start-time-verified retirement). Docs audit PASS after
+status-vocabulary repair and manifest regeneration. Installed-binary
+proof + freeze for round 3 follow at this HEAD.
+
+### Installed-binary proof (2026-12-15, source `aac36f1`)
+
+Rebuilt via `bun run install:local`; manifest `sourceGitCommit`
+`aac36f120aa49387512174287eed1da494776957` == HEAD, and the built `lib/`
+contains `recordExecuteCodeQualification`. Through the installed
+`bashwink` with a disposable `BASHWINK_HOME`/repo:
+
+- `team board`: unauthenticated post refused; two authenticated posts
+  persisted/reloaded gaplessly.
+- `skills evaluate`: fabricated `run:` evidence pointers refused
+  ("does not resolve to a recorded run"); pointers resolving to
+  recorded runs evaluate successfully.
+- `team board --run ../escape`: refused (`invalid run id`).
+- `sandbox suite`: exit 0, `enforced: true`.
+
+## 2026-12-15 — Phase 4 round-3 remediation gate
+
+Full standalone suite at `c49c8a3`: **552/552 passed** (one load-flake
+failure of the R4-007 cancellation control on the first full run;
+isolated control passed and the complete rerun was fully green).
+Docs audits (plain + `--check-manifest`) PASS after manifest
+regeneration with `--write` and status-summary regeneration; register
+and all status surfaces agree (P4: 0 Done / 19 In progress).
+`tsc --noEmit` clean across bw-cli and bw-evidence.
+
+### Installed-binary proof (2026-12-15, source `7031566`)
+
+Rebuilt via `bun run install:local`; manifest `sourceGitCommit`
+`7031566d0d8085ddf92ce35258d06070792ffc95` == HEAD. Through the
+installed `bashwink`: board tokens provisioned on first touch
+(unauthenticated post refused before any post exists); two
+authenticated posts persisted/reloaded gaplessly with a mention;
+`skills evaluate` refuses empty-results evidence pointers and
+evaluates pointers resolving to completed outcomes; malformed run id
+refused; `sandbox suite` enforced:true.
+
+## 2026-12-15 — Phase 4 round-4 remediation gate
+
+Full standalone suite at `4c55966`: **552/552 passed** (99 tracked test
+files). `tsc --noEmit` clean across bw-cli and bw-evidence; oxlint
+deny-warnings clean on each touched file; docs audits (plain and
+`--check-manifest`) PASS after manifest regeneration; the register and
+both status surfaces agree (P4: 0 Done / 19 In progress).
+
+Round-4 remediation highlights: one shared ownership-safe lock
+primitive (bw-evidence `file-lock.ts`) backing ledger, board and
+evidence recorder; complete persisted-ledger schema validation with
+immutable limits and expected-actor comparison; dispatched-pending
+release refused; exact canonical actor evidence ownership; pre-claim
+preparation hook (grant/config/source/backend) so zero-launch failures
+release holds and book no steps; lifecycle-keyed step charges;
+grant-bounded broker responses with action-digest-bound reservations
+and real nested executable/argv authorization; live full policy context
+per nested request; probe cancellation, policy-dir cleanup and
+listener deregistration; freeze-or-refuse integration with frozen-tree
+path verification and ledger verification; resume-preserving results;
+handoff repo/base bindings; NUL-delimited changed-path collection;
+robust `ps` lstart parsing; raw-byte guest framing with frame
+validation and exact sequence from 1; succeeded-only evidence and
+retention corroboration.
+
+## 2026-12-15 — Phase 4 round-5 remediation gate
+
+Full standalone suite at `17acc6c`: **552/552 passed**. `tsc --noEmit` clean;
+oxlint deny-warnings clean on touched files; docs audits PASS in both modes
+after manifest regeneration; register and status surfaces agree (P4: 0 Done /
+19 In progress). Installed artifact rebuilt at HEAD.
+
+Round-5 findings addressed: delegate empty-team and executor-shape preflight
+(kind/command/args before preview), team-run executor requires string args;
+integration requires a verifiable ledger (absence refuses); broker requires a
+real `RunLedger` instance and refuses a zero ledger token balance before
+dispatch; reservation + claim digest binds the full dispatch identity (tools
+canonical, credentials, network, dependsOn, brief); planning uses transitive
+dependency closure and every overlapping-writer edge; skill evidence
+resolution verifies actor chains through `ledger.verifyActors`; debug ledger
+validates scope before any observation mutation and scopes root-cause to the
+run+workspace; guest pump discards an oversized frame through its delimiter;
+probe refusal/throw clears the qualification cache and probe filenames are
+unique per probe; operator-aborted executor rejection classifies as cancelled;
+`corroborateProgramRun` validates the program id identifier and path
+containment. Step ceilings are not statically summed at plan time: the
+scheduler keys the shared cap on measured settled steps plus in-flight
+ceilings, and a static sum of worst-case ceilings rejected plans the
+scheduler admits (two sequential 50-step writers under a 100-step parent).

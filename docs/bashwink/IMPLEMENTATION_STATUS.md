@@ -1,5 +1,17 @@
 # Bashwink — Implementation Status
 
+**14 December platform review:** Native Windows qualification of Phase 2 candidate
+`5e77ec8` remains open. Balaji reports WSL2 passing on both tested Node versions,
+but the original Windows candidate failed E2E and intermittently failed independence.
+His E2E pass with the #131 harness overlay is a different tree. The current branch
+already contains that harness; its Windows behavior is not qualified here. See
+[review evidence](TEST_EVIDENCE.md#2026-12-14--balaji-platform-follow-up-and-pr-review).
+The original bundle was subsequently recovered and experimental candidate `1ea4e70`
+passed four macOS checks. Balaji reports that all four checks passed on native Windows
+and WSL2 for both tested Node versions. The intermittent snapshot failure and the
+untested split-UTF-8 edge case remain open; his raw logs have not been independently
+inspected. These candidate-specific results do not complete broader qualification.
+
 The standalone provider aborts connection setup when an in-flight model
 request is cancelled or times out. Local regression tests verify that a delayed
 DNS result cannot start a connection after the abort. Hosted and bounded
@@ -47,12 +59,12 @@ it. `--check` fails if it drifts from the register.
 | P0 | 9 | 9 | 0 | 0 | 0 |
 | P1 | 10 | 10 | 0 | 0 | 0 |
 | P2 | 16 | 16 | 0 | 0 | 0 |
-| P3 | 24 | 9 | 0 | 0 | 15 |
-| P4 | 19 | 0 | 2 | 0 | 17 |
+| P3 | 24 | 17 | 7 | 0 | 0 |
+| P4 | 19 | 0 | 19 | 0 | 0 |
 | P5 | 9 | 0 | 0 | 0 | 9 |
 | P6 | 9 | 0 | 0 | 0 | 9 |
 | P7 | 7 | 0 | 1 | 0 | 6 |
-| **Total** | **103** | **44** | **3** | **0** | **56** |
+| **Total** | **103** | **52** | **27** | **0** | **24** |
 
 <!-- END GENERATED:status -->
 

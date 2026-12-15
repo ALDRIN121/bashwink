@@ -9,21 +9,19 @@
  * before it, so deleting, reordering or editing any line breaks `verify()`.
  */
 
-import { createHash, randomBytes } from "node:crypto"
+import { createHash } from "node:crypto"
 import {
   appendFileSync,
   closeSync,
-  constants,
   existsSync,
   mkdirSync,
   openSync,
   readFileSync,
   readSync,
   statSync,
-  unlinkSync,
-  writeSync,
 } from "node:fs"
 import path from "node:path"
+import { acquireFileLock } from "./file-lock.ts"
 
 export const EVIDENCE_VERSION = 1
 
@@ -345,68 +343,21 @@ export class EvidenceRecorder {
   }
 
   private withFileLock<T>(fn: () => T): T {
-    const deadline = Date.now() + 5_000
-    const sleepBuf = new Int32Array(new SharedArrayBuffer(4))
-    let attempt = 0
-    while (true) {
-      try {
-        const fd = openSync(
-          this.lockFile,
-          constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY,
-          0o600,
-        )
-        try {
-          writeSync(fd, `${process.pid}:${Date.now()}:${randomBytes(4).toString("hex")}\n`)
-        } finally {
-          closeSync(fd)
-        }
-        try {
-          return fn()
-        } finally {
-          try {
-            unlinkSync(this.lockFile)
-          } catch {
-            // Lock already removed or cleaned up.
-          }
-        }
-      } catch (err) {
-        const code = (err as NodeJS.ErrnoException | undefined)?.code
-        if (code !== "EEXIST") throw err
-        // Reclaim stale locks left by crashed processes.
-        try {
-          const st = statSync(this.lockFile)
-          const raw = readFileSync(this.lockFile, "utf8").trim()
-          const pidStr = raw.split(":")[0]
-          const ownerPid = pidStr ? Number(pidStr) : NaN
-          let ownerDead = false
-          if (Number.isInteger(ownerPid) && ownerPid > 0 && ownerPid !== process.pid) {
-            try {
-              process.kill(ownerPid, 0)
-            } catch (killErr) {
-              if ((killErr as NodeJS.ErrnoException | undefined)?.code === "ESRCH") {
-                ownerDead = true
-              }
-            }
-          }
-          if (ownerDead || Date.now() - st.mtimeMs > 30_000) {
-            try {
-              unlinkSync(this.lockFile)
-              continue
-            } catch {
-              // Another contender unlinked it first.
-            }
-          }
-        } catch {
-          // Lock vanished while inspecting; retry acquire.
-          continue
-        }
-        if (Date.now() >= deadline) {
-          throw new Error(`Timed out waiting for evidence lock ${this.lockFile}`)
-        }
-        attempt += 1
-        const waitMs = Math.min(25, 2 + attempt)
-        Atomics.wait(sleepBuf, 0, 0, waitMs)
-      }
+    // R4-002 (round 5): one shared ownership-safe primitive for every lock
+    // in the tree -- ESRCH-only takeover, atomic rename-claim, garbled-token
+    // grace, ownership-checked release, deadline-bounded retries.
+    let handle
+    try {
+      handle = acquireFileLock(this.lockFile, { timeoutMs: 5_000 })
+    } catch (error) {
+      throw new Error(
+        `Timed out waiting for evidence lock ${this.lockFile}: ${error instanceof Error ? error.message : String(error)}`,
+      )
+    }
+    try {
+      return fn()
+    } finally {
+      handle.release()
     }
   }
 

@@ -223,9 +223,15 @@ function protection(record: StageRecord, options: StageOptions): string | undefi
   let marker: { nonce?: unknown }
   try {
     const markerFile = path.join(record.path, MARKER)
-    const fd = openSync(markerFile, constants.O_RDONLY | constants.O_NOFOLLOW)
+    // Windows has no O_NOFOLLOW, so a symlinked marker must also be refused before opening,
+    // and the opened file must be the one that was checked.
+    const checked = lstatSync(markerFile)
+    if (!checked.isFile()) return "ownership marker is not a regular file"
+    const fd = openSync(markerFile, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
     try {
-      if (!fstatSync(fd).isFile()) return "ownership marker is not a regular file"
+      const opened = fstatSync(fd)
+      if (!opened.isFile() || opened.dev !== checked.dev || opened.ino !== checked.ino)
+        return "ownership marker is not a regular file"
       marker = JSON.parse(readFileSync(fd, "utf8"))
     } finally {
       closeSync(fd)

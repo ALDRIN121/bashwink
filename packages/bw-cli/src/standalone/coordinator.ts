@@ -1019,6 +1019,10 @@ export async function scheduleChildren(
             )
           }
         }
+        // R4-005 (round 4): a failed/timed-out dispatched child consumed
+        // its reservation -- book the envelope ceiling as spent steps so
+        // the shared cap cannot be refinanced by failure.
+        if (reservationCallId !== null) settledSteps += envelope.budget.maxSteps
         results.set(envelope.id, {
           envelope,
           status: "failed",

@@ -2400,7 +2400,7 @@ async function handleHandoff(
       })
       const out =
         readFlag(args, "--out") ??
-        path.join(ctx.dataDir, "phase4", runId.replace(/[^A-Za-z0-9_-]/g, "_"), "handoff.json")
+        path.join(phase4Dir(ctx.dataDir, runId), "handoff.json")
       writeHandoff(out, baton)
       io.write(`handoff written to ${out} (digest ${baton.digest.slice(0, 16)}…)\n`)
       return 0
@@ -2416,7 +2416,7 @@ async function handleHandoff(
       file !== undefined
         ? path.resolve(ctx.cwd, file)
         : runId !== undefined
-          ? path.join(ctx.dataDir, "phase4", runId.replace(/[^A-Za-z0-9_-]/g, "_"), "handoff.json")
+          ? path.join(phase4Dir(ctx.dataDir, runId), "handoff.json")
           : undefined
     if (target === undefined) {
       io.writeError("usage: bashwink handoff show --file <baton.json> | --run <id>\n")
@@ -2441,7 +2441,7 @@ async function handleHandoff(
       file !== undefined
         ? path.resolve(ctx.cwd, file)
         : runId !== undefined
-          ? path.join(ctx.dataDir, "phase4", runId.replace(/[^A-Za-z0-9_-]/g, "_"), "handoff.json")
+          ? path.join(phase4Dir(ctx.dataDir, runId), "handoff.json")
           : undefined
     if (target === undefined || runId === undefined) {
       io.writeError("usage: bashwink handoff consume --run <id> [--file <baton.json>] [--repo <dir>]\n")

@@ -4207,7 +4207,11 @@ export async function runStandalone(
             )
             return "continue"
           }
-          const runDir = path.join(phase4Dir, runId)
+          if (runId !== undefined && !/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(runId)) {
+            io.write(`Invalid run id '${runId}'.\n`)
+            return "continue"
+          }
+          const runDir = path.join(phase4Dir, runId!)
           const consoleFile = path.join(runDir, "console.json")
           const state = existsSync(consoleFile)
             ? (JSON.parse(readFileSync(consoleFile, "utf8")) as {
@@ -4265,6 +4269,12 @@ export async function runStandalone(
           const runId = parts[0] ?? [...runIds].sort().at(-1)
           if (runId === undefined) {
             io.write("No delegated runs yet.\n")
+            return "continue"
+          }
+          // R4-024 (round 4): canonical run id before any path join --
+          // malformed ids refuse instead of traversing/colliding.
+          if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(runId)) {
+            io.write(`Invalid run id '${runId}'.\n`)
             return "continue"
           }
           const boardFile = path.join(phase4Dir, runId, "board.json")

@@ -2858,3 +2858,28 @@ handoff repo/base bindings; NUL-delimited changed-path collection;
 robust `ps` lstart parsing; raw-byte guest framing with frame
 validation and exact sequence from 1; succeeded-only evidence and
 retention corroboration.
+
+## 2026-12-15 — Phase 4 round-5 remediation gate
+
+Full standalone suite at `17acc6c`: **552/552 passed**. `tsc --noEmit` clean;
+oxlint deny-warnings clean on touched files; docs audits PASS in both modes
+after manifest regeneration; register and status surfaces agree (P4: 0 Done /
+19 In progress). Installed artifact rebuilt at HEAD.
+
+Round-5 findings addressed: delegate empty-team and executor-shape preflight
+(kind/command/args before preview), team-run executor requires string args;
+integration requires a verifiable ledger (absence refuses); broker requires a
+real `RunLedger` instance and refuses a zero ledger token balance before
+dispatch; reservation + claim digest binds the full dispatch identity (tools
+canonical, credentials, network, dependsOn, brief); planning uses transitive
+dependency closure and every overlapping-writer edge; skill evidence
+resolution verifies actor chains through `ledger.verifyActors`; debug ledger
+validates scope before any observation mutation and scopes root-cause to the
+run+workspace; guest pump discards an oversized frame through its delimiter;
+probe refusal/throw clears the qualification cache and probe filenames are
+unique per probe; operator-aborted executor rejection classifies as cancelled;
+`corroborateProgramRun` validates the program id identifier and path
+containment. Step ceilings are not statically summed at plan time: the
+scheduler keys the shared cap on measured settled steps plus in-flight
+ceilings, and a static sum of worst-case ceilings rejected plans the
+scheduler admits (two sequential 50-step writers under a 100-step parent).

@@ -520,6 +520,13 @@ export interface ScheduleOptions {
    */
   readonly board?: MessageBoard
   /**
+   * R4-014: cross-process board refresh hook, called by the scheduler's
+   * active-work watcher (and before every dispatch) so posts appended by
+   * other CLI processes reach in-memory waiters. Production passes the
+   * file-backed board's refresh; in-memory boards leave it unset.
+   */
+  readonly boardRefresh?: () => void
+  /**
    * R4-015: per-child isolated briefs keyed by child id. When supplied, each
    * executor invocation receives ONLY its own brief via `input.brief`.
    */
@@ -901,6 +908,8 @@ export async function scheduleChildren(
       // file-backed console re-reads console.json here, so a pause issued by
       // another process holds the next launch.
       options.console?.refresh?.()
+      options.boardRefresh?.()
+      options.board?.refresh()
       let launched = true
       while (launched) {
         launched = false
@@ -1014,6 +1023,9 @@ export async function scheduleChildren(
         while (inFlight.size > 0) {
           await new Promise((r) => setTimeout(r, 50))
           options.console?.refresh?.()
+          // R4-014: external board posts reach waiting children promptly.
+          options.boardRefresh?.()
+          options.board?.refresh()
           if (options.console?.snapshot({
             results: [],
             evidenceHead: null,
@@ -1269,11 +1281,29 @@ export class MessageBoard {
    * signal stays untouched, and unrelated mentions never resolve it.
    * Each waiter resolves exactly once; `signal` abort rejects.
    */
+  /**
+   * R4-014: pull externally-appended posts (cross-process) into this
+   * board. Base implementation is a no-op (in-memory board); the
+   * file-backed board overrides it. The scheduler's control watcher
+   * calls this during active work; waitForMention also calls it once
+   * before blocking so a post that landed just before the wait is seen.
+   */
+  refresh(): number {
+    return 0
+  }
+
   waitForMention(
     recipient: string,
     afterSeq = 0,
     signal?: AbortSignal,
   ): Promise<BoardPost> {
+    // R4-014: one self-refresh before blocking (never polls thereafter --
+    // delivery is event-driven via onPost/ingest notification).
+    try {
+      this.refresh()
+    } catch {
+      /* a corrupt disk board must not fake a wake; explicit stall recovery */
+    }
     return new Promise<BoardPost>((resolve, reject) => {
       if (signal?.aborted) {
         reject(new Error("board wait cancelled"))
@@ -1301,6 +1331,47 @@ export class MessageBoard {
       this.waiters.add(onPost)
       signal?.addEventListener("abort", onAbort, { once: true })
     })
+  }
+
+  /** R4-014: current member set (persisted/validated on refresh). */
+  memberSet(): ReadonlySet<string> {
+    return this.members
+  }
+
+  /**
+   * R4-014: ingest an already-sequenced post from a durable source
+   * (cross-process refresh / reload). Validates sender + mentions +
+   * exact next sequence, refuses conflicting reuse of an existing id,
+   * and notifies waiters exactly like a local post. Identical replay
+   * (same id + content + seq) is a no-op returning the existing post.
+   */
+  ingest(post: BoardPost): BoardPost {
+    const existing = this.byId.get(post.id)
+    if (existing !== undefined) {
+      if (!boardPostEqual(existing, post))
+        throw new Error(
+          `board post id '${post.id}' already exists with different content (conflicting reuse refused)`,
+        )
+      return existing
+    }
+    if (post.runId !== this.runId)
+      throw new Error(`board post runId '${post.runId}' does not match board run '${this.runId}'`)
+    if (!this.members.has(post.sender))
+      throw new Error(`unknown sender '${post.sender}' is not a board member (forged authority rejected)`)
+    for (const mention of post.mentions)
+      if (!this.members.has(mention)) throw new Error(`mention of non-member '${mention}' rejected`)
+    if (post.seq !== this.seq + 1)
+      throw new Error(
+        `board sequence gap: expected seq ${this.seq + 1}, got ${post.seq} (persisted board tampered or reordered)`,
+      )
+    if (this.posts.length >= MAX_BOARD_POSTS)
+      throw new Error(`message board is full (${MAX_BOARD_POSTS} posts)`)
+    this.seq += 1
+    this.posts.push(post)
+    this.byId.set(post.id, post)
+    const listeners = Array.from(this.waiters)
+    for (const listener of listeners) listener(post)
+    return post
   }
 
   all(): readonly BoardPost[] {

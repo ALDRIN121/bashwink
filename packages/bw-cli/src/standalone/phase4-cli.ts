@@ -41,10 +41,17 @@ import { constants as fsConstants } from "node:fs"
 import {
   accessSync,
   statSync,
+  closeSync,
+  constants as fsConstants2,
   existsSync,
+  fsyncSync,
   mkdirSync,
+  openSync,
   readFileSync,
   realpathSync,
+  renameSync,
+  rmSync,
+  writeSync,
   writeFileSync,
 } from "node:fs"
 import path from "node:path"
@@ -502,7 +509,7 @@ async function handleTeamRun(
   const ledger = openRunLedger(ctx, runId, parent, spec.children.map((c) => c.id))
   // BW-100: persisted board with the coordinator + child ids as members.
   const boardMembers = ["coordinator", "parent", ...spec.children.map((c) => c.id)]
-  const board = loadBoard(ctx, runId, boardMembers)
+  const board = loadFileBoard(ctx, runId, boardMembers)
   const worktrees: { worktree: string; branch?: string }[] = []
   const executorProgram = readFlag(args, "--executor-program")
   const executor = async (input: {
@@ -685,6 +692,8 @@ async function handleTeamRun(
     ledger,
     board,
     console: loadTeamConsole(ctx, runId),
+    // R4-014: external CLI posts reach this run's waiters cross-process.
+    boardRefresh: () => board.refresh(),
     // R4-005: shared run ceilings from the validated parent grant.
     maxTotalSteps: parent.budget.maxSteps,
     deadlineMs: parent.budget.timeoutMs,
@@ -1233,6 +1242,173 @@ async function handleTeamWorktree(
 // team board (BW-100) + team console (BW-101) + team budget (BW-097)
 // ---------------------------------------------------------------------------
 
+/**
+ * R4-002/R4-014: ownership-token lock for board.json transactions. Same
+ * protocol as RunLedger: O_EXCL create + random token; takeover ONLY when
+ * the recorded owner pid is positively dead (re-read + re-check before
+ * removal); release removes only our own token. A live-but-slow owner is
+ * waited on (10s), never evicted by age.
+ */
+function boardLockPath(file: string): string {
+  return `${file}.lock`
+}
+
+function acquireBoardLock(file: string): string {
+  const lock = boardLockPath(file)
+  mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
+  const deadline = Date.now() + 10_000
+  const token = `${process.pid}:${Date.now()}:${randomBytes(9).toString("hex")}`
+  for (;;) {
+    try {
+      const fd = openSync(lock, fsConstants2.O_CREAT | fsConstants2.O_EXCL | fsConstants2.O_WRONLY, 0o600)
+      try {
+        writeSync(fd, `${token}\n`, null, "utf8")
+        fsyncSync(fd)
+      } finally {
+        closeSync(fd)
+      }
+      return token
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error
+      let ownerDead = false
+      try {
+        const owner = readFileSync(lock, "utf8").trim().split(":")[0]
+        const pid = Number(owner)
+        if (Number.isSafeInteger(pid) && pid > 0) {
+          try {
+            process.kill(pid, 0)
+          } catch {
+            ownerDead = true
+          }
+        } else {
+          ownerDead = true
+        }
+      } catch {
+        ownerDead = true
+      }
+      if (ownerDead) {
+        try {
+          const still = readFileSync(lock, "utf8").trim()
+          const pid2 = Number(still.split(":")[0])
+          let dead2 = false
+          try {
+            process.kill(pid2, 0)
+          } catch {
+            dead2 = true
+          }
+          if (!Number.isSafeInteger(pid2) || pid2 <= 0) dead2 = true
+          if (dead2) rmSync(lock, { force: true })
+        } catch {
+          /* vanished; loop retries create */
+        }
+        continue
+      }
+      if (Date.now() > deadline) throw new Error(`board lock timeout: ${lock}`)
+      const end = Date.now() + 5
+      while (Date.now() < end) {
+        /* spin-wait 5ms slices */
+      }
+    }
+  }
+}
+
+function releaseBoardLock(file: string, token: string): void {
+  try {
+    const current = readFileSync(boardLockPath(file), "utf8").trim()
+    if (current === token) rmSync(boardLockPath(file), { force: true })
+  } catch {
+    /* already gone */
+  }
+}
+
+function boardFileOf(ctx: Phase4CliContext, runId: string): string {
+  return path.join(phase4Dir(ctx.dataDir, runId), "board.json")
+}
+
+interface BoardDiskState {
+  readonly members: readonly string[]
+  readonly posts: readonly BoardPost[]
+}
+
+/** Read + validate the persisted board (canonical run-bound schema). */
+function readBoardDisk(file: string, runId: string): BoardDiskState | null {
+  if (!existsSync(file)) return null
+  const data = readJsonFile(file) as PersistedBoard & { posts?: unknown }
+  if (data.version !== 1 || data.runId !== runId)
+    throw new Error(`persisted board at ${file} does not belong to run '${runId}' (refusing foreign/legacy board)`)
+  if (!Array.isArray(data.members) || !Array.isArray(data.posts))
+    throw new Error(`persisted board at ${file} is malformed (members/posts must be arrays)`)
+  const posts = data.posts as BoardPost[]
+  for (let i = 0; i < posts.length; i += 1) {
+    const post = posts[i] as BoardPost
+    if (post.seq !== i + 1)
+      throw new Error(`persisted board sequence corrupted at index ${i} (seq ${post.seq}, expected ${i + 1})`)
+  }
+  return { members: data.members, posts }
+}
+
+/**
+ * R4-014: durable board write -- tmp file + fsync + atomic rename + dir
+ * fsync, so a crash mid-save never leaves a torn board.json.
+ */
+function persistBoardDisk(file: string, record: PersistedBoard): void {
+  mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
+  const tmp = `${file}.tmp-${process.pid}-${Date.now()}-${randomBytes(4).toString("hex")}`
+  const fd = openSync(tmp, fsConstants2.O_CREAT | fsConstants2.O_WRONLY | fsConstants2.O_TRUNC, 0o600)
+  try {
+    writeSync(fd, `${JSON.stringify(record, null, 2)}\n`, null, "utf8")
+    fsyncSync(fd)
+  } finally {
+    closeSync(fd)
+  }
+  renameSync(tmp, file)
+  try {
+    const dfd = openSync(path.dirname(file), "r")
+    try {
+      fsyncSync(dfd)
+    } finally {
+      closeSync(dfd)
+    }
+  } catch {
+    /* dir fsync unsupported */
+  }
+}
+
+/**
+ * R4-014: transactionally append ONE authenticated post. The lock spans
+ * disk reload + sequence allocation + durable persist, so concurrent CLI
+ * processes serialize: no lost posts, no duplicate seqs. Identical replay
+ * returns the existing post; conflicting id reuse refuses.
+ */
+function appendBoardPost(
+  ctx: Phase4CliContext,
+  runId: string,
+  members: readonly string[],
+  input: { readonly id: string; readonly sender: string; readonly text: string; readonly mentions?: readonly string[] },
+): BoardPost {
+  const file = boardFileOf(ctx, runId)
+  const token = acquireBoardLock(file)
+  try {
+    const disk = readBoardDisk(file, runId)
+    const memberSet = new Set(disk?.members ?? members)
+    // The live-board validation rules (sender/mention membership, bounds)
+    // run against a scratch board seeded from disk -- one authority.
+    const board = new MessageBoard(runId, memberSet)
+    for (const p of disk?.posts ?? []) board.ingest(p)
+    const post = board.post({ id: input.id, sender: input.sender, text: input.text, mentions: input.mentions ?? [] })
+    const record: PersistedBoard = {
+      version: 1,
+      runId,
+      members: [...memberSet],
+      posts: board.all().map((p) => ({ ...p, text: sanitizeSecretText(p.text) })),
+    }
+    persistBoardDisk(file, record)
+    return post
+  } finally {
+    releaseBoardLock(file, token)
+  }
+}
+
 function loadBoard(ctx: Phase4CliContext, runId: string, members: readonly string[]): MessageBoard {
   const file = path.join(phase4Dir(ctx.dataDir, runId), "board.json")
   if (!existsSync(file)) return new MessageBoard(runId, new Set(members))
@@ -1264,43 +1440,36 @@ function saveBoard(
   board: MessageBoard,
   members: readonly string[],
 ): void {
-  // R4-014: merge-on-save — reload what's on disk and union by post id, so a
-  // scheduler finishing after a CLI post cannot clobber it (and vice versa).
-  // Sequence numbers are preserved; a genuine conflict (same id, different
-  // content) is an error, never a silent overwrite.
-  const file = path.join(phase4Dir(ctx.dataDir, runId), "board.json")
-  const byId = new Map<string, BoardPost>()
-  if (existsSync(file)) {
-    const disk = readJsonFile(file) as PersistedBoard
-    if (disk.version !== 1 || disk.runId !== runId)
-      throw new Error(`persisted board at ${file} does not belong to run '${runId}'`)
-    for (const p of disk.posts ?? []) byId.set(p.id, p)
+  // R4-014: locked merge-on-save -- reload disk state INSIDE the lock,
+  // union by post id (conflicts refuse), persist durably. A scheduler
+  // finishing after a CLI post cannot clobber it, and vice versa.
+  const file = boardFileOf(ctx, runId)
+  const token = acquireBoardLock(file)
+  try {
+    const disk = readBoardDisk(file, runId)
+    const byId = new Map<string, BoardPost>()
+    for (const p of disk?.posts ?? []) byId.set(p.id, p)
+    for (const p of board.all()) {
+      const existing = byId.get(p.id)
+      if (existing !== undefined && !boardPostEqual(existing, p))
+        throw new Error(`board post '${p.id}' conflicts with the persisted copy (refusing to overwrite)`)
+      byId.set(p.id, p)
+    }
+    const merged = [...byId.values()].sort((a, b) => a.seq - b.seq)
+    for (let i = 0; i < merged.length; i += 1)
+      if (merged[i]!.seq !== i + 1)
+        throw new Error(`board sequence corrupted after merge at index ${i} (seq ${merged[i]!.seq})`)
+    const memberSet = new Set<string>([...members, ...(disk?.members ?? [])])
+    const record: PersistedBoard = {
+      version: 1,
+      runId,
+      members: [...memberSet],
+      posts: merged.map((p) => ({ ...p, text: sanitizeSecretText(p.text) })),
+    }
+    persistBoardDisk(file, record)
+  } finally {
+    releaseBoardLock(file, token)
   }
-  for (const p of board.all()) {
-    const existing = byId.get(p.id)
-    // R4-014: field-wise canonical comparison (never JSON.stringify over
-    // differently-shaped records -- that false-conflicted every reload).
-    if (existing !== undefined && !boardPostEqual(existing, p))
-      throw new Error(
-        `board post '${p.id}' conflicts with the persisted copy (refusing to overwrite)`,
-      )
-    byId.set(p.id, p)
-  }
-  const merged = [...byId.values()].sort((a, b) => a.seq - b.seq)
-  // R4-014: sequence must be gapless 1..N after merge.
-  for (let i = 0; i < merged.length; i += 1) {
-    if (merged[i]!.seq !== i + 1)
-      throw new Error(`board sequence corrupted after merge at index ${i} (seq ${merged[i]!.seq})`)
-  }
-  // R4-014: canonical record INCLUDING runId; text is redacted at the
-  // persistence boundary so synthetic secrets never reach disk verbatim.
-  const record: PersistedBoard = {
-    version: 1,
-    runId,
-    members: [...members],
-    posts: merged.map((p) => ({ ...p, text: sanitizeSecretText(p.text) })),
-  }
-  writeJsonFile(file, record)
 }
 
 /**
@@ -1366,12 +1535,11 @@ async function handleTeamBoard(
             .filter(Boolean)
         : ["coordinator"]
   }
-  const board = loadBoard(ctx, runId, members)
   // Board members are persisted; a first post with --members registers the run's members.
   if (sub === "post") {
     const from = readFlag(args, "--from")
     const text = readFlag(args, "--text")
-    const id = readFlag(args, "--id") ?? `post-${board.all().length + 1}`
+    const id = readFlag(args, "--id") ?? `post-${Date.now()}-${Math.floor(Math.random() * 1e9)}`
     if (!from || !text) {
       io.writeError(
         "usage: bashwink team board --run <id> post --from <member> --token <token> --text <text> [--mention <member>]... [--members a,b,c]\n",
@@ -1392,8 +1560,15 @@ async function handleTeamBoard(
       return 1
     }
     try {
-      const post = board.post({ id, sender: from, text, mentions: readRepeated(args, "--mention") })
-      saveBoard(ctx, runId, board, members)
+      // R4-014: locked transactional append -- reload + allocate seq +
+      // durable persist atomically, so concurrent posters never lose a
+      // post or duplicate a sequence number.
+      const post = appendBoardPost(ctx, runId, members, {
+        id,
+        sender: from,
+        text,
+        mentions: readRepeated(args, "--mention"),
+      })
       io.write(`posted #${post.seq} ${post.id} from ${post.sender}\n`)
       return 0
     } catch (error) {
@@ -1402,6 +1577,7 @@ async function handleTeamBoard(
     }
   }
   if (sub === "list") {
+    const board = loadBoard(ctx, runId, members)
     for (const p of board.all()) {
       io.write(
         `#${p.seq} ${p.sender}: ${p.text}${p.mentions.length > 0 ? ` (mentions ${p.mentions.join(", ")})` : ""}\n`,
@@ -1567,6 +1743,59 @@ class FileTeamConsole extends TeamConsole {
   }
 }
 
+/**
+ * R4-014: file-backed board for long-running schedulers. `refresh()`
+ * re-reads board.json and ingests any posts appended by OTHER processes
+ * (CLI posters, sibling runs) into the in-memory board -- notifying
+ * targeted waiters exactly once per new post. The scheduler's control
+ * watcher calls refresh() alongside console refresh; waiters also
+ * self-refresh before blocking (see MessageBoard.waitForMention users).
+ *
+ * Replay safety: identical replays are no-ops (ingest dedupe), so a
+ * refresh racing a local post never double-delivers. A conflicting or
+ * gapped disk board refuses the refresh loudly instead of corrupting
+ * the live board.
+ */
+class FileMessageBoard extends MessageBoard {
+  private readonly ctx: Phase4CliContext
+  private readonly runIdValue: string
+
+  constructor(ctx: Phase4CliContext, runId: string, members: readonly string[]) {
+    super(runId, new Set(members))
+    this.ctx = ctx
+    this.runIdValue = runId
+    this.refresh()
+  }
+
+  /** Ingest disk posts beyond the in-memory sequence. Returns count added. */
+  override refresh(): number {
+    const file = boardFileOf(this.ctx, this.runIdValue)
+    let disk: BoardDiskState | null
+    try {
+      disk = readBoardDisk(file, this.runIdValue)
+    } catch (error) {
+      // A torn/foreign board must not wedge a running scheduler's waiters:
+      // surface nothing here -- the next successful persist (saveBoard)
+      // re-validates under lock. Waiters keep waiting on explicit stall
+      // recovery (operator re-post) rather than a corrupt wake.
+      void error
+      return 0
+    }
+    if (disk === null) return 0
+    let added = 0
+    for (const post of disk.posts) {
+      if (post.seq <= this.all().length) continue
+      this.ingest(post)
+      added += 1
+    }
+    return added
+  }
+}
+
+function loadFileBoard(ctx: Phase4CliContext, runId: string, members: readonly string[]): MessageBoard {
+  return new FileMessageBoard(ctx, runId, members)
+}
+
 function loadTeamConsole(ctx: Phase4CliContext, runId: string): TeamConsole {
   const file = path.join(phase4Dir(ctx.dataDir, runId), "console.json")
   return new FileTeamConsole(runId, file)
@@ -1626,7 +1855,7 @@ async function handleTeamDelegate(
     }
     const ledger = openRunLedger(ctx, runId, parent, spec.children.map((c) => c.id))
     const boardMembers = ["coordinator", "parent", ...spec.children.map((c) => c.id)]
-    const board = loadBoard(ctx, runId, boardMembers)
+    const board = loadFileBoard(ctx, runId, boardMembers)
     const repoDir = path.resolve(ctx.cwd, readFlag(args, "--repo") ?? ".")
     // R4-010: pin the base before any delegation dispatch.
     const pinnedBase = baseCommitOf(repoDir)
@@ -1734,6 +1963,7 @@ async function handleTeamDelegate(
       board,
       executor,
       console: loadTeamConsole(ctx, runId),
+      boardRefresh: () => board.refresh(),
       // R4-005: shared ceilings propagate through the delegation path too.
       maxTotalSteps: parent.budget.maxSteps,
       deadlineMs: parent.budget.timeoutMs,

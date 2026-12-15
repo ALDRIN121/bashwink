@@ -177,6 +177,8 @@ export async function runDelegated(input: {
   readonly repoDir?: string
   readonly ledger?: RunLedger
   readonly board?: MessageBoard
+  /** R4-014: cross-process board refresh forwarded to the scheduler. */
+  readonly boardRefresh?: () => void
   readonly executor: ChildExecutor
   readonly baseCommit?: string
   /** R4-005: shared step ceiling (see ScheduleOptions). */
@@ -210,6 +212,7 @@ export async function runDelegated(input: {
     ...(input.repoDir !== undefined ? { repoDir: input.repoDir } : {}),
     ...(input.ledger !== undefined ? { ledger: input.ledger } : {}),
     ...(input.board !== undefined ? { board: input.board } : {}),
+    ...(input.boardRefresh !== undefined ? { boardRefresh: input.boardRefresh } : {}),
     ...(input.console !== undefined ? { console: input.console } : {}),
     ...(input.baseCommit !== undefined ? { baseCommit: input.baseCommit } : {}),
     ...(input.maxTotalSteps !== undefined ? { maxTotalSteps: input.maxTotalSteps } : {}),

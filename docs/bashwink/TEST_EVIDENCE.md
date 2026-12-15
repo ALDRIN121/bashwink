@@ -2797,3 +2797,18 @@ run; the BW-032 descendant-retirement control now passes deterministically
 via exact-pid + start-time-verified retirement). Docs audit PASS after
 status-vocabulary repair and manifest regeneration. Installed-binary
 proof + freeze for round 3 follow at this HEAD.
+
+### Installed-binary proof (2026-12-15, source `aac36f1`)
+
+Rebuilt via `bun run install:local`; manifest `sourceGitCommit`
+`aac36f120aa49387512174287eed1da494776957` == HEAD, and the built `lib/`
+contains `recordExecuteCodeQualification`. Through the installed
+`bashwink` with a disposable `BASHWINK_HOME`/repo:
+
+- `team board`: unauthenticated post refused; two authenticated posts
+  persisted/reloaded gaplessly.
+- `skills evaluate`: fabricated `run:` evidence pointers refused
+  ("does not resolve to a recorded run"); pointers resolving to
+  recorded runs evaluate successfully.
+- `team board --run ../escape`: refused (`invalid run id`).
+- `sandbox suite`: exit 0, `enforced: true`.

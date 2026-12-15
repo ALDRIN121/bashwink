@@ -2112,7 +2112,19 @@ async function handleTeamDelegate(
               input.envelope.budget.timeoutMs,
               signal,
             )
-          : null
+          : input.envelope.mode === "read"
+            ? // R4-015/R4-010 (round 4): delegated read verifier -- checks
+              // run confined against the repo at the pinned base with
+              // zero writable roots (same path as team run).
+              await runChecksAndReobserve(
+                requireConfig(ctx),
+                input.envelope,
+                repoDir,
+                pinnedBase,
+                input.envelope.budget.timeoutMs,
+                signal,
+              )
+            : null
       const checksPassed = checks !== null && checks.failedCheck === null && !checks.drifted
       const artifact: ChildArtifact = {
         childId: input.envelope.id,

@@ -281,20 +281,27 @@ export /**
  */
 function assertionIdentityOf(output: string, failingCases: readonly string[]): string {
   const lines = output.split("\n")
-  // R4-020 (round 3): identity comes from the DIAGNOSTIC BLOCK of the
-  // first failing case (AssertionError / expected / actual / stack
-  // frames), never from the bare `not ok` line -- two different
-  // assertions inside one named case must not share an identity.
-  const firstFail = lines.findIndex((l) => /^not ok\b/.test(l.trim()))
-  const window = firstFail >= 0 ? lines.slice(firstFail, firstFail + 14) : lines.slice(0, 14)
-  const diag = window.filter((l) =>
-    /AssertionError|ERR_ASSERTION|expected|actual|deepStrictEqual|strictEqual|Error:|at\s/i.test(l),
-  )
-  const hit =
-    diag.length > 0
-      ? diag.map((l) => l.trim()).join(" ").slice(0, 320)
-      : (window.find((l) => l.trim().length > 0) ?? "(no assertion diagnostic in output)")
-  return `${failingCases.join(",")}|${hit.trim().slice(0, 320)}`
+  // R4-020 (round 4): identity binds the DIAGNOSTIC BLOCK OF EVERY
+  // failing case (case name + its AssertionError/expected/actual/stack
+  // lines), sorted by case -- a changed secondary failure can no longer
+  // hide behind the first case's fingerprint.
+  const blocks: string[] = []
+  for (let i = 0; i < lines.length; i += 1) {
+    const trimmed = lines[i]!.trim()
+    if (!/^not ok\b/.test(trimmed)) continue
+    const name = caseNameOf(trimmed.replace(/^not ok\s+\d*\s*/, ""))
+    const window = lines.slice(i, i + 14)
+    const diag = window.filter((l) =>
+      /AssertionError|ERR_ASSERTION|expected|actual|deepStrictEqual|strictEqual|Error:|at\s/i.test(l),
+    )
+    const fingerprint =
+      diag.length > 0
+        ? diag.map((l) => l.trim()).join(" ").slice(0, 240)
+        : "(no diagnostic)"
+    blocks.push(`${name}=${fingerprint}`)
+  }
+  blocks.sort()
+  return blocks.join("|")
 }
 
 function failingCaseIdentities(output: string): readonly string[] {
@@ -876,10 +883,15 @@ export async function compareVerificationTrees(
         )
       }
     } else if (!observationPasses(base) && !observationPasses(candidate)) {
+      const coverageStable = candidateRuns.every((o) => {
+        if (base.totalCases === undefined && o.totalCases === undefined) return true
+        return o.totalCases === base.totalCases && o.skippedCases === base.skippedCases
+      })
       const allRepeatsPreexisting =
         base.cause === "assertion" &&
         base.assertionIdentity !== undefined &&
         base.failingCases.length > 0 &&
+        coverageStable &&
         candidateRuns.every(
           (o) =>
             o.cause === "assertion" &&

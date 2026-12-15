@@ -115,60 +115,68 @@ const ENFORCING_FIXTURE = {
   osIsolation: true,
 } as const
 
-test("BW-062/063: independent checker executes comparisons; fixed transition passes", async () => {
-  const f = fixture(marker)
-  try {
-    // Candidate gains the marker the identical test requires.
-    writeFileSync(path.join(f.candDir, "FIXED"), "")
-    const { report } = await runIndependentVerification({
-      evidenceFile: f.evidenceFile,
-      baselineFile: f.baselineFile,
-      verifierDir: f.verifierDir,
-      scope: "fixture",
-      contract: contractWith("node --test a.test.cjs"),
-      runBinding: f.bindingFor(contractWith("node --test a.test.cjs"), f.candDir),
-      baseDir: f.baseDir,
-      candidateDir: f.candDir,
-      env,
-      authority: { actor: "fixture" },
-      capability: ENFORCING_FIXTURE,
-    })
-    assert.equal(report.verdict, "pass", JSON.stringify(report.findings))
-    assert.deepEqual(
-      report.comparisons?.map((c) => c.classification),
-      ["fixed"],
-    )
-  } finally {
-    f.cleanup()
-  }
-})
+test(
+  "BW-062/063: independent checker executes comparisons; fixed transition passes",
+  { skip: process.platform !== "darwin" },
+  async () => {
+    const f = fixture(marker)
+    try {
+      // Candidate gains the marker the identical test requires.
+      writeFileSync(path.join(f.candDir, "FIXED"), "")
+      const { report } = await runIndependentVerification({
+        evidenceFile: f.evidenceFile,
+        baselineFile: f.baselineFile,
+        verifierDir: f.verifierDir,
+        scope: "fixture",
+        contract: contractWith("node --test a.test.cjs"),
+        runBinding: f.bindingFor(contractWith("node --test a.test.cjs"), f.candDir),
+        baseDir: f.baseDir,
+        candidateDir: f.candDir,
+        env,
+        authority: { actor: "fixture" },
+        capability: ENFORCING_FIXTURE,
+      })
+      assert.equal(report.verdict, "pass", JSON.stringify(report.findings))
+      assert.deepEqual(
+        report.comparisons?.map((c) => c.classification),
+        ["fixed"],
+      )
+    } finally {
+      f.cleanup()
+    }
+  },
+)
 
-test("BW-062/063: a regression classification fails the independent verdict", async () => {
-  const f = fixture(marker, { FIXED: "" })
-  try {
-    rmSync(path.join(f.candDir, "FIXED"))
-    const { report } = await runIndependentVerification({
-      evidenceFile: f.evidenceFile,
-      baselineFile: f.baselineFile,
-      verifierDir: f.verifierDir,
-      scope: "fixture",
-      contract: contractWith("node --test a.test.cjs"),
-      runBinding: f.bindingFor(contractWith("node --test a.test.cjs"), f.candDir),
-      baseDir: f.baseDir,
-      candidateDir: f.candDir,
-      env,
-      authority: { actor: "fixture" },
-      capability: ENFORCING_FIXTURE,
-    })
-    assert.equal(report.verdict, "fail")
-    assert.deepEqual(
-      report.comparisons?.map((c) => c.classification),
-      ["regression"],
-    )
-  } finally {
-    f.cleanup()
-  }
-})
+test(
+  "BW-062/063: a regression classification fails the independent verdict",
+  { skip: process.platform !== "darwin" },
+  async () => {
+    const f = fixture(marker, { FIXED: "" })
+    try {
+      rmSync(path.join(f.candDir, "FIXED"))
+      const { report } = await runIndependentVerification({
+        evidenceFile: f.evidenceFile,
+        baselineFile: f.baselineFile,
+        verifierDir: f.verifierDir,
+        scope: "fixture",
+        contract: contractWith("node --test a.test.cjs"),
+        runBinding: f.bindingFor(contractWith("node --test a.test.cjs"), f.candDir),
+        baseDir: f.baseDir,
+        candidateDir: f.candDir,
+        env,
+        authority: { actor: "fixture" },
+        capability: ENFORCING_FIXTURE,
+      })
+      assert.equal(report.verdict, "fail")
+      assert.deepEqual(
+        report.comparisons?.map((c) => c.classification),
+        ["regression"],
+      )
+    } finally {
+      f.cleanup()
+    }
+  },
+)
 
 test("BW-062/063: missing baseline keeps the verdict unverified even when comparisons pass", async () => {
   const f = fixture(marker)

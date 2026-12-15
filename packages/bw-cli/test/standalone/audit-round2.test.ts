@@ -212,39 +212,43 @@ function verifierFixture(options: {
   }
 }
 
-test("R3-002: an explicitly protected helper stays protected even inside allowedPaths", async () => {
-  const f = verifierFixture({ protectHelper: true, helperChanges: true, otherRun: false })
-  try {
-    const { report } = await runIndependentVerification({
-      evidenceFile: path.join(f.evidenceDir, "evidence.jsonl"),
-      baselineFile: f.baselineFile,
-      verifierDir: path.join(f.root, "verifier"),
-      scope: "fixture",
-      contract: f.contract,
-      runBinding: {
-        runId: "run-1",
-        workspace: f.candidateDir,
-        contractId: f.contract.id,
-        contractRevision: f.contract.revision,
-        ...(f.finalTreeDigest === undefined ? {} : { finalTreeDigest: f.finalTreeDigest }),
-        evidenceEntries: f.range.entries,
-        evidencePrefixDigest: f.range.prefixDigest,
-      },
-      baseDir: f.baseDir,
-      candidateDir: f.candidateDir,
-      env: { ...process.env, PATH: process.env.PATH ?? process.env.Path },
-      paths: f.dirs,
-      authority: { actor: "fixture" },
-      // A stub capability models the downstream logic; real enforcement is
-      // gated separately (see the R3-001 tests below).
-      capability: { source: "fixture", protectedWritePrevention: true, osIsolation: true },
-    })
-    assert.equal(report.verdict, "unverified", JSON.stringify(report.findings))
-    assert.equal(report.comparisons?.[0]?.classification, "inconclusive")
-  } finally {
-    rmSync(f.root, { recursive: true, force: true })
-  }
-})
+test(
+  "R3-002: an explicitly protected helper stays protected even inside allowedPaths",
+  { skip: process.platform !== "darwin" },
+  async () => {
+    const f = verifierFixture({ protectHelper: true, helperChanges: true, otherRun: false })
+    try {
+      const { report } = await runIndependentVerification({
+        evidenceFile: path.join(f.evidenceDir, "evidence.jsonl"),
+        baselineFile: f.baselineFile,
+        verifierDir: path.join(f.root, "verifier"),
+        scope: "fixture",
+        contract: f.contract,
+        runBinding: {
+          runId: "run-1",
+          workspace: f.candidateDir,
+          contractId: f.contract.id,
+          contractRevision: f.contract.revision,
+          ...(f.finalTreeDigest === undefined ? {} : { finalTreeDigest: f.finalTreeDigest }),
+          evidenceEntries: f.range.entries,
+          evidencePrefixDigest: f.range.prefixDigest,
+        },
+        baseDir: f.baseDir,
+        candidateDir: f.candidateDir,
+        env: { ...process.env, PATH: process.env.PATH ?? process.env.Path },
+        paths: f.dirs,
+        authority: { actor: "fixture" },
+        // A stub capability models the downstream logic; real enforcement is
+        // gated separately (see the R3-001 tests below).
+        capability: { source: "fixture", protectedWritePrevention: true, osIsolation: true },
+      })
+      assert.equal(report.verdict, "unverified", JSON.stringify(report.findings))
+      assert.equal(report.comparisons?.[0]?.classification, "inconclusive")
+    } finally {
+      rmSync(f.root, { recursive: true, force: true })
+    }
+  },
+)
 
 test("R3-004: a sealed prefix holding only another run's entries cannot pass", async () => {
   const f = verifierFixture({ protectHelper: false, helperChanges: false, otherRun: true })

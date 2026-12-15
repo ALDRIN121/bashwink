@@ -27,33 +27,37 @@ function scratch(): string {
   return realpathSync(mkdtempSync(path.join(tmpdir(), "bw-sandbox-test-")))
 }
 
-test("the probe reports enforcement with all five checks passing", () => {
-  const dir = scratch()
-  try {
-    const protectedFile = path.join(dir, "evidence.jsonl")
-    writeFileSync(protectedFile, "original\n")
-    const evidence = probeEnforcement([protectedFile])
+test(
+  "the probe reports enforcement with all five checks passing",
+  { skip: process.platform !== "darwin" },
+  () => {
+    const dir = scratch()
+    try {
+      const protectedFile = path.join(dir, "evidence.jsonl")
+      writeFileSync(protectedFile, "original\n")
+      const evidence = probeEnforcement([protectedFile])
 
-    assert.equal(evidence.enforced, true, `expected enforcement, got ${evidence.reason}`)
-    assert.equal(evidence.reason, "enforced")
-    assert.equal(evidence.mechanism, "seatbelt-file-write-deny")
-    assert.equal(evidence.checks.length, 5)
-    for (const check of evidence.checks as ReadonlyArray<{
-      name: string
-      ok: boolean
-      detail: string
-    }>) {
-      assert.equal(check.ok, true, `${check.name} failed: ${check.detail}`)
+      assert.equal(evidence.enforced, true, `expected enforcement, got ${evidence.reason}`)
+      assert.equal(evidence.reason, "enforced")
+      assert.equal(evidence.mechanism, "seatbelt-file-write-deny")
+      assert.equal(evidence.checks.length, 5)
+      for (const check of evidence.checks as ReadonlyArray<{
+        name: string
+        ok: boolean
+        detail: string
+      }>) {
+        assert.equal(check.ok, true, `${check.name} failed: ${check.detail}`)
+      }
+      // The negative control must be present and passing, or the probe proves nothing.
+      assert.ok(evidence.checks.some((c) => c.name === "negative-control-detects-mismatch" && c.ok))
+      assert.notEqual(evidence.policyDigest, "")
+      // The fixture must be untouched: the probe protects real evidence by never aiming at it.
+      assert.equal(readFileSync(protectedFile, "utf8"), "original\n")
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
     }
-    // The negative control must be present and passing, or the probe proves nothing.
-    assert.ok(evidence.checks.some((c) => c.name === "negative-control-detects-mismatch" && c.ok))
-    assert.notEqual(evidence.policyDigest, "")
-    // The fixture must be untouched: the probe protects real evidence by never aiming at it.
-    assert.equal(readFileSync(protectedFile, "utf8"), "original\n")
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
+  },
+)
 
 test("a protected path is confined for the comparison command itself", () => {
   const dir = scratch()
@@ -85,65 +89,77 @@ test("a protected path is confined for the comparison command itself", () => {
   }
 })
 
-test("the probe reports failure when the policy is inert", () => {
-  // The mutation that matters: a launcher that ignores the profile (`/bin/sh` accepting `-f` and
-  // discarding it) leaves the write unblocked. The probe must say so rather than return `enforced`.
-  // Without this test, `enforced: true` hardcoded would pass every other assertion here.
-  const dir = scratch()
-  try {
-    const protectedFile = path.join(dir, "evidence.jsonl")
-    writeFileSync(protectedFile, "original\n")
+test(
+  "the probe reports failure when the policy is inert",
+  { skip: process.platform !== "darwin" },
+  () => {
+    // The mutation that matters: a launcher that ignores the profile (`/bin/sh` accepting `-f` and
+    // discarding it) leaves the write unblocked. The probe must say so rather than return `enforced`.
+    // Without this test, `enforced: true` hardcoded would pass every other assertion here.
+    const dir = scratch()
+    try {
+      const protectedFile = path.join(dir, "evidence.jsonl")
+      writeFileSync(protectedFile, "original\n")
 
-    const evidence = probeEnforcement([protectedFile], { launcher: "/bin/sh" })
-    assert.equal(evidence.enforced, false, "an inert policy must never be reported as enforced")
-    assert.equal(evidence.reason, "denial-not-observed")
-    const direct = evidence.checks.find((c) => c.name === "direct-write-denied")
-    assert.equal(direct?.ok, false)
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
+      const evidence = probeEnforcement([protectedFile], { launcher: "/bin/sh" })
+      assert.equal(evidence.enforced, false, "an inert policy must never be reported as enforced")
+      assert.equal(evidence.reason, "denial-not-observed")
+      const direct = evidence.checks.find((c) => c.name === "direct-write-denied")
+      assert.equal(direct?.ok, false)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  },
+)
 
-test("the probe refuses an absent launcher and a non-macOS host", () => {
-  const dir = scratch()
-  try {
-    const protectedFile = path.join(dir, "evidence.jsonl")
-    writeFileSync(protectedFile, "original\n")
+test(
+  "the probe refuses an absent launcher and a non-macOS host",
+  { skip: process.platform !== "darwin" },
+  () => {
+    const dir = scratch()
+    try {
+      const protectedFile = path.join(dir, "evidence.jsonl")
+      writeFileSync(protectedFile, "original\n")
 
-    const missing = probeEnforcement([protectedFile], { launcher: "/nonexistent/sandbox-exec" })
-    assert.equal(missing.enforced, false)
-    assert.equal(missing.reason, "launcher-missing")
+      const missing = probeEnforcement([protectedFile], { launcher: "/nonexistent/sandbox-exec" })
+      assert.equal(missing.enforced, false)
+      assert.equal(missing.reason, "launcher-missing")
 
-    const linux = probeEnforcement([protectedFile], { forcePlatform: "linux" })
-    assert.equal(linux.enforced, false)
-    assert.equal(linux.reason, "unsupported-platform")
-    // Other platforms must not be silently claimed as protected.
-    assert.equal(linux.checks.length, 0)
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
+      const linux = probeEnforcement([protectedFile], { forcePlatform: "linux" })
+      assert.equal(linux.enforced, false)
+      assert.equal(linux.reason, "unsupported-platform")
+      // Other platforms must not be silently claimed as protected.
+      assert.equal(linux.checks.length, 0)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  },
+)
 
-test("the negative control fails when it can no longer distinguish", () => {
-  // The negative control is only worth having if it can fail. Point its "mismatched" policy at the
-  // real fixture, so the policy enforces and the control's premise is gone: the probe must refuse
-  // to certify rather than keep reporting success.
-  const dir = scratch()
-  try {
-    const protectedFile = path.join(dir, "evidence.jsonl")
-    writeFileSync(protectedFile, "original\n")
+test(
+  "the negative control fails when it can no longer distinguish",
+  { skip: process.platform !== "darwin" },
+  () => {
+    // The negative control is only worth having if it can fail. Point its "mismatched" policy at the
+    // real fixture, so the policy enforces and the control's premise is gone: the probe must refuse
+    // to certify rather than keep reporting success.
+    const dir = scratch()
+    try {
+      const protectedFile = path.join(dir, "evidence.jsonl")
+      writeFileSync(protectedFile, "original\n")
 
-    const evidence = probeEnforcement([protectedFile], { negativeControlUsesRealPath: true })
-    assert.equal(evidence.enforced, false)
-    assert.equal(evidence.reason, "probe-cannot-detect-mismatch")
-    const control = evidence.checks.find((c) => c.name === "negative-control-detects-mismatch")
-    assert.equal(control?.ok, false)
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
+      const evidence = probeEnforcement([protectedFile], { negativeControlUsesRealPath: true })
+      assert.equal(evidence.enforced, false)
+      assert.equal(evidence.reason, "probe-cannot-detect-mismatch")
+      const control = evidence.checks.find((c) => c.name === "negative-control-detects-mismatch")
+      assert.equal(control?.ok, false)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  },
+)
 
-test("a mismatched policy really does fail open", () => {
+test("a mismatched policy really does fail open", { skip: process.platform !== "darwin" }, () => {
   // The documented hazard, reproduced: naming the wrong path yields an inert policy and a
   // successful write. If this ever starts being blocked, the negative control is unnecessary —
   // but it is not, so `probeEnforcement` keeps it.

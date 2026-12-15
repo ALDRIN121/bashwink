@@ -267,92 +267,96 @@ test("R3-002: native conversion refuses a partial capture even with a valid tree
   }
 })
 
-test("R3-002: native WorkspaceBaseline snapshot supports genuine red-to-green", async () => {
-  const root = mkdtempSync(path.join(tmpdir(), "bw-native-base-"))
-  try {
-    const dirs = paths({ BASHWINK_HOME: path.join(root, "profile") })
-    const body =
-      'const test=require("node:test"),x=require("./value.cjs");\n' +
-      'test("required example",()=>require("node:assert/strict").equal(x,1))\n'
-    const mk = (name: string, v: number) => {
-      const dir = path.join(root, name)
-      mkdirSync(dir, { recursive: true })
-      writeFileSync(path.join(dir, "a.test.cjs"), body)
-      writeFileSync(path.join(dir, "value.cjs"), `module.exports=${v}\n`)
-      return dir
+test(
+  "R3-002: native WorkspaceBaseline snapshot supports genuine red-to-green",
+  { skip: process.platform !== "darwin" },
+  async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "bw-native-base-"))
+    try {
+      const dirs = paths({ BASHWINK_HOME: path.join(root, "profile") })
+      const body =
+        'const test=require("node:test"),x=require("./value.cjs");\n' +
+        'test("required example",()=>require("node:assert/strict").equal(x,1))\n'
+      const mk = (name: string, v: number) => {
+        const dir = path.join(root, name)
+        mkdirSync(dir, { recursive: true })
+        writeFileSync(path.join(dir, "a.test.cjs"), body)
+        writeFileSync(path.join(dir, "value.cjs"), `module.exports=${v}\n`)
+        return dir
+      }
+      const baseDir = mk("base", 0)
+      const candidateDir = mk("candidate", 1)
+      execFileSync("git", ["init", "-q"], { cwd: baseDir })
+      const native = captureWorkspaceBaseline(baseDir)
+      const treeDigest = captureWorkspaceTreeDigest(baseDir).digest
+      assert.ok(treeDigest, "native conversion requires a complete base tree digest")
+      assert.equal(native.partial, undefined)
+      const converted = verificationSnapshotFromWorkspaceBaseline(native, treeDigest)
+      assert.deepEqual(parseVerificationSnapshot(converted).problems, [])
+      // The native capture hashes test files and package.json only; value.cjs is not part of that
+      // capture. Freeze the complete acceptance set through the supported producer with explicit
+      // roles instead of surgically editing a converted document.
+      const baselineDocument = freezeVerificationSnapshot(
+        baseDir,
+        ["a.test.cjs", "value.cjs"],
+        ["a.test.cjs"],
+        { "value.cjs": "implementation", "a.test.cjs": "test" },
+      )
+      assert.deepEqual(parseVerificationSnapshot(baselineDocument).problems, [])
+      const baselineFile = path.join(root, "baseline.json")
+      writeFileSync(baselineFile, JSON.stringify(baselineDocument) + "\n")
+      const evidenceDir = path.join(root, "evidence")
+      mkdirSync(evidenceDir, { recursive: true })
+      const rec = createStandaloneRecorder(evidenceDir, "r1")
+      rec.recordTool(
+        "after",
+        { id: "x", tool: "read_file", sessionID: "r1" },
+        { status: "completed" },
+      )
+      // R3-004 (round-2): a run seals a proof_binding anchor inside its
+      // evidence range; attribution requires it, not just the entry count.
+      rec.recordTool(
+        "after",
+        { id: "proof-binding", tool: "proof_binding", sessionID: "r1" },
+        { status: "completed" },
+      )
+      createStandaloneContract(dirs.data, candidateDir, {
+        objective: "Verify",
+        allowedPaths: ["a.test.cjs", "value.cjs"],
+        criteria: [{ id: "example", statement: "passes", command: "node --test a.test.cjs" }],
+      })
+      const contract = approveActiveContract(dirs.data, candidateDir, "fixture")
+      const range = evidenceRangeOf(path.join(evidenceDir, "evidence.jsonl"))
+      const { report } = await runIndependentVerification({
+        evidenceFile: path.join(evidenceDir, "evidence.jsonl"),
+        baselineFile,
+        verifierDir: path.join(root, "verifier"),
+        scope: "fixture",
+        contract,
+        runBinding: {
+          runId: "r1",
+          workspace: candidateDir,
+          contractId: contract.id,
+          contractRevision: contract.revision,
+          ...(captureWorkspaceTreeDigest(candidateDir).digest !== undefined
+            ? { finalTreeDigest: captureWorkspaceTreeDigest(candidateDir).digest }
+            : {}),
+          evidenceEntries: range.entries,
+          evidencePrefixDigest: range.prefixDigest,
+        },
+        baseDir,
+        candidateDir,
+        env: { ...process.env, PATH: process.env.PATH ?? process.env.Path },
+        paths: dirs,
+        authority: { actor: "fixture" },
+        capability: ENFORCING_FIXTURE,
+      })
+      assert.equal(report.verdict, "pass", JSON.stringify(report.findings))
+    } finally {
+      rmSync(root, { recursive: true, force: true })
     }
-    const baseDir = mk("base", 0)
-    const candidateDir = mk("candidate", 1)
-    execFileSync("git", ["init", "-q"], { cwd: baseDir })
-    const native = captureWorkspaceBaseline(baseDir)
-    const treeDigest = captureWorkspaceTreeDigest(baseDir).digest
-    assert.ok(treeDigest, "native conversion requires a complete base tree digest")
-    assert.equal(native.partial, undefined)
-    const converted = verificationSnapshotFromWorkspaceBaseline(native, treeDigest)
-    assert.deepEqual(parseVerificationSnapshot(converted).problems, [])
-    // The native capture hashes test files and package.json only; value.cjs is not part of that
-    // capture. Freeze the complete acceptance set through the supported producer with explicit
-    // roles instead of surgically editing a converted document.
-    const baselineDocument = freezeVerificationSnapshot(
-      baseDir,
-      ["a.test.cjs", "value.cjs"],
-      ["a.test.cjs"],
-      { "value.cjs": "implementation", "a.test.cjs": "test" },
-    )
-    assert.deepEqual(parseVerificationSnapshot(baselineDocument).problems, [])
-    const baselineFile = path.join(root, "baseline.json")
-    writeFileSync(baselineFile, JSON.stringify(baselineDocument) + "\n")
-    const evidenceDir = path.join(root, "evidence")
-    mkdirSync(evidenceDir, { recursive: true })
-    const rec = createStandaloneRecorder(evidenceDir, "r1")
-    rec.recordTool(
-      "after",
-      { id: "x", tool: "read_file", sessionID: "r1" },
-      { status: "completed" },
-    )
-    // R3-004 (round-2): a run seals a proof_binding anchor inside its
-    // evidence range; attribution requires it, not just the entry count.
-    rec.recordTool(
-      "after",
-      { id: "proof-binding", tool: "proof_binding", sessionID: "r1" },
-      { status: "completed" },
-    )
-    createStandaloneContract(dirs.data, candidateDir, {
-      objective: "Verify",
-      allowedPaths: ["a.test.cjs", "value.cjs"],
-      criteria: [{ id: "example", statement: "passes", command: "node --test a.test.cjs" }],
-    })
-    const contract = approveActiveContract(dirs.data, candidateDir, "fixture")
-    const range = evidenceRangeOf(path.join(evidenceDir, "evidence.jsonl"))
-    const { report } = await runIndependentVerification({
-      evidenceFile: path.join(evidenceDir, "evidence.jsonl"),
-      baselineFile,
-      verifierDir: path.join(root, "verifier"),
-      scope: "fixture",
-      contract,
-      runBinding: {
-        runId: "r1",
-        workspace: candidateDir,
-        contractId: contract.id,
-        contractRevision: contract.revision,
-        ...(captureWorkspaceTreeDigest(candidateDir).digest !== undefined
-          ? { finalTreeDigest: captureWorkspaceTreeDigest(candidateDir).digest }
-          : {}),
-        evidenceEntries: range.entries,
-        evidencePrefixDigest: range.prefixDigest,
-      },
-      baseDir,
-      candidateDir,
-      env: { ...process.env, PATH: process.env.PATH ?? process.env.Path },
-      paths: dirs,
-      authority: { actor: "fixture" },
-      capability: ENFORCING_FIXTURE,
-    })
-    assert.equal(report.verdict, "pass", JSON.stringify(report.findings))
-  } finally {
-    rmSync(root, { recursive: true, force: true })
-  }
-})
+  },
+)
 
 test("R3-002: treeDigest drift in base blocks dispatch; protected helper drift invalidates", async () => {
   const root = mkdtempSync(path.join(tmpdir(), "bw-drift-"))

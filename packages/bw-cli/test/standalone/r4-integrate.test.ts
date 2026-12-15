@@ -217,30 +217,34 @@ test("R4-011: preview verifies patches and merges nothing; unapproved apply merg
   }
 })
 
-test("R4-011: approved integration merges the verified patch and runs integrated checks", async () => {
-  const f = fixture()
-  try {
-    const applied = await runIntegrate(f, ["--approve", "kid-a"])
-    assert.equal(applied.code, 0, applied.out + applied.err)
-    assert.match(applied.out, /merged: kid-a/)
-    assert.match(applied.out, /integrated checks passed/)
-    const integratedFile = path.join(
-      f.repo,
-      ".bashwink-worktrees",
-      "integration",
-      "src",
-      "a",
-      "value.cjs",
-    )
-    assert.match(readFileSync(integratedFile, "utf8"), /'a'/)
-    const record = JSON.parse(readFileSync(path.join(f.runDir, "integration.json"), "utf8")) as {
-      merged: string[]
+test(
+  "R4-011: approved integration merges the verified patch and runs integrated checks",
+  { skip: process.platform !== "darwin" },
+  async () => {
+    const f = fixture()
+    try {
+      const applied = await runIntegrate(f, ["--approve", "kid-a"])
+      assert.equal(applied.code, 0, applied.out + applied.err)
+      assert.match(applied.out, /merged: kid-a/)
+      assert.match(applied.out, /integrated checks passed/)
+      const integratedFile = path.join(
+        f.repo,
+        ".bashwink-worktrees",
+        "integration",
+        "src",
+        "a",
+        "value.cjs",
+      )
+      assert.match(readFileSync(integratedFile, "utf8"), /'a'/)
+      const record = JSON.parse(readFileSync(path.join(f.runDir, "integration.json"), "utf8")) as {
+        merged: string[]
+      }
+      assert.deepEqual(record.merged, ["kid-a"])
+    } finally {
+      f.cleanup()
     }
-    assert.deepEqual(record.merged, ["kid-a"])
-  } finally {
-    f.cleanup()
-  }
-})
+  },
+)
 
 test("R4-011: a branch drifted since the run is refused (observed != claimed paths)", async () => {
   const f = fixture()

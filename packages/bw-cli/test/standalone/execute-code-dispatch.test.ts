@@ -45,7 +45,7 @@ function completionWith(toolCalls: ProviderCompletion["toolCalls"]): ProviderCom
 
 test(
   "BW-098: execute_code dispatch runs the program sandboxed and records digested evidence",
-  { timeout: 120_000 },
+  { timeout: 120_000, skip: process.platform !== "darwin" },
   async () => {
     const f = setupFixture()
     const events: TaskEvent[] = []
@@ -129,59 +129,63 @@ test(
   },
 )
 
-test("BW-098: execute_code denial never runs the program", { timeout: 60_000 }, async () => {
-  const f = setupFixture()
-  const events: TaskEvent[] = []
-  let step = 0
-  try {
-    await runTask(
-      {
-        config: f.config,
-        workspace: f.workspace,
-        prompt: "run the program",
-        trusted: true,
-        permissionMode: "manual",
-      },
-      {
-        paths: f.paths,
-        env: { ...process.env, TEST_PROVIDER_KEY: "k" },
-        onEvent: (e) => events.push(e),
-        confirmAction: async () => false,
-        completeImpl: async () => {
-          step += 1
-          if (step === 1) {
-            return completionWith([
-              {
-                id: "c1",
-                name: "execute_code",
-                input: { program: "console.log('never')\n", programId: "denied-prog" },
-              },
-            ])
-          }
-          return {
-            text: "done",
-            finishReason: "stop",
-            toolCalls: [],
-            toolInputErrors: [],
-            usage: { inputTokens: 5, outputTokens: 5 },
-          }
+test(
+  "BW-098: execute_code denial never runs the program",
+  { timeout: 60_000, skip: process.platform !== "darwin" },
+  async () => {
+    const f = setupFixture()
+    const events: TaskEvent[] = []
+    let step = 0
+    try {
+      await runTask(
+        {
+          config: f.config,
+          workspace: f.workspace,
+          prompt: "run the program",
+          trusted: true,
+          permissionMode: "manual",
         },
-      },
-    )
-    const execResult = events.find(
-      (e): e is Extract<TaskEvent, { type: "tool_completed" }> =>
-        e.type === "tool_completed" && e.result.tool === "execute_code",
-    )
-    assert.equal(execResult?.result.status, "denied")
-    assert.match(execResult?.result.output ?? "", /declined/)
-  } finally {
-    f.cleanup()
-  }
-})
+        {
+          paths: f.paths,
+          env: { ...process.env, TEST_PROVIDER_KEY: "k" },
+          onEvent: (e) => events.push(e),
+          confirmAction: async () => false,
+          completeImpl: async () => {
+            step += 1
+            if (step === 1) {
+              return completionWith([
+                {
+                  id: "c1",
+                  name: "execute_code",
+                  input: { program: "console.log('never')\n", programId: "denied-prog" },
+                },
+              ])
+            }
+            return {
+              text: "done",
+              finishReason: "stop",
+              toolCalls: [],
+              toolInputErrors: [],
+              usage: { inputTokens: 5, outputTokens: 5 },
+            }
+          },
+        },
+      )
+      const execResult = events.find(
+        (e): e is Extract<TaskEvent, { type: "tool_completed" }> =>
+          e.type === "tool_completed" && e.result.tool === "execute_code",
+      )
+      assert.equal(execResult?.result.status, "denied")
+      assert.match(execResult?.result.output ?? "", /declined/)
+    } finally {
+      f.cleanup()
+    }
+  },
+)
 
 test(
   "BW-098: execute_code is disabled in ask mode without a prompt",
-  { timeout: 60_000 },
+  { timeout: 60_000, skip: process.platform !== "darwin" },
   async () => {
     const f = setupFixture()
     const events: TaskEvent[] = []

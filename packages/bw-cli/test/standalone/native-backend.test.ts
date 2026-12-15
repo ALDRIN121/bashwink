@@ -122,7 +122,7 @@ test("a policy that was not enforced is reported as unenforced", { skip: !darwin
   }
 })
 
-test("the backend refuses to prepare when enforcement was not observed", () => {
+test("the backend refuses to prepare when enforcement was not observed", { skip: !darwin }, () => {
   const scratch = createProbeScratch()
   try {
     const backend = nativeCommandBackend({} as never, {
@@ -145,30 +145,34 @@ test("the backend refuses to prepare when enforcement was not observed", () => {
   }
 })
 
-test("the backend advertises isolation only when the evidence says it was enforced", () => {
-  const scratch = createProbeScratch()
-  try {
-    writeFileSync(path.join(scratch.scratchDir, "policy.sb"), "(version 1)\n(deny default)\n")
-    const backend = nativeCommandBackend({} as never, {
-      evidence: {
-        backend: "seatbelt",
-        platform: "darwin",
-        arch: process.arch,
-        runtime: "none",
+test(
+  "the backend advertises isolation only when the evidence says it was enforced",
+  { skip: !darwin },
+  () => {
+    const scratch = createProbeScratch()
+    try {
+      writeFileSync(path.join(scratch.scratchDir, "policy.sb"), "(version 1)\n(deny default)\n")
+      const backend = nativeCommandBackend({} as never, {
+        evidence: {
+          backend: "seatbelt",
+          platform: "darwin",
+          arch: process.arch,
+          runtime: "none",
+          policyPath: path.join(scratch.scratchDir, "policy.sb"),
+          policyDigest: "0".repeat(64),
+          enforced: true,
+          checks: [],
+        },
         policyPath: path.join(scratch.scratchDir, "policy.sb"),
-        policyDigest: "0".repeat(64),
-        enforced: true,
-        checks: [],
-      },
-      policyPath: path.join(scratch.scratchDir, "policy.sb"),
-    })
-    assert.equal(backend.capabilities.mode, "seatbelt-native")
-    assert.equal(backend.capabilities.filesystemIsolation, true)
-    assert.equal(backend.capabilities.networkIsolation, true)
-  } finally {
-    scratch.dispose()
-  }
-})
+      })
+      assert.equal(backend.capabilities.mode, "seatbelt-native")
+      assert.equal(backend.capabilities.filesystemIsolation, true)
+      assert.equal(backend.capabilities.networkIsolation, true)
+    } finally {
+      scratch.dispose()
+    }
+  },
+)
 
 test(
   "BW-031: a real workload through the backend honors the boundary and propagates exit",

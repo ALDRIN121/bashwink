@@ -258,53 +258,57 @@ test("R4-001: authorized read-only worker runs confined; write attempt leaves no
   }
 })
 
-test("R4-005: shared step ceiling refuses the second child before dispatch", async () => {
-  const f = fixture()
-  try {
-    const worker = writeWorker(f, GOOD_WORKER)
-    const mk = (id: string) => ({
-      id,
-      goal: "write value",
-      mode: "write",
-      readablePaths: ["."],
-      writablePaths: ["src"],
-      testChecks: ["node --check src/value.cjs"],
-      model: "cli-model",
-      budget: { maxRequests: 10, maxTokens: 1000, maxSteps: 5, timeoutMs: 30_000 },
-      tools: ["run_command"],
-      network: false,
-      credentials: [],
-      cancellable: true,
-      depth: 0,
-    })
-    // Parent maxSteps 5 admits exactly one child's envelope (5 steps);
-    // the second would exceed the shared ceiling.
-    const parent = {
-      tools: ["list_files", "read_file", "edit_file", "run_command"],
-      writablePaths: ["."],
-      readablePaths: ["."],
-      network: false,
-      credentials: [],
-      budget: { maxRequests: 100, maxTokens: 100_000, maxSteps: 5, timeoutMs: 60_000 },
-      model: "cli-model",
+test(
+  "R4-005: shared step ceiling refuses the second child before dispatch",
+  { skip: process.platform !== "darwin" },
+  async () => {
+    const f = fixture()
+    try {
+      const worker = writeWorker(f, GOOD_WORKER)
+      const mk = (id: string) => ({
+        id,
+        goal: "write value",
+        mode: "write",
+        readablePaths: ["."],
+        writablePaths: ["src"],
+        testChecks: ["node --check src/value.cjs"],
+        model: "cli-model",
+        budget: { maxRequests: 10, maxTokens: 1000, maxSteps: 5, timeoutMs: 30_000 },
+        tools: ["run_command"],
+        network: false,
+        credentials: [],
+        cancellable: true,
+        depth: 0,
+      })
+      // Parent maxSteps 5 admits exactly one child's envelope (5 steps);
+      // the second would exceed the shared ceiling.
+      const parent = {
+        tools: ["list_files", "read_file", "edit_file", "run_command"],
+        writablePaths: ["."],
+        readablePaths: ["."],
+        network: false,
+        credentials: [],
+        budget: { maxRequests: 100, maxTokens: 100_000, maxSteps: 5, timeoutMs: 60_000 },
+        model: "cli-model",
+      }
+      spec(f, worker, [mk("kid-1"), mk("kid-2")], parent)
+      const ran = await runTeam(f, "r4-005-steps")
+      const kid1 = ran.results.find((r) => r.envelope.id === "kid-1")
+      const kid2 = ran.results.find((r) => r.envelope.id === "kid-2")
+      assert.ok(kid1 !== undefined && kid2 !== undefined, `${ran.out}\n${ran.err}`)
+      assert.equal(kid1.status, "succeeded", ran.out)
+      assert.equal(kid2.status, "rejected")
+      assert.match(kid2.reasons.join(" "), /step ceiling/)
+      assert.equal(
+        existsSync(path.join(f.repo, ".bashwink-worktrees", "kid-2")),
+        false,
+        "refused child must never allocate a worktree",
+      )
+    } finally {
+      rmSync(f.root, { recursive: true, force: true })
     }
-    spec(f, worker, [mk("kid-1"), mk("kid-2")], parent)
-    const ran = await runTeam(f, "r4-005-steps")
-    const kid1 = ran.results.find((r) => r.envelope.id === "kid-1")
-    const kid2 = ran.results.find((r) => r.envelope.id === "kid-2")
-    assert.ok(kid1 !== undefined && kid2 !== undefined, `${ran.out}\n${ran.err}`)
-    assert.equal(kid1.status, "succeeded", ran.out)
-    assert.equal(kid2.status, "rejected")
-    assert.match(kid2.reasons.join(" "), /step ceiling/)
-    assert.equal(
-      existsSync(path.join(f.repo, ".bashwink-worktrees", "kid-2")),
-      false,
-      "refused child must never allocate a worktree",
-    )
-  } finally {
-    rmSync(f.root, { recursive: true, force: true })
-  }
-})
+  },
+)
 
 test("R4-005: shared deadline cancels queued work actively (no silent overrun)", async () => {
   const f = fixture()

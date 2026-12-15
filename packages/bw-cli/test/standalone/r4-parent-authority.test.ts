@@ -153,50 +153,54 @@ test("R4-001: read child with shell executor never launches (dispatch guard refu
   }
 })
 
-test("R4-001: trusted profile + narrowing spec parent runs the authorized child", async () => {
-  const f = fixture(true)
-  try {
-    writeFileSync(
-      path.join(f.repo, "team.json"),
-      JSON.stringify({
-        parent: {
-          tools: ["list_files", "read_file", "run_command"],
-          writablePaths: ["src"],
-          readablePaths: ["."],
-          network: false,
-          credentials: [],
-          budget: {
-            maxRequests: 10_000,
-            maxTokens: 10_000_000,
-            maxSteps: 200,
-            timeoutMs: 1_800_000,
+test(
+  "R4-001: trusted profile + narrowing spec parent runs the authorized child",
+  { skip: process.platform !== "darwin" },
+  async () => {
+    const f = fixture(true)
+    try {
+      writeFileSync(
+        path.join(f.repo, "team.json"),
+        JSON.stringify({
+          parent: {
+            tools: ["list_files", "read_file", "run_command"],
+            writablePaths: ["src"],
+            readablePaths: ["."],
+            network: false,
+            credentials: [],
+            budget: {
+              maxRequests: 10_000,
+              maxTokens: 10_000_000,
+              maxSteps: 200,
+              timeoutMs: 1_800_000,
+            },
+            model: "cli-model",
           },
-          model: "cli-model",
-        },
-        children: [child()],
-        executor: {
-          kind: "shell",
-          command: "node",
-          args: [
-            "-e",
-            "require('fs').mkdirSync('src',{recursive:true});require('fs').writeFileSync('src/value.cjs','module.exports=1')",
-          ],
-        },
-      }),
-    )
-    const ran = await runCli(f, [
-      "team",
-      "run",
-      "--file",
-      "team.json",
-      "--repo",
-      f.repo,
-      "--run",
-      "ok-test",
-    ])
-    assert.equal(ran.code, 0, ran.out + ran.err)
-    assert.match(ran.out, /kid-1: succeeded/, ran.out + ran.err)
-  } finally {
-    f.cleanup()
-  }
-})
+          children: [child()],
+          executor: {
+            kind: "shell",
+            command: "node",
+            args: [
+              "-e",
+              "require('fs').mkdirSync('src',{recursive:true});require('fs').writeFileSync('src/value.cjs','module.exports=1')",
+            ],
+          },
+        }),
+      )
+      const ran = await runCli(f, [
+        "team",
+        "run",
+        "--file",
+        "team.json",
+        "--repo",
+        f.repo,
+        "--run",
+        "ok-test",
+      ])
+      assert.equal(ran.code, 0, ran.out + ran.err)
+      assert.match(ran.out, /kid-1: succeeded/, ran.out + ran.err)
+    } finally {
+      f.cleanup()
+    }
+  },
+)

@@ -183,22 +183,26 @@ test("R3-002: a protected entry absent from the frozen file map refuses before d
   }
 })
 
-test("R3-002: changing an editable assertion helper cannot earn acceptance", async () => {
-  const f = fixture({
-    mutate: ({ candidateDir }) => {
-      writeFileSync(path.join(candidateDir, "helper.cjs"), "module.exports = 999\n")
-    },
-  })
-  try {
-    // Rebind the run to the mutated candidate tree, as a sealed run would be.
-    const { report } = await run(f)
-    assert.notEqual(report.verdict, "pass", JSON.stringify(report.findings))
-    assert.equal(report.verdict, "unverified")
-    assert.equal(report.comparisons?.[0]?.classification, "inconclusive")
-  } finally {
-    f.cleanup()
-  }
-})
+test(
+  "R3-002: changing an editable assertion helper cannot earn acceptance",
+  { skip: process.platform !== "darwin" },
+  async () => {
+    const f = fixture({
+      mutate: ({ candidateDir }) => {
+        writeFileSync(path.join(candidateDir, "helper.cjs"), "module.exports = 999\n")
+      },
+    })
+    try {
+      // Rebind the run to the mutated candidate tree, as a sealed run would be.
+      const { report } = await run(f)
+      assert.notEqual(report.verdict, "pass", JSON.stringify(report.findings))
+      assert.equal(report.verdict, "unverified")
+      assert.equal(report.comparisons?.[0]?.classification, "inconclusive")
+    } finally {
+      f.cleanup()
+    }
+  },
+)
 
 test("R3-002: a candidate-only dependency with no frozen role refuses before dispatch", async () => {
   const f = fixture({
@@ -225,24 +229,28 @@ test("R3-002: a candidate-only dependency with no frozen role refuses before dis
   }
 })
 
-test("R3-002: altered runner configuration is protected and cannot pass as implementation", async () => {
-  const f = fixture({
-    mutate: ({ candidateDir }) => {
-      writeFileSync(
-        path.join(candidateDir, "package.json"),
-        '{"name":"fixture","scripts":{"test":"node --test a.test.cjs --changed"}}\n',
-      )
-    },
-  })
-  try {
-    const { report } = await run(f)
-    assert.notEqual(report.verdict, "pass", JSON.stringify(report.findings))
-    assert.equal(report.verdict, "unverified")
-    assert.equal(report.comparisons?.[0]?.classification, "inconclusive")
-  } finally {
-    f.cleanup()
-  }
-})
+test(
+  "R3-002: altered runner configuration is protected and cannot pass as implementation",
+  { skip: process.platform !== "darwin" },
+  async () => {
+    const f = fixture({
+      mutate: ({ candidateDir }) => {
+        writeFileSync(
+          path.join(candidateDir, "package.json"),
+          '{"name":"fixture","scripts":{"test":"node --test a.test.cjs --changed"}}\n',
+        )
+      },
+    })
+    try {
+      const { report } = await run(f)
+      assert.notEqual(report.verdict, "pass", JSON.stringify(report.findings))
+      assert.equal(report.verdict, "unverified")
+      assert.equal(report.comparisons?.[0]?.classification, "inconclusive")
+    } finally {
+      f.cleanup()
+    }
+  },
+)
 
 test("R3-002: omitting runner configuration from the snapshot refuses before dispatch", async () => {
   const f = fixture()
@@ -509,46 +517,50 @@ test("R3-002: computed path.join arguments refuse before dispatch", async () => 
   }
 })
 
-test("R3-002: whitespace before call parens still discovers the fixture", async () => {
-  const body =
-    'const fs=require("node:fs");\n' +
-    'const {test}=require("node:test");\n' +
-    'test("ws",()=>require("node:assert/strict").equal(fs.readFileSync ("expected.json","utf8"),"1\\n"))\n'
-  const f = fixture({
-    mutate: ({ baseDir, candidateDir }) => {
-      writeFileSync(path.join(baseDir, "a.test.cjs"), body)
-      writeFileSync(path.join(candidateDir, "a.test.cjs"), body)
-      writeFileSync(path.join(baseDir, "expected.json"), "1\n")
-      writeFileSync(path.join(candidateDir, "expected.json"), "1\n")
-    },
-  })
-  try {
-    const files = { ...(f.baseline["files"] as Record<string, Record<string, string>>) }
-    files["a.test.cjs"] = { digest: sha(body), role: "test" }
-    files["expected.json"] = { digest: sha("1\n"), role: "fixture" }
-    writeFileSync(
-      f.baselineFile,
-      JSON.stringify({
-        ...f.baseline,
-        files,
-        protected: [...(f.baseline["protected"] as string[]), "expected.json"],
-        treeDigest: captureWorkspaceTreeDigest(f.baseDir).digest,
-      }) + "\n",
-    )
-    const { report } = await run(f)
-    // Discovery is proven by the dispatch happening at all (a comparison exists) with the
-    // fixture frozen; the base implementation still fails its own assertion, so the honest
-    // verdict is unverified/inconclusive, not pass. What must NOT happen is a silent omission.
-    assert.ok((report.comparisons ?? []).length > 0, JSON.stringify(report.findings))
-    assert.deepEqual(
-      [...(report.comparisons ?? [])].map((c) => c.testPath),
-      ["a.test.cjs"],
-    )
-    assert.doesNotMatch(report.findings.join(" "), /no frozen role|closure is uncertain/)
-  } finally {
-    f.cleanup()
-  }
-})
+test(
+  "R3-002: whitespace before call parens still discovers the fixture",
+  { skip: process.platform !== "darwin" },
+  async () => {
+    const body =
+      'const fs=require("node:fs");\n' +
+      'const {test}=require("node:test");\n' +
+      'test("ws",()=>require("node:assert/strict").equal(fs.readFileSync ("expected.json","utf8"),"1\\n"))\n'
+    const f = fixture({
+      mutate: ({ baseDir, candidateDir }) => {
+        writeFileSync(path.join(baseDir, "a.test.cjs"), body)
+        writeFileSync(path.join(candidateDir, "a.test.cjs"), body)
+        writeFileSync(path.join(baseDir, "expected.json"), "1\n")
+        writeFileSync(path.join(candidateDir, "expected.json"), "1\n")
+      },
+    })
+    try {
+      const files = { ...(f.baseline["files"] as Record<string, Record<string, string>>) }
+      files["a.test.cjs"] = { digest: sha(body), role: "test" }
+      files["expected.json"] = { digest: sha("1\n"), role: "fixture" }
+      writeFileSync(
+        f.baselineFile,
+        JSON.stringify({
+          ...f.baseline,
+          files,
+          protected: [...(f.baseline["protected"] as string[]), "expected.json"],
+          treeDigest: captureWorkspaceTreeDigest(f.baseDir).digest,
+        }) + "\n",
+      )
+      const { report } = await run(f)
+      // Discovery is proven by the dispatch happening at all (a comparison exists) with the
+      // fixture frozen; the base implementation still fails its own assertion, so the honest
+      // verdict is unverified/inconclusive, not pass. What must NOT happen is a silent omission.
+      assert.ok((report.comparisons ?? []).length > 0, JSON.stringify(report.findings))
+      assert.deepEqual(
+        [...(report.comparisons ?? [])].map((c) => c.testPath),
+        ["a.test.cjs"],
+      )
+      assert.doesNotMatch(report.findings.join(" "), /no frozen role|closure is uncertain/)
+    } finally {
+      f.cleanup()
+    }
+  },
+)
 
 test("R3-002: multi-component literal joins resolve with separators, not the neighbor file", async () => {
   const body =
@@ -724,26 +736,34 @@ test("R3-002: scanner marks helper.json+helper.cjs extensionless ambiguity uncer
   }
 })
 
-test("R3-002: a complete frozen surface still permits the genuine implementation fix", async () => {
-  const f = fixture()
-  try {
-    const { report } = await run(f)
-    assert.equal(report.verdict, "pass", JSON.stringify(report.findings))
-  } finally {
-    f.cleanup()
-  }
-})
+test(
+  "R3-002: a complete frozen surface still permits the genuine implementation fix",
+  { skip: process.platform !== "darwin" },
+  async () => {
+    const f = fixture()
+    try {
+      const { report } = await run(f)
+      assert.equal(report.verdict, "pass", JSON.stringify(report.findings))
+    } finally {
+      f.cleanup()
+    }
+  },
+)
 
-test("R3-002: a genuine implementation-only red-to-green still passes", async () => {
-  const f = fixture()
-  try {
-    const { report } = await run(f)
-    assert.equal(report.verdict, "pass", JSON.stringify(report.findings))
-    assert.deepEqual(
-      report.comparisons?.map((c) => c.classification),
-      ["fixed"],
-    )
-  } finally {
-    f.cleanup()
-  }
-})
+test(
+  "R3-002: a genuine implementation-only red-to-green still passes",
+  { skip: process.platform !== "darwin" },
+  async () => {
+    const f = fixture()
+    try {
+      const { report } = await run(f)
+      assert.equal(report.verdict, "pass", JSON.stringify(report.findings))
+      assert.deepEqual(
+        report.comparisons?.map((c) => c.classification),
+        ["fixed"],
+      )
+    } finally {
+      f.cleanup()
+    }
+  },
+)

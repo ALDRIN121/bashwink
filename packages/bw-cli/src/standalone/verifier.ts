@@ -1371,6 +1371,8 @@ export async function runIndependentVerification(
       // implementation under verification may legitimately change.
       protectedPaths: effectiveProtected.filter((p) => !plan.testPaths.includes(p)),
       command: plan.command,
+      // R4-020: bounded repeats through the production verification path.
+      candidateRepeats: 2,
       baseDir: plan.baseDir,
       candidateDir: plan.candidateDir,
       ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),

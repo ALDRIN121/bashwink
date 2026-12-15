@@ -73,6 +73,12 @@ export interface TreeRunObservation {
   readonly testBytesDigest?: string
   readonly observed?: ObservedTestResults | null
   readonly observedUnparsed?: boolean
+  /**
+   * R4-020: backend capture was truncated (head/tail retained, middle
+   * omitted). A plausible-looking summary inside the retained window is
+   * NOT complete observation — classification must be inconclusive.
+   */
+  readonly truncated?: boolean
   /** Coarse failure cause derived from output; `setup` = module/runner could not start. */
   readonly cause: FailureCause
   /** Stable failing case identities (TAP `not ok` names), sorted. */
@@ -95,6 +101,9 @@ export interface VerificationComparison {
   readonly command: string
   readonly base: TreeRunObservation
   readonly candidate: TreeRunObservation
+  /** R4-020: candidate repetitions actually applied (bounded 1..3). */
+  readonly candidateRepeats?: number
+  readonly candidateRunLabels?: readonly string[]
   readonly reasons: readonly string[]
   /** Present only when a measured Seatbelt policy governed dispatch. */
   readonly enforcement?: EnforcementEvidence & { readonly policyPath: string }
@@ -146,7 +155,12 @@ export interface VerificationPlanInput {
   readonly command: readonly string[]
   readonly baseDir: string
   readonly candidateDir: string
-  /** Extra candidate repetitions to detect flakiness (default 1 = no repeats). */
+  /**
+   * Candidate repetitions (R4-020: bounded 1..=3, default 2 at production
+   * callers). Repeated runs must agree on named case identities; any
+   * disagreement is retained as flaky/inconclusive, never silently
+   * averaged away.
+   */
   readonly candidateRepeats?: number
   readonly timeoutMs?: number
   readonly env?: NodeJS.ProcessEnv
@@ -396,6 +410,7 @@ async function runOnce(
   )
   const value = result.value
   const output = value?.output ?? ""
+  const outputTruncated = value?.truncated === true
   const timedOut = result.outcome === "timed_out" || value?.timedOut === true
   const cancelled = result.outcome === "cancelled" || value?.cancelled === true
   const executionUncertain =
@@ -417,6 +432,8 @@ async function runOnce(
     ...(testBytesDigest !== undefined ? { testBytesDigest } : {}),
     observed,
     ...(isRunner && observed === null && !executionUncertain ? { observedUnparsed: true } : {}),
+    // R4-020: truncation is uncertainty, carried into the observation.
+    ...(outputTruncated ? { truncated: true } : {}),
     cause: classifyFailureCause(exitCode, output, observed, passing && !executionUncertain),
     failingCases: failingCaseIdentities(output),
     passingCases: passingCaseIdentities(output),
@@ -722,7 +739,7 @@ export async function compareVerificationTrees(
     candidateDigest,
     confinement,
   )
-  const repeats = Math.max(1, input.candidateRepeats ?? 1)
+  const repeats = Math.min(3, Math.max(1, input.candidateRepeats ?? 2))
   const candidateRuns: TreeRunObservation[] = [candidate]
   for (let i = 1; i < repeats; i += 1) {
     candidateRuns.push(
@@ -740,7 +757,12 @@ export async function compareVerificationTrees(
   let classification: ComparisonClassification
   const allRuns = [base, ...candidateRuns]
 
-  if (allRuns.some((o) => o.executionUncertain)) {
+  if (allRuns.some((o) => o.truncated === true)) {
+    classification = "inconclusive"
+    reasons.push(
+      "a run's output capture was truncated (middle omitted); a plausible summary in the retained window is incomplete observation",
+    )
+  } else if (allRuns.some((o) => o.executionUncertain)) {
     classification = "inconclusive"
     reasons.push("a run could not be prepared, spawned, or its outcome is uncertain")
   } else if (allRuns.some((o) => o.timedOut || o.cancelled)) {
@@ -796,12 +818,13 @@ export async function compareVerificationTrees(
         )
       }
     } else if (!observationPasses(base) && !observationPasses(candidate)) {
-      if (
+      const allRepeatsPreexisting =
         base.cause === "assertion" &&
-        candidate.cause === "assertion" &&
-        sameCaseSet(base.failingCases, candidate.failingCases) &&
-        base.failingCases.length > 0
-      ) {
+        base.failingCases.length > 0 &&
+        candidateRuns.every(
+          (o) => o.cause === "assertion" && sameCaseSet(base.failingCases, o.failingCases),
+        )
+      if (allRepeatsPreexisting) {
         classification = "preexisting"
         reasons.push(
           `base and candidate fail with the same assertion cause on the same case(s) ${JSON.stringify(base.failingCases)}`,
@@ -809,7 +832,7 @@ export async function compareVerificationTrees(
       } else {
         classification = "inconclusive"
         reasons.push(
-          "base and candidate fail, but the causes or failing case sets differ; preexisting failure cannot be established",
+          "base and candidate fail, but the causes or failing case sets differ across runs (named cases compared per repeat); preexisting failure cannot be established",
         )
       }
     } else {
@@ -831,6 +854,9 @@ export async function compareVerificationTrees(
     command: input.command.join(" "),
     base,
     candidate,
+    // R4-020: repeat count actually applied (bounded 1..3) is evidence.
+    candidateRepeats: repeats,
+    candidateRunLabels: candidateRuns.map((o) => o.label),
     reasons,
   }
 }

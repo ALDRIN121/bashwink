@@ -2480,6 +2480,8 @@ async function handleProofCli(
       const comparison = await compareVerificationTrees({
         testPath,
         command,
+        // R4-020: bounded repeats through the operator-confined path too.
+        candidateRepeats: 2,
         baseDir: path.resolve(cwd, baseDir),
         candidateDir: path.resolve(cwd, candidateDir),
         authority: {

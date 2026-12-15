@@ -577,7 +577,20 @@ async function handleTeamRun(
               envelope.budget.timeoutMs,
               signal,
             )
-          : null
+          : envelope.mode === "read"
+            ? // R4-010 (round 3): read-only verifier -- declared checks run
+              // confined against the repo tree at the pinned base with
+              // ZERO writable roots. The kernel denies any write; the
+              // re-observation drift check still applies.
+              await runChecksAndReobserve(
+                requireConfig(ctx),
+                envelope,
+                repoDir,
+                pinnedBase,
+                envelope.budget.timeoutMs,
+                signal,
+              )
+            : null
       const checksPassed = checks !== null && checks.failedCheck === null && !checks.drifted
       // R4-010: a nonzero program exit NEVER yields 'done', even with
       // passing checks; the patch identity is over the observed diff.
@@ -670,7 +683,20 @@ async function handleTeamRun(
               envelope.budget.timeoutMs,
               signal,
             )
-          : null
+          : envelope.mode === "read"
+            ? // R4-010 (round 3): read-only verifier -- declared checks run
+              // confined against the repo tree at the pinned base with
+              // ZERO writable roots. The kernel denies any write; the
+              // re-observation drift check still applies.
+              await runChecksAndReobserve(
+                requireConfig(ctx),
+                envelope,
+                repoDir,
+                pinnedBase,
+                envelope.budget.timeoutMs,
+                signal,
+              )
+            : null
       const checksPassed = checks !== null && checks.failedCheck === null && !checks.drifted
       const artifact: ChildArtifact = {
         childId: envelope.id,

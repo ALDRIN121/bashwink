@@ -592,6 +592,16 @@ export async function scheduleChildren(
   const inFlight = new Map<string, Promise<void>>()
   // R4-005: shared step accounting (settled children) + run deadline.
   let settledSteps = 0
+  // R4-005 (round 3): CONCURRENT step reservation. Admission counts
+  // settled + in-flight reserved ceilings, so two disjoint children
+  // cannot each reserve the entire step ceiling and start together.
+  // A child's reservation is its envelope maxSteps, released (converted
+  // to its measured stepsUsed) at settlement.
+  const inflightReservedSteps = () => {
+    let total = 0
+    for (const id of running) total += byId.get(id)?.budget.maxSteps ?? 0
+    return total
+  }
   const deadlineAt =
     options.deadlineMs !== undefined ? Date.now() + options.deadlineMs : undefined
   let deadlineTimer: ReturnType<typeof setTimeout> | undefined
@@ -972,7 +982,7 @@ export async function scheduleChildren(
           // this child's declared ceiling would exceed the run cap.
           if (
             options.maxTotalSteps !== undefined &&
-            settledSteps + envelope.budget.maxSteps > options.maxTotalSteps
+            settledSteps + inflightReservedSteps() + envelope.budget.maxSteps > options.maxTotalSteps
           ) {
             results.set(envelope.id, {
               envelope,
@@ -980,7 +990,7 @@ export async function scheduleChildren(
               ...(pinnedBase !== undefined ? { baseCommit: pinnedBase } : {}),
               ...(options.repoDir !== undefined ? { repoDir: path.resolve(options.repoDir) } : {}),
               reasons: [
-                `shared step ceiling (${options.maxTotalSteps}) would be exceeded by child '${envelope.id}' (settled ${settledSteps} + envelope maxSteps ${envelope.budget.maxSteps}) -- refused before dispatch (R4-005)`,
+                `shared step ceiling (${options.maxTotalSteps}) would be exceeded by child '${envelope.id}' (settled ${settledSteps} + in-flight reserved ${inflightReservedSteps()} + envelope maxSteps ${envelope.budget.maxSteps}) -- refused before dispatch (R4-005)`,
               ],
             })
             continue

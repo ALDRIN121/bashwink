@@ -47,7 +47,7 @@ function envelope(id: string, dependsOn?: readonly string[]): ChildEnvelope {
     testChecks: ["node --test"],
     model: "test-model",
     budget: { maxRequests: 5, maxTokens: 10_000, maxSteps: 10, timeoutMs: 10_000 },
-    tools: ["read_file"],
+    tools: ["read_file", "run_command"],
     network: false,
     credentials: [],
     cancellable: true,

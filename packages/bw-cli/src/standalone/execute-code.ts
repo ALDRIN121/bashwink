@@ -224,18 +224,24 @@ export async function executeCodeIsolated(input: ExecuteCodeInput): Promise<Prog
       cwd: scratchDir,
       isWindowsCmdShim: false,
     }
-    const result = await runWithBackend(backend, prepared, {
-      authorize: () => true,
-      timeoutMs: input.timeoutMs ?? 30_000,
-      ...(input.signal !== undefined ? { signal: input.signal } : {}),
-    })
+    let result: Awaited<ReturnType<typeof runWithBackend>> | undefined
     try {
-      await pump?.stop()
-    } catch {
-      // Drain is best-effort at guest exit; a pump failure must not mask
-      // the run's own outcome. Outstanding broker work is cancelled by
-      // the stop() contract (no dispatches after it resolves).
+      result = await runWithBackend(backend, prepared, {
+        authorize: () => true,
+        timeoutMs: input.timeoutMs ?? 30_000,
+        ...(input.signal !== undefined ? { signal: input.signal } : {}),
+      })
+    } finally {
+      // R4-023: the pump drains on EVERY exit path (completion, timeout,
+      // cancellation, dispatch exception) -- no broker work outlives the
+      // guest after stop() resolves.
+      try {
+        await pump?.stop()
+      } catch {
+        // Drain is best-effort; a pump failure must not mask the outcome.
+      }
     }
+    if (result === undefined) throw new Error("confined dispatch produced no result")
     if (result.outcome !== "completed") {
       const outcome: ProgramOutcome =
         result.outcome === "timed_out"
@@ -256,7 +262,7 @@ export async function executeCodeIsolated(input: ExecuteCodeInput): Promise<Prog
         detail: result.detail ?? outcome,
       }
     }
-    const run = result.value
+    const run = result.value as import("./tools.ts").CommandRunResult
     const captured = truncateCapture(run.output)
     return {
       programId,
@@ -325,10 +331,18 @@ function startGuestBrokerPump(
     // "wx+": exclusive create AND readable — the pump both tails the
     // channel and must read what the guest appends.
     fd = openSync(reqFile, "wx+", 0o600)
-  } catch {
-    fd = null
+  } catch (error) {
+    // R4-023 (round 3): channel setup failure REFUSES the run -- silently
+    // inert processing would leave every brokerRequest to time out
+    // guest-side with no host diagnostic. Throwing here surfaces as a
+    // refused/failed program with zero guest launches (the pump is
+    // constructed before the backend dispatch).
+    throw new Error(
+      `broker channel setup refused: cannot exclusively create host-owned request file: ${error instanceof Error ? error.message : String(error)}`,
+    )
   }
   let offset = 0
+  let pending = ""
   let stopped = false
   let honored = 0
   let lastSeq = 0
@@ -389,8 +403,27 @@ function startGuestBrokerPump(
           return
         }
         if (got === 0) return
-        offset += got
-        const chunk = buf.subarray(0, got).toString("utf8")
+        // R4-023 (round 3): framing -- only COMPLETE newline-terminated
+        // frames are consumed. A split frame's bytes stay unconsumed
+        // (offset advances only past the last newline) and are re-read
+        // when the guest finishes the line. A complete JSON object
+        // WITHOUT its terminator is never dispatched.
+        const text = pending + buf.subarray(0, got).toString("utf8")
+        const lastNl = text.lastIndexOf("\n")
+        if (lastNl < 0) {
+          pending = text
+          if (Buffer.byteLength(pending, "utf8") > MAX_BROKER_FRAME_BYTES) {
+            // Oversized unterminated frame: refuse the channel (drop the
+            // buffered bytes and advance past them so the host does not
+            // spin); the guest's request will time out.
+            offset += got
+            pending = ""
+          }
+          return
+        }
+        const chunk = text.slice(0, lastNl + 1)
+        offset += got - Buffer.byteLength(text.slice(lastNl + 1), "utf8")
+        pending = text.slice(lastNl + 1)
         for (const line of chunk.split("\n")) {
           if (stopped) return
           if (line.trim() === "") continue

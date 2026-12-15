@@ -70,6 +70,7 @@ import {
 } from "./native-backend.ts"
 import {
   HypothesisLedger,
+  PersistentDebugLedger,
   TeamConsole,
   auditTool,
   fingerprintToolDir,
@@ -2067,57 +2068,36 @@ async function handleSkillStore(
 // ---------------------------------------------------------------------------
 
 function ledgerFile(ctx: Phase4CliContext, runId?: string): string {
-  // R4-019: ledgers are scoped to (run, workspace-hash) — a profile-wide
-  // file let unrelated runs' evidence authorize retries.
-  const safeRun = (runId ?? "unscoped").replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 128) || "run"
-  return path.join(ctx.dataDir, "phase4", `debug-ledger-${safeRun}.json`)
+  // R4-019: ONE persistent store per workspace, shared by the CLI and the
+  // task loop. The task loop scopes hypotheses by (runId, canonical
+  // workspace path) INSIDE the ledger; the file key is the workspace hash
+  // so operator diagnosis and loop-recorded opens meet in one scope.
+  void runId
+  const key = createHash("sha256").update(path.resolve(ctx.cwd)).digest("hex").slice(0, 16)
+  return path.join(ctx.dataDir, "phase4", `debug-ledger-${key}.json`)
 }
 
 function debugWorkspaceKey(ctx: Phase4CliContext): string {
-  return createHash("sha256").update(path.resolve(ctx.cwd)).digest("hex").slice(0, 16)
+  // R4-019: hypotheses carry the CANONICAL workspace path (the exact
+  // string the task loop stamps), never a hash -- hashes and paths can
+  // never compare equal, which is how the old scopes missed each other.
+  try {
+    return realpathSync(ctx.cwd)
+  } catch {
+    return path.resolve(ctx.cwd)
+  }
 }
 
-function loadLedger(ctx: Phase4CliContext, runId?: string): HypothesisLedger {
-  const ledger = new HypothesisLedger()
-  const file = ledgerFile(ctx, runId)
-  if (!existsSync(file)) return ledger
-  const data = readJsonFile(file) as {
-    hypotheses: readonly {
-      id: string
-      claim: string
-      distinguishingTest: string | null
-      status: string
-      evidencePointers: readonly string[]
-      runId?: string
-      workspace?: string
-      alternativeId?: string
-    }[]
-  }
-  for (const h of data.hypotheses) {
-    ledger.add({
-      id: h.id,
-      claim: h.claim,
-      ...(h.distinguishingTest !== null ? { distinguishingTest: h.distinguishingTest } : {}),
-      ...(h.runId !== undefined ? { runId: h.runId } : {}),
-      ...(h.workspace !== undefined ? { workspace: h.workspace } : {}),
-      ...(h.alternativeId !== undefined ? { alternativeId: h.alternativeId } : {}),
-    })
-    for (const pointer of h.evidencePointers) {
-      if (!pointer.startsWith("refuted:")) ledger.attachEvidence(h.id, pointer)
-    }
-    if (h.status === "confirmed") ledger.confirm(h.id)
-    else if (h.status === "refuted") {
-      const reason =
-        h.evidencePointers.find((p) => p.startsWith("refuted:"))?.slice("refuted: ".length) ??
-        "refuted"
-      ledger.refute(h.id, reason)
-    }
-  }
-  return ledger
+function loadLedger(ctx: Phase4CliContext, runId?: string): PersistentDebugLedger {
+  void runId
+  return new PersistentDebugLedger({ file: ledgerFile(ctx) })
 }
 
 function saveLedger(ctx: Phase4CliContext, ledger: HypothesisLedger, runId?: string): void {
-  writeJsonFile(ledgerFile(ctx, runId), { hypotheses: ledger.all() })
+  void runId
+  void ctx
+  void ledger
+  // PersistentDebugLedger persists on every mutation; nothing to flush.
 }
 
 async function handleDebug(

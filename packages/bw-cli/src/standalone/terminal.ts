@@ -6,6 +6,7 @@
  */
 
 import { spawnSync } from "node:child_process"
+import { createHash } from "node:crypto"
 import {
   existsSync,
   mkdirSync,
@@ -47,6 +48,7 @@ import { renderActionCard } from "./action-card.ts"
 import { buildImpactMap } from "./impact-map.ts"
 import { buildReviewPack, renderReviewPack } from "./review-pack.ts"
 import { captureWorkspaceTreeDigest } from "./workspace-digest.ts"
+import { PersistentDebugLedger } from "./phase4-audit.ts"
 import {
   freezeVerificationSnapshot,
   parseVerificationSnapshot,
@@ -4791,6 +4793,18 @@ export async function runStandalone(
                 {
                   paths: resolved,
                   env,
+                  // R4-019: production caller supplies the persistent
+                  // run/workspace-scoped debug ledger. The task loop stamps
+                  // hypotheses with its runId + canonical workspace; the
+                  // file is keyed by workspace hash so CLI diagnosis and
+                  // loop-recorded opens share one scope.
+                  debugLedger: new PersistentDebugLedger({
+                    file: path.join(
+                      resolved.data,
+                      "phase4",
+                      `debug-ledger-${createHash("sha256").update(canonical).digest("hex").slice(0, 16)}.json`,
+                    ),
+                  }),
                   contextProvider: createMemoryEngine({ dataDir: resolved.data }),
                   ...(options.completeImpl ? { completeImpl: options.completeImpl } : {}),
                   onSavePermissionRule: (rule) => {

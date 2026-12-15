@@ -109,6 +109,18 @@ export interface BrokerDeps {
   readonly boundary: BoundaryContext
   readonly config: StandaloneConfig
   readonly ledger?: RunLedger
+  /**
+   * R4-008: backend for nested run_command effects. When supplied, nested
+   * commands dispatch through it (confined when the caller supplies the
+   * qualified native backend); when absent, commands run through the
+   * host prepared-command executor -- callers that require confinement
+   * MUST supply a backend, and program-broker tests assert zero host
+   * spawns on the confined path.
+   */
+  readonly commandBackend?: import("./execution-backend.ts").ExecutionBackend<
+    import("./tools.ts").PreparedCommand,
+    import("./tools.ts").CommandRunResult
+  >
   readonly policyContext: PolicyContext
   /** Human approval for `ask` decisions. Must return true to dispatch. */
   readonly confirm: (input: {
@@ -239,10 +251,10 @@ export class ProgramBroker {
     // Ledger upper bound: bounded tool outputs (read ≤32KiB, list ≤200
     // entries, command ≤32KiB) → reserve a safe ceiling, settle measured.
     const ledgerTokenReserve = Math.max(tokenCharge, 8192)
-    if (
-      this.grant.maxRequests >= 0 &&
-      this.usedRequests + this.inFlight.size >= this.grant.maxRequests
-    )
+    // R4-008: usedRequests already counts in-flight claims (incremented
+    // synchronously below at claim time) -- adding inFlight.size again
+    // double-counted every in-flight request and halved the grant.
+    if (this.grant.maxRequests >= 0 && this.usedRequests >= this.grant.maxRequests)
       return refuse("guest request budget exhausted", assessment.decision)
     if (this.grant.maxTokens >= 0 && this.usedTokens + tokenCharge > this.grant.maxTokens)
       return refuse("guest token budget exhausted", assessment.decision)
@@ -285,7 +297,17 @@ export class ProgramBroker {
 
     // --- 5. Dispatch the prepared effect. ---
     try {
-      const result = await this.dispatchEffect(tool as GuestTool, input, effect)
+      const raw = await this.dispatchEffect(tool as GuestTool, input, effect)
+      // R4-008: output is bounded BEFORE delivery -- a guest can never
+      // receive more than the grant's token budget allows, even when the
+      // underlying tool produced more.
+      const maxOutputBytes = Math.max(1024, this.grant.maxTokens * 4)
+      const boundedUtf8 = Buffer.from(raw.output, "utf8")
+      const truncatedOutput =
+        boundedUtf8.byteLength > maxOutputBytes
+          ? `${boundedUtf8.subarray(0, maxOutputBytes).toString("utf8")}\n... (output truncated to the guest grant bound) ...`
+          : raw.output
+      const result = { ...raw, output: truncatedOutput }
       const measuredTokens = Math.max(tokenCharge, estimateTokens(result.output))
       this.inFlight.delete(callId)
       if (ledger !== undefined) {
@@ -454,6 +476,24 @@ export class ProgramBroker {
             ok: false,
             output: `command cwd '${effect.prepared.cwd}' escapes the workspace (confinement refused)`,
           }
+        // R4-008: confined nested commands. When a command backend is
+        // wired, the prepared command runs through it (the qualified
+        // native backend in production); the host executor is used only
+        // when no backend was supplied (explicit local/deterministic use).
+        if (this.deps.commandBackend !== undefined) {
+          const { runWithBackend } = await import("./execution-backend.ts")
+          const backendResult = await runWithBackend(this.deps.commandBackend, effect.prepared, {
+            authorize: () => !this.deps.signal?.aborted,
+            timeoutMs: this.deps.timeoutMs ?? 30_000,
+            ...(this.deps.signal !== undefined ? { signal: this.deps.signal } : {}),
+          })
+          if (backendResult.outcome !== "completed")
+            return {
+              ok: false,
+              output: `confined command ${backendResult.outcome}: ${backendResult.detail ?? "not executed"}`,
+            }
+          return { ok: backendResult.value.exitCode === 0, output: scrub(backendResult.value.output) }
+        }
         const result = await executePreparedCommand(effect.prepared, this.deps.config, {
           timeoutMs: this.deps.timeoutMs ?? 30_000,
           ...(this.deps.signal !== undefined ? { signal: this.deps.signal } : {}),

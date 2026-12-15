@@ -36,7 +36,7 @@ import {
 } from "./proof.ts"
 import { captureWorkspaceTreeDigest } from "./workspace-digest.ts"
 import { isTestRunnerInvocation, parseObservedTestResults } from "./test-results.ts"
-import { HypothesisLedger } from "./phase4-audit.ts"
+import { HypothesisLedger, PersistentDebugLedger } from "./phase4-audit.ts"
 import { complete as defaultComplete, ProviderRequestError } from "./provider.ts"
 import { loadPlan, planScopePaths, verifyPlanForContract, type PlanDraft } from "./planner.ts"
 import {
@@ -1720,7 +1720,13 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
         permitted: false,
         reason: `rival hypotheses ${unrefuted.map((h) => `'${h.id}' (${h.status})`).join(", ")} are not refuted`,
       }
-    const hasProbe = confirmedTarget.evidencePointers.some((p) => p.startsWith("probe:"))
+    // R4-019: a probe: pointer is evidence only when it RESOLVES to an
+    // observation recorded by this run's own probe execution. A bare
+    // string prefixed "probe:" proves nothing.
+    const hasProbe =
+      ledger instanceof PersistentDebugLedger
+        ? confirmedTarget.evidencePointers.some((pointer) => ledger.probeQualifies(pointer))
+        : confirmedTarget.evidencePointers.some((p) => p.startsWith("probe:"))
     if (!hasProbe)
       return {
         permitted: false,
@@ -3030,12 +3036,20 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
             budgets.maxToolCalls !== undefined
               ? Math.max(0, budgets.maxToolCalls - totalToolCalls)
               : 50
+          // R4-008: the guest grant is INTERSECTED with the parent's
+          // remaining authority -- never a fresh four-tool allowance.
+          // Reads/lists are always available to a trusted run; writes and
+          // commands require the parent's remaining budget to cover them,
+          // and every nested ask/review goes through the SAME fresh human
+          // decision path (authorizeAction) as a direct tool call.
+          const nestedTools: string[] = ["list_files", "read_file"]
+          if (remainingToolCalls > 0) nestedTools.push("edit_file", "run_command")
           const guestBroker = new ProgramBroker(
             {
               programId,
               actorId: "parent",
               runId,
-              tools: ["list_files", "read_file", "edit_file", "run_command"],
+              tools: nestedTools,
               maxRequests: remainingToolCalls,
               maxTokens:
                 budgets.maxTotalTokens !== undefined
@@ -3050,10 +3064,51 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
                 trusted: boundary.trusted,
                 mode: permissionMode,
               },
-              confirm: async () => false,
+              // R4-008: real nested approvals. ask/review decisions route
+              // through authorizeAction (same Guardian + prompt + token
+              // redemption as direct calls) instead of a blanket refusal.
+              confirm: async (req) => {
+                const nestedTool: "edit_file" | "run_command" | null =
+                  req.tool === "edit_file"
+                    ? "edit_file"
+                    : req.tool === "run_command"
+                      ? "run_command"
+                      : null
+                if (nestedTool !== null) {
+                  const nestedAuth = await authorizeAction(
+                    nestedTool,
+                    `${call.id}:guest:${nestedTool}`,
+                    `${nestedTool}:${req.contentHash}`,
+                    req.target ?? nestedTool,
+                    [],
+                    `guest ${nestedTool} via program ${programId}`,
+                    (meta) =>
+                      nestedTool === "edit_file"
+                        ? {
+                            kind: "edit_file" as const,
+                            callId: `${call.id}:guest:${nestedTool}`,
+                            prepared: undefined as never,
+                            ...meta,
+                          }
+                        : {
+                            kind: "run_command" as const,
+                            callId: `${call.id}:guest:${nestedTool}`,
+                            prepared: undefined as never,
+                            hostAccessWarning:
+                              "Guest program command (confined backend when wired).",
+                            ...meta,
+                          },
+                  )
+                  return nestedAuth.approved
+                }
+                return true
+              },
               timeoutMs: Math.min(effectiveTimeoutMs, budgets.commandTimeoutMs ?? 30_000),
               ...(input.signal !== undefined ? { signal: input.signal } : {}),
               ...(activeSecret ? { activeSecret } : {}),
+              ...(deps.commandBackend !== undefined
+                ? { commandBackend: deps.commandBackend }
+                : {}),
             },
           )
           const record = await executeCodeIsolated({
@@ -3067,6 +3122,11 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
             broker: guestBroker,
           })
           const durationMs = performance.now() - startedAt
+          // R4-008: nested usage is charged back to the parent. A second
+          // program in the same run inherits only what remains after
+          // every prior program's nested spend.
+          totalToolCalls += guestBroker.requestsUsed()
+          totalTokens += guestBroker.tokensUsed()
           const ok = record.outcome === "completed" && record.exitCode === 0
           const outputText = [
             `program: ${record.programId}`,

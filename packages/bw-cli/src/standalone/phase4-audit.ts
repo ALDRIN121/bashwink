@@ -17,7 +17,17 @@
  */
 
 import { createHash } from "node:crypto"
-import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs"
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  renameSync,
+  statSync,
+  writeFileSync,
+} from "node:fs"
 import path from "node:path"
 import type { ProgramRunRecord } from "./execute-code.ts"
 import type { ChildResult } from "./coordinator.ts"
@@ -262,6 +272,164 @@ export class HypothesisLedger {
 
   all(): readonly Hypothesis[] {
     return [...this.byId.values()]
+  }
+}
+
+/**
+ * R4-019: persistent run/workspace-scoped debug ledger. The manual CLI
+ * (`bashwink debug ledger --run <id> ...`) and the task loop share ONE
+ * file per (run, workspace) pair. Workspace identity is the canonical
+ * workspace path -- the same string the task loop stamps on hypotheses
+ * -- so a CLI-authored diagnosis and a loop-recorded open hypothesis
+ * meet in one scope. (The phase4 CLI previously hashed the workspace
+ * while the loop compared raw paths; the scopes could never match.)
+ */
+export interface PersistentDebugLedgerOptions {
+  readonly file: string
+  /**
+   * Observation resolver: a `probe:<ref>` pointer is evidence only when
+   * it resolves to an attribution record written by THIS run's tool
+   * execution (recorded probe observations). Bare strings never qualify.
+   */
+  readonly resolveProbe?: (ref: string) => string | null
+}
+
+export class PersistentDebugLedger extends HypothesisLedger {
+  private readonly file: string
+  private readonly resolveProbe: ((ref: string) => string | null) | undefined
+  /** Probe observations recorded by the run itself, keyed by pointer. */
+  private readonly observations = new Map<string, string>()
+
+  constructor(options: PersistentDebugLedgerOptions) {
+    super()
+    this.file = options.file
+    this.resolveProbe = options.resolveProbe as ((ref: string) => string | null) | undefined
+    this.load()
+  }
+
+  /** Record an observation produced by this run's own probe execution. */
+  recordObservation(pointer: string, detail: string): void {
+    this.observations.set(pointer, detail)
+    this.persist()
+  }
+
+  /** Evidence qualifies only if it resolves to a recorded observation. */
+  probeQualifies(pointer: string): boolean {
+    if (!pointer.startsWith("probe:")) return false
+    if (this.observations.has(pointer)) return true
+    return this.resolveProbe?.(pointer) !== null && this.resolveProbe !== undefined
+  }
+
+  override add(input: {
+    readonly id: string
+    readonly claim: string
+    readonly distinguishingTest?: string
+    readonly runId?: string
+    readonly workspace?: string
+    readonly alternativeId?: string
+  }): Hypothesis {
+    const h = super.add(input)
+    this.persist()
+    return h
+  }
+
+  override attachEvidence(id: string, pointer: string): Hypothesis {
+    const h = super.attachEvidence(id, pointer)
+    this.persist()
+    return h
+  }
+
+  override confirm(id: string): Hypothesis {
+    const h = super.confirm(id)
+    this.persist()
+    return h
+  }
+
+  override refute(id: string, reason: string): Hypothesis {
+    const h = super.refute(id, reason)
+    this.persist()
+    return h
+  }
+
+  private load(): void {
+    try {
+      const raw = readFileSync(this.file, "utf8")
+      const data = JSON.parse(raw) as {
+        hypotheses?: readonly Record<string, unknown>[]
+        observations?: Readonly<Record<string, string>>
+      }
+      for (const [pointer, detail] of Object.entries(data.observations ?? {})) {
+        this.observations.set(pointer, detail)
+      }
+      for (const entry of data.hypotheses ?? []) {
+        const id = String(entry["id"] ?? "")
+        if (id === "") continue
+        try {
+          super.add({
+            id,
+            claim: String(entry["claim"] ?? ""),
+            ...(typeof entry["distinguishingTest"] === "string"
+              ? { distinguishingTest: entry["distinguishingTest"] }
+              : {}),
+            ...(typeof entry["runId"] === "string" ? { runId: entry["runId"] } : {}),
+            ...(typeof entry["workspace"] === "string" ? { workspace: entry["workspace"] } : {}),
+            ...(typeof entry["alternativeId"] === "string"
+              ? { alternativeId: entry["alternativeId"] }
+              : {}),
+          })
+        } catch {
+          continue
+        }
+        const pointers = Array.isArray(entry["evidencePointers"])
+          ? (entry["evidencePointers"] as unknown[]).filter(
+              (x): x is string => typeof x === "string",
+            )
+          : []
+        for (const pointer of pointers) {
+          if (pointer.startsWith("refuted:")) continue
+          try {
+            super.attachEvidence(id, pointer)
+          } catch {
+            /* stale entry */
+          }
+        }
+        const status = String(entry["status"] ?? "open")
+        if (status === "refuted") {
+          const reason =
+            pointers.find((x) => x.startsWith("refuted:"))?.slice("refuted: ".length) ??
+            "refuted on reload"
+          try {
+            super.refute(id, reason)
+          } catch {
+            /* keep open */
+          }
+        } else if (status === "confirmed") {
+          try {
+            super.confirm(id)
+          } catch {
+            /* rival state may have changed; stays open */
+          }
+        }
+      }
+    } catch {
+      // No file (fresh ledger) or unreadable -- start empty; mutations persist.
+    }
+  }
+
+  private persist(): void {
+    try {
+      mkdirSync(path.dirname(this.file), { recursive: true, mode: 0o700 })
+      const body = {
+        hypotheses: super.all(),
+        observations: Object.fromEntries(this.observations),
+      }
+      const tmp = `${this.file}.tmp-${process.pid}`
+      writeFileSync(tmp, `${JSON.stringify(body, null, 2)}\n`, { mode: 0o600 })
+      renameSync(tmp, this.file)
+    } catch {
+      // Persistence failure must not break the run; the in-memory ledger
+      // remains authoritative for this process.
+    }
   }
 }
 

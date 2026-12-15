@@ -1707,6 +1707,10 @@ async function handleTeamBoard(
             .filter(Boolean)
         : ["coordinator"]
   }
+  // R4-014 (round 4): provisioning is atomic with first board touch --
+  // any subcommand (list included) mints the run's per-actor tokens, so
+  // workers/operator never face an unprovisioned board.
+  ensureBoardTokens(ctx, runId, members)
   // Board members are persisted; a first post with --members registers the run's members.
   if (sub === "post") {
     const from = readFlag(args, "--from")

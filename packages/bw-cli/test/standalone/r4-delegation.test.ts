@@ -13,7 +13,7 @@ import { planDelegation, runDelegated } from "../../src/standalone/delegation.ts
 import { RunLedger } from "../../src/standalone/run-ledger.ts"
 
 const parent: ParentGrant = {
-  tools: ["read_file", "edit_file"],
+  tools: ["read_file", "edit_file", "run_command"],
   writablePaths: ["src"],
   readablePaths: ["."],
   network: false,
@@ -32,7 +32,7 @@ function envelope(id: string, overrides: Partial<ChildEnvelope> = {}): ChildEnve
     testChecks: ["node --test"],
     model: "test-model",
     budget: { maxRequests: 20, maxTokens: 50_000, maxSteps: 50, maxCostUsd: 1, timeoutMs: 10_000 },
-    tools: ["read_file", "edit_file"],
+    tools: ["read_file", "edit_file", "run_command"],
     network: false,
     credentials: [],
     cancellable: true,
@@ -89,7 +89,7 @@ test("R4-015: each executor receives only its own brief (no sibling leakage)", a
       children: [
         envelope("kid-a", { writablePaths: ["src/a"] }),
         envelope("kid-b", { writablePaths: ["src/b"] }),
-        envelope("kid-verify", { mode: "read", writablePaths: [], tools: ["read_file"] }),
+        envelope("kid-verify", { mode: "read", writablePaths: [], tools: ["read_file", "run_command"] }),
       ],
       executor: async (input) => {
         assert.ok(

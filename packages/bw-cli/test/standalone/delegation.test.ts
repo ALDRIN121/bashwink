@@ -27,7 +27,7 @@ function envelope(id: string, overrides: Partial<ChildEnvelope> = {}): ChildEnve
     testChecks: ["node --test"],
     model: "test-model",
     budget: { maxRequests: 20, maxTokens: 50_000, maxSteps: 50, maxCostUsd: 1, timeoutMs: 10_000 },
-    tools: ["read_file", "edit_file"],
+    tools: ["read_file", "edit_file", "run_command"],
     network: false,
     credentials: [],
     cancellable: true,
@@ -109,7 +109,7 @@ test("BW-099: runDelegated dispatches accepted children only, with briefs availa
     const { plan, results } = await runDelegated({
       parent,
       children: [
-        envelope("kid-a", { mode: "read", writablePaths: [], tools: ["read_file"] }),
+        envelope("kid-a", { mode: "read", writablePaths: [], tools: ["read_file", "run_command"] }),
         envelope("kid-wide", { network: true }),
       ],
       ledger,

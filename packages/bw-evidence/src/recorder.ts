@@ -9,23 +9,19 @@
  * before it, so deleting, reordering or editing any line breaks `verify()`.
  */
 
-import { createHash, randomBytes } from "node:crypto"
+import { createHash } from "node:crypto"
 import {
   appendFileSync,
   closeSync,
-  linkSync,
-  renameSync,
-  constants,
   existsSync,
   mkdirSync,
   openSync,
   readFileSync,
   readSync,
   statSync,
-  unlinkSync,
-  writeSync,
 } from "node:fs"
 import path from "node:path"
+import { acquireFileLock } from "./file-lock.ts"
 
 export const EVIDENCE_VERSION = 1
 
@@ -347,94 +343,21 @@ export class EvidenceRecorder {
   }
 
   private withFileLock<T>(fn: () => T): T {
-    const deadline = Date.now() + 5_000
-    const sleepBuf = new Int32Array(new SharedArrayBuffer(4))
-    let attempt = 0
-    while (true) {
-      try {
-        const fd = openSync(
-          this.lockFile,
-          constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY,
-          0o600,
-        )
-        try {
-          writeSync(fd, `${process.pid}:${Date.now()}:${randomBytes(4).toString("hex")}\n`)
-        } finally {
-          closeSync(fd)
-        }
-        try {
-          return fn()
-        } finally {
-          try {
-            unlinkSync(this.lockFile)
-          } catch {
-            // Lock already removed or cleaned up.
-          }
-        }
-      } catch (err) {
-        const code = (err as NodeJS.ErrnoException | undefined)?.code
-        if (code !== "EEXIST") throw err
-        // R4-002 (round 4): reclaim ONLY a positively-dead owner's lock
-        // (ESRCH), via atomic rename-claim -- exactly one recoverer wins;
-        // a live-but-slow owner is NEVER stolen by age (the old 30s
-        // mtime rule evicted live owners). A live successor raced into
-        // the slot is restored with linkSync (fails if occupied -- a
-        // rename-back could replace the successor's lock).
-        let observed: string | null = null
-        try {
-          observed = readFileSync(this.lockFile, "utf8")
-        } catch {
-          continue // vanished; retry acquire
-        }
-        const pidStr = observed.trim().split(":")[0] ?? ""
-        const ownerPid = pidStr ? Number(pidStr) : NaN
-        let ownerDead = false
-        if (Number.isSafeInteger(ownerPid) && ownerPid > 0 && ownerPid !== process.pid) {
-          try {
-            process.kill(ownerPid, 0)
-          } catch (killErr) {
-            if ((killErr as NodeJS.ErrnoException | undefined)?.code === "ESRCH") ownerDead = true
-          }
-        }
-        if (ownerDead) {
-          const claimPath = `${this.lockFile}.claim-${process.pid}-${Date.now()}`
-          let claimed = false
-          try {
-            renameSync(this.lockFile, claimPath)
-            claimed = true
-          } catch {
-            /* a competing recoverer won; retry */
-          }
-          if (claimed) {
-            try {
-              const claimedPid = Number((readFileSync(claimPath, "utf8").trim().split(":")[0] ?? ""))
-              let stillDead = false
-              try {
-                process.kill(claimedPid, 0)
-              } catch (killErr) {
-                stillDead = (killErr as NodeJS.ErrnoException | undefined)?.code === "ESRCH"
-              }
-              if (stillDead) unlinkSync(claimPath)
-              else {
-                try {
-                  linkSync(claimPath, this.lockFile)
-                } catch {
-                  /* slot occupied by the successor; leave claim for inspection */
-                }
-              }
-            } catch {
-              /* claim vanished */
-            }
-            continue
-          }
-        }
-        if (Date.now() >= deadline) {
-          throw new Error(`Timed out waiting for evidence lock ${this.lockFile}`)
-        }
-        attempt += 1
-        const waitMs = Math.min(25, 2 + attempt)
-        Atomics.wait(sleepBuf, 0, 0, waitMs)
-      }
+    // R4-002 (round 5): one shared ownership-safe primitive for every lock
+    // in the tree -- ESRCH-only takeover, atomic rename-claim, garbled-token
+    // grace, ownership-checked release, deadline-bounded retries.
+    let handle
+    try {
+      handle = acquireFileLock(this.lockFile, { timeoutMs: 5_000 })
+    } catch (error) {
+      throw new Error(
+        `Timed out waiting for evidence lock ${this.lockFile}: ${error instanceof Error ? error.message : String(error)}`,
+      )
+    }
+    try {
+      return fn()
+    } finally {
+      handle.release()
     }
   }
 

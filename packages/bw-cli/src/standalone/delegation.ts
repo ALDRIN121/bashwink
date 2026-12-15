@@ -180,6 +180,12 @@ export async function runDelegated(input: {
   /** R4-014: cross-process board refresh forwarded to the scheduler. */
   readonly boardRefresh?: () => void
   readonly executor: ChildExecutor
+  /** R4-022 (round 5): forwarded to the scheduler (see ScheduleOptions.prepare). */
+  readonly prepare?: (input: {
+    readonly envelope: ChildEnvelope
+    readonly worktree: string | null
+    readonly branch: string | null
+  }) => Promise<void> | void
   readonly baseCommit?: string
   /** R4-005: shared step ceiling (see ScheduleOptions). */
   readonly maxTotalSteps?: number
@@ -207,6 +213,7 @@ export async function runDelegated(input: {
   const briefsById = new Map(plan.briefs.map((b) => [b.childId, b.prompt]))
   const scheduled = await scheduleChildren(planned, input.parent, {
     executor: input.executor,
+    ...(input.prepare !== undefined ? { prepare: input.prepare } : {}),
     briefs: briefsById,
     maxWriters: input.maxWriters ?? 2,
     ...(input.repoDir !== undefined ? { repoDir: input.repoDir } : {}),

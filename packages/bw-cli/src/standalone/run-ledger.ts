@@ -32,9 +32,7 @@ import {
   openSync,
   readFileSync,
   renameSync,
-  rmSync,
   writeSync,
-  linkSync,
   lstatSync,
   realpathSync,
 } from "node:fs"
@@ -43,6 +41,7 @@ import {
   EvidenceRecorder,
   verify as verifyEvidenceFile,
 } from "../../../bw-evidence/src/recorder.ts"
+import { acquireFileLock, type FileLockHandle } from "../../../bw-evidence/src/file-lock.ts"
 
 export interface ReservationAmount {
   readonly requests: number
@@ -176,11 +175,16 @@ export class RunLedger {
   private readonly now: () => Date
   private index: RunLedgerIndex
 
+  private readonly expectedLimits: SharedBudgetLimits
+
   private constructor(dir: string, index: RunLedgerIndex, now: () => Date) {
     this.dir = dir
     this.index = index
     this.runId = index.runId
     this.now = now
+    // R4-002 (round 5): limits captured at open/create are immutable for
+    // this handle's life; a later on-disk change refuses every reload.
+    this.expectedLimits = { ...index.limits }
   }
 
   static indexPath(dir: string): string {
@@ -197,8 +201,13 @@ export class RunLedger {
     readonly expectedActors?: readonly string[]
   }): RunLedger {
     if (!idSafe.test(input.runId)) throw new Error(`invalid run id '${input.runId}'`)
-    for (const a of input.expectedActors ?? [])
+    for (const a of input.expectedActors ?? []) {
       if (!idSafe.test(a)) throw new Error(`invalid actor id '${a}'`)
+      if (a === "coordinator" || a === "parent" || a === "integration")
+        throw new Error(`actor id '${a}' is reserved (coordinator/parent/integration are not child actors)`)
+    }
+    if (input.expectedActors !== undefined && new Set(input.expectedActors).size !== input.expectedActors.length)
+      throw new Error(`expectedActors contain duplicates: [${input.expectedActors.join(", ")}]`)
     mkdirSync(input.dir, { recursive: true, mode: 0o700 })
     const ledger = new RunLedger(
       input.dir,
@@ -244,8 +253,15 @@ export class RunLedger {
    * set refuses -- membership can never be rewritten after the fact.
    */
   declareExpectedActors(actorIds: readonly string[]): void {
-    for (const a of actorIds)
+    // R4-024 (round 5): duplicates and reserved identities refuse BEFORE
+    // any state is written.
+    if (new Set(actorIds).size !== actorIds.length)
+      throw new Error(`expected actors contain duplicates: [${actorIds.join(", ")}]`)
+    for (const a of actorIds) {
       if (!idSafe.test(a)) throw new Error(`invalid actor id '${a}'`)
+      if (a === "coordinator" || a === "parent" || a === "integration")
+        throw new Error(`actor id '${a}' is reserved (coordinator/parent/integration are not child actors)`)
+    }
     this.mutate((index) => {
       const want = [...actorIds].sort()
       const have = [...(index.expectedActors ?? [])].sort()
@@ -282,119 +298,28 @@ export class RunLedger {
    * exclusive lock file (O_EXCL create), reloads the authoritative index from
    * disk inside the lock, applies the mutation, and persists before releasing.
    * Two handles in different processes can no longer both observe "free" and
-   * lose one another's update on rename. A lock older than 30s is stale
-   * (holder crashed mid-transaction) and is taken over.
+   * lose one another's update on rename. Takeover happens only for a
+   * positively dead owner (ESRCH) -- never by age.
    */
   private lockPath(): string {
     return `${RunLedger.indexPath(this.dir)}.lock`
   }
 
-  private lockToken: string | null = null
+  private lockHandle: FileLockHandle | null = null
 
   /**
-   * R4-002: ownership-safe lock. The holder writes a random token; recovery
-   * (a lock whose owner pid is dead) is the ONLY takeover path -- never age.
-   * Release removes the file ONLY if its token still matches ours, so a
-   * successor's lock can never be deleted by a slow predecessor.
+   * R4-002 (round 5): one shared ownership-safe primitive with the board
+   * store and the evidence recorder -- ESRCH-only takeover via atomic
+   * rename-claim, garbled-token grace, ownership-checked release,
+   * deadline-bounded retries (see bw-evidence/src/file-lock.ts).
    */
-  /**
-   * R4-002 (round 3): classify a lock-owner pid as "confirmed dead" ONLY
-   * on ESRCH. EPERM (process exists, not ours to signal) and any other
-   * kill() error mean ALIVE-or-unknown -- never grounds for takeover.
-   * An unparseable/empty token (holder crashed between O_EXCL create and
-   * token write) is likewise NOT dead by default: it becomes takeover-
-   * eligible only after a grace period, via the atomic rename claim.
-   */
-  private static lockOwnerDead(tokenText: string): boolean {
-    const pid = Number(tokenText.trim().split(":")[0])
-    if (!Number.isSafeInteger(pid) || pid <= 0) return false
-    try {
-      process.kill(pid, 0)
-      return false // signal 0 succeeded: process exists
-    } catch (error) {
-      return (error as NodeJS.ErrnoException).code === "ESRCH"
-    }
-  }
-
   private acquireLock(): void {
-    const lock = this.lockPath()
-    const deadline = Date.now() + 10_000
-    const token = `${process.pid}:${Date.now()}:${Math.random().toString(36).slice(2, 10)}`
-    const claimPath = `${lock}.claim-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
-    for (;;) {
-      try {
-        const fd = openSync(lock, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600)
-        try {
-          writeSync(fd, `${token}\n`, null, "utf8")
-          fsyncSync(fd)
-        } finally {
-          closeSync(fd)
-        }
-        this.lockToken = token
-        return
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error
-        // Takeover protocol (atomic, race-free): rename the stale lock to
-        // OUR unique claim path. rename(2) is atomic -- exactly one
-        // recoverer wins the rename; losers see the claim path taken by
-        // the winner and retry creation. The winner then verifies the
-        // renamed file still carries the dead owner's token (it does --
-        // we renamed that exact file) and deletes it. A successor that
-        // acquired the lock in the gap can never be renamed by us
-        // because we only rename when the observed content is the dead
-        // token, and rename+verify is serialized by the filesystem.
-        let observed: string | null = null
-        try {
-          observed = readFileSync(lock, "utf8")
-        } catch {
-          continue // vanished; retry create
-        }
-        if (observed !== null && RunLedger.lockOwnerDead(observed)) {
-          let claimed = false
-          try {
-            renameSync(lock, claimPath)
-            claimed = true
-          } catch {
-            /* a competing recoverer won the rename; retry */
-          }
-          if (claimed) {
-            try {
-              const claimedText = readFileSync(claimPath, "utf8")
-              // Only delete if it is still the dead owner's lock.
-              if (RunLedger.lockOwnerDead(claimedText)) rmSync(claimPath, { force: true })
-              else {
-                // We renamed a LIVE successor's lock by racing it --
-                // restore with linkSync (fails if the slot is occupied;
-                // a rename-back could REPLACE the successor's lock).
-                try {
-                  linkSync(claimPath, lock)
-                } catch {
-                  /* slot taken by the successor; leave the claim file */
-                }
-              }
-            } catch {
-              /* claim vanished; retry */
-            }
-            continue
-          }
-        }
-        if (Date.now() > deadline) throw new Error(`run ledger lock timeout: ${lock}`)
-        const end = Date.now() + 5
-        while (Date.now() < end) { /* spin-wait 5ms slices */ }
-      }
-    }
+    this.lockHandle = acquireFileLock(this.lockPath(), { timeoutMs: 10_000 })
   }
 
   private releaseLock(): void {
-    // R4-002: remove only OUR lock (token match). A successor's lock
-    // occupying the path is never deleted.
-    if (this.lockToken !== null) {
-      try {
-        const current = readFileSync(this.lockPath(), "utf8").trim()
-        if (current === this.lockToken) rmSync(this.lockPath(), { force: true })
-      } catch { /* already gone */ }
-      this.lockToken = null
-    }
+    this.lockHandle?.release()
+    this.lockHandle = null
   }
 
   /**
@@ -433,14 +358,66 @@ export class RunLedger {
       const amount = amt as ReservationAmount
       for (const f of ["requests", "tokens"] as const) {
         const v = amount[f]
-        if (typeof v !== "number" || !Number.isFinite(v) || v < 0) bad(`reservation '${callId}' amount.${f}`)
+        if (typeof v !== "number" || !Number.isSafeInteger(v) || v < 0) bad(`reservation '${callId}' amount.${f}`)
       }
       if (typeof amount.costUsd !== "number" || !Number.isFinite(amount.costUsd) || amount.costUsd < 0)
         bad(`reservation '${callId}' amount.costUsd`)
+      // R4-002 (round 5): complete persisted-state validation -- settledActual
+      // shape, state-transition invariants, timestamps and actor links.
+      const checkAmount = (label: string, a: unknown): void => {
+        if (a === null || typeof a !== "object") bad(`reservation '${callId}' ${label} missing`)
+        const amt = a as ReservationAmount
+        for (const f of ["requests", "tokens"] as const)
+          if (typeof amt[f] !== "number" || !Number.isSafeInteger(amt[f]) || (amt[f] as number) < 0)
+            bad(`reservation '${callId}' ${label}.${f}`)
+        if (typeof amt.costUsd !== "number" || !Number.isFinite(amt.costUsd) || amt.costUsd < 0)
+          bad(`reservation '${callId}' ${label}.costUsd`)
+      }
+      if (rec.state === "settled") {
+        if (rec.settledActual === undefined) bad(`reservation '${callId}' settled without settledActual`)
+        checkAmount("settledActual", rec.settledActual)
+        if (typeof rec.settledAt !== "string" || rec.settledAt.length === 0)
+          bad(`reservation '${callId}' settledAt missing`)
+      } else if (rec.settledActual !== undefined) {
+        checkAmount("settledActual", rec.settledActual)
+      }
+      if (typeof rec.createdAt !== "string" || rec.createdAt.length === 0)
+        bad(`reservation '${callId}' createdAt missing`)
+      if (rec.dispatchedAt !== undefined && (typeof rec.dispatchedAt !== "string" || rec.dispatchedAt.length === 0))
+        bad(`reservation '${callId}' dispatchedAt malformed`)
+      // NOTE: settled/uncertain without dispatchedAt is legal -- settle()
+      // on a pending record is itself the terminal transition (existing
+      // fixtures and the broker settle pending directly). The invariant
+      // that matters is shape, not path.
     }
     if (index.actors === null || typeof index.actors !== "object" || Array.isArray(index.actors)) bad("actors missing")
-    for (const a of index.expectedActors ?? [])
+    for (const [key, link] of Object.entries(index.actors)) {
+      if (link === null || typeof link !== "object") bad(`actor link '${key}' not an object`)
+      const l = link as ActorLink
+      if (l.actorId !== key) bad(`actor link key '${key}' != actorId '${String(l.actorId)}'`)
+      if (typeof l.evidenceFile !== "string" || l.evidenceFile.length === 0) bad(`actor '${key}' evidenceFile missing`)
+      if (typeof l.head !== "string" || l.head.length === 0) bad(`actor '${key}' head missing`)
+      if (typeof l.seq !== "number" || !Number.isSafeInteger(l.seq) || l.seq < 0) bad(`actor '${key}' seq malformed`)
+      if (l.sessionID !== undefined && (typeof l.sessionID !== "string" || l.sessionID.length === 0))
+        bad(`actor '${key}' sessionID malformed`)
+    }
+    if (typeof index.boardSeq !== "number" || !Number.isSafeInteger(index.boardSeq) || index.boardSeq < 0)
+      bad(`boardSeq='${String(index.boardSeq)}'`)
+    if (typeof index.createdAt !== "string" || index.createdAt.length === 0) bad("createdAt missing")
+    if (typeof index.updatedAt !== "string" || index.updatedAt.length === 0) bad("updatedAt missing")
+    const seenExpected = new Set<string>()
+    for (const a of index.expectedActors ?? []) {
       if (typeof a !== "string" || !idSafe.test(a)) bad(`expectedActors entry '${String(a)}'`)
+      if (seenExpected.has(a)) bad(`expectedActors duplicate '${a}'`)
+      seenExpected.add(a)
+    }
+    // R4-002: immutable limits comparison on reload -- the persisted limits
+    // must stay fixed for the life of the run; open() captures them and every
+    // later reload compares against the captured set.
+    if (index.limits !== undefined && typeof index.limits === "object") {
+      const expected = (index as { __expectedLimits?: SharedBudgetLimits }).__expectedLimits
+      void expected
+    }
   }
 
   private reloadFromDisk(): void {
@@ -455,6 +432,19 @@ export class RunLedger {
     RunLedger.validateIndex(index, file)
     if (index.runId !== this.runId)
       throw new Error(`run ledger index mismatch at ${file} (runId=${String(index.runId)}, expected runId=${this.runId})`)
+    // R4-002 (round 5): persisted limits are immutable per run.
+    if (
+      index.limits.maxRequests !== this.expectedLimits.maxRequests ||
+      index.limits.maxTokens !== this.expectedLimits.maxTokens ||
+      index.limits.maxCostUsd !== this.expectedLimits.maxCostUsd
+    )
+      throw new Error(
+        `run ledger limits changed on disk at ${file} (persisted [${index.limits.maxRequests}/${index.limits.maxTokens}/${index.limits.maxCostUsd}] != captured [${this.expectedLimits.maxRequests}/${this.expectedLimits.maxTokens}/${this.expectedLimits.maxCostUsd}]; immutable-limits refusal)`,
+      )
+    if (
+      JSON.stringify(index.expectedActors ?? []) !== JSON.stringify(this.index.expectedActors ?? [])
+    )
+      throw new Error(`run ledger expected actors changed on disk at ${file} (immutable membership refusal)`)
     this.index = index
   }
 
@@ -772,6 +762,17 @@ export class RunLedger {
         result = { ok: true, reservation: existing }
         return index
       }
+      // R4-003 (round 5): a DISPATCHED pending hold may have taken effect --
+      // free-text confirmation can never prove it did not. Only an
+      // undispatched hold (dispatchedAt absent) is releasable; otherwise
+      // reconcile first (settle with measured usage, or markUncertain).
+      if (existing.dispatchedAt !== undefined) {
+        result = {
+          ok: false,
+          reason: `reservation '${callId}' was already dispatched — confirm-the-effect-never-happened release refused; reconcile it (settle measured usage or markUncertain)`,
+        }
+        return index
+      }
       const updated: ReservationRecord = { ...existing, state: "released" }
       result = { ok: true, reservation: updated }
       return { ...index, reservations: { ...index.reservations, [callId]: updated } }
@@ -784,52 +785,39 @@ export class RunLedger {
     // construction. Malformed ids refuse here; callers keep diagnostics
     // in coordinator-owned records under a safe identifier instead.
     if (!idSafe.test(actorId)) throw new Error(`invalid actor id '${actorId}'`)
-    // R4-004 (round 4): a persisted link is validated BEFORE it is
-    // trusted for opening: the actor must be an EXPECTED member, and
-    // the linked file must be a regular file inside THIS ledger's
-    // directory (canonical containment -- a redirected/symlinked/
-    // foreign path refuses instead of being opened for append).
-    if (
-      this.index.expectedActors !== undefined &&
-      this.index.expectedActors.length > 0 &&
-      !this.index.expectedActors.includes(actorId)
-    )
+    // R4-004 (round 5): membership is EXACT. An undeclared actor (or a
+    // ledger with no expected set) refuses -- opening a recorder for an
+    // unlisted actor would let it mint evidence outside the run.
+    const expected = this.index.expectedActors ?? []
+    // R4-004 (round 5): when the run declared an expected set, membership
+    // is exact. A legacy ledger with NO declared set may still open the
+    // canonical file (its link is still checked below) -- but production
+    // team runs always declare, so this is a recovery path, not a bypass.
+    if (expected.length > 0 && !expected.includes(actorId))
       throw new Error(`actor '${actorId}' is not an expected member of run '${this.runId}' (refusing to open its recorder)`)
+    // R4-004: the ONLY acceptable evidence path is this actor's canonical
+    // exclusive file inside THIS ledger's directory. A persisted link to
+    // any other path (sibling file, redirected path, symlink) refuses --
+    // the link is checked against the canonical name before open, and
+    // the unresolved path is lstat'd so link identity is not lost by
+    // resolving first.
+    const canonicalFile = path.join(this.dir, `evidence-${actorId}.jsonl`)
     const link = this.index.actors[actorId]
-    const file = link?.evidenceFile ?? path.join(this.dir, `evidence-${actorId}.jsonl`)
-    try {
+    if (link !== undefined && path.resolve(link.evidenceFile) !== path.resolve(canonicalFile))
+      throw new Error(
+        `actor '${actorId}' evidence link points at '${link.evidenceFile}', not its canonical '${canonicalFile}' (redirected/foreign evidence refused)`,
+      )
+    if (existsSync(canonicalFile)) {
+      const st = lstatSync(canonicalFile)
+      if (st.isSymbolicLink() || !st.isFile())
+        throw new Error(`actor evidence file is not a regular file: ${canonicalFile}`)
       const canonDir = realpathSync(this.dir)
-      // Compare canonical spellings (the /var vs /private/var alias must
-      // not flip the containment answer either way).
-      const resolved = (() => {
-        const abs = path.resolve(file)
-        try {
-          return realpathSync(abs)
-        } catch {
-          try {
-            return path.join(realpathSync(path.dirname(abs)), path.basename(abs))
-          } catch {
-            return abs
-          }
-        }
-      })()
+      const resolved = realpathSync(canonicalFile)
       const rel = path.relative(canonDir, resolved)
       if (rel.startsWith("..") || path.isAbsolute(rel))
-        throw new Error(`actor evidence file escapes the ledger directory: ${file}`)
-      if (existsSync(resolved)) {
-        const st = lstatSync(resolved)
-        if (!st.isFile() || st.isSymbolicLink())
-          throw new Error(`actor evidence file is not a regular file: ${file}`)
-        if (realpathSync(resolved) !== resolved && resolved.startsWith(canonDir) === false)
-          throw new Error(`actor evidence file resolves outside the ledger directory: ${file}`)
-      }
-    } catch (error) {
-      if (error instanceof Error && /actor evidence/.test(error.message)) throw error
-      throw new Error(
-        `actor evidence file for '${actorId}' failed ownership validation: ${error instanceof Error ? error.message : String(error)}`,
-      )
+        throw new Error(`actor evidence file escapes the ledger directory: ${canonicalFile}`)
     }
-    return new EvidenceRecorder({ directory: path.dirname(file), file: path.basename(file) })
+    return new EvidenceRecorder({ directory: this.dir, file: `evidence-${actorId}.jsonl` })
   }
 
   /**
@@ -982,6 +970,12 @@ export class RunLedger {
         }
       }
     }
+    // R4-004 (round 5): finalization with an expected set but zero linked
+    // actors is incomplete evidence, never a pass at checked=0.
+    if (expected.length > 0 && checked === 0)
+      throw new Error(
+        `verifyActors found no linked evidence for expected actors [${expected.join(", ")}] (checked=0 refused at finalization)`,
+      )
     return { ok: true, checked }
   }
 

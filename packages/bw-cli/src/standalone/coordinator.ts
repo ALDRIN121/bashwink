@@ -221,7 +221,10 @@ export function validateChildEnvelope(
     problems.push("read-only child must not declare writable paths")
 
   for (const rel of [...envelope.readablePaths, ...envelope.writablePaths]) {
-    if (escapesScope("", rel)) problems.push(`path '${rel}' escapes the workspace scope`)
+    // R4-001 (round 5): empty/blank scope strings refuse -- "" would
+    // otherwise normalize to "." (whole workspace) downstream.
+    if (rel.trim().length === 0) problems.push("empty path scope string (refusing implicit whole-workspace scope)")
+    else if (escapesScope("", rel)) problems.push(`path '${rel}' escapes the workspace scope`)
   }
   for (const rel of envelope.writablePaths) {
     if (!withinAny(parent.writablePaths, rel))
@@ -268,6 +271,17 @@ export function validateChildEnvelope(
   if (b.maxCostUsd !== undefined && (pb.maxCostUsd === undefined || b.maxCostUsd > pb.maxCostUsd))
     problems.push("child cost budget exceeds the parent grant")
   if (envelope.testChecks.length === 0) problems.push("child must declare at least one test check")
+  // R4-001 (round 5): declared checks are executed by the coordinator
+  // through a confined backend -- a child whose grant holds neither
+  // run_command nor execute_code cannot have its checks run honestly.
+  if (
+    envelope.testChecks.length > 0 &&
+    !envelope.tools.includes("run_command") &&
+    !envelope.tools.includes("execute_code")
+  )
+    problems.push("child declares test checks but holds neither run_command nor execute_code (checks cannot run)")
+  for (const check of envelope.testChecks)
+    if (check.trim().length === 0) problems.push("empty test check string")
 
   // BW-099: overlapping write scopes between siblings serialize — the scheduler enforces it,
   // but a widened duplicate grant is still visible here as a warning-shaped problem only when
@@ -521,6 +535,16 @@ export function validateChildArtifact(envelope: ChildEnvelope, artifact: ChildAr
     // R4-010: every declared check must carry its own recorded exit code.
     // A missing record (or a bare aggregate exit) never satisfies the gate.
     const records = artifact.checkRecords ?? []
+    // R4-010 (round 5): exactly ONE record per declared check -- duplicates
+    // or contradictory records sharing one success refuse.
+    {
+      const counts = new Map<string, number>()
+      for (const r of records) counts.set(r.check, (counts.get(r.check) ?? 0) + 1)
+      for (const [check, n] of counts)
+        if (n > 1) problems.push(`declared check '${check}' has ${n} records (exactly one record per check required)`)
+      for (const r of records)
+        if (!envelope.testChecks.includes(r.check)) problems.push(`recorded check '${r.check}' was not declared`)
+    }
     for (const check of envelope.testChecks) {
       const rec = records.find((r) => r.check === check)
       if (rec === undefined)
@@ -568,6 +592,19 @@ export interface ScheduleOptions {
   readonly repoDir?: string
   readonly maxWriters?: number
   readonly executor: ChildExecutor
+  /**
+   * R4-022 (round 5): preparation hook run AFTER allocation but BEFORE the
+   * dispatch claim. Production wires executor-grant validation, config
+   * checks, source loading and backend preparation here -- failures are
+   * positively zero-launch, so the hold releases and nothing is booked.
+   * The claim (and with it, chargeable dispatch) happens only after
+   * preparation succeeds.
+   */
+  readonly prepare?: (input: {
+    readonly envelope: ChildEnvelope
+    readonly worktree: string | null
+    readonly branch: string | null
+  }) => Promise<void> | void
   readonly baseCommit?: string
   /**
    * BW-097: durable shared budget. When present, the scheduler reserves each
@@ -826,6 +863,11 @@ export async function scheduleChildren(
         // timer must not pin the event loop for the child's whole budget after the
         // executor already finished.
         timed.catch(() => {})
+        // R4-022 (round 5): preparation (grant/config/source/backend)
+        // runs BEFORE the claim -- its failures are known zero-launch and
+        // the catch path releases the hold with no step charge.
+        if (options.prepare !== undefined)
+          await options.prepare({ envelope, worktree, branch })
         // R4-003/R4-022: exclusive first-dispatch transition immediately
         // before the effect. Allocation failures above never reach here,
         // so their holds stay releasable; a crash after this claim leaves
@@ -1019,10 +1061,15 @@ export async function scheduleChildren(
             )
           }
         }
-        // R4-005 (round 4): a failed/timed-out dispatched child consumed
-        // its reservation -- book the envelope ceiling as spent steps so
-        // the shared cap cannot be refinanced by failure.
-        if (reservationCallId !== null) settledSteps += envelope.budget.maxSteps
+        // R4-005 (round 5): charge by lifecycle transition, not outcome.
+        // A failed/timed-out DISPATCHED child consumed its reservation
+        // (book the ceiling); a zero-launch failure whose hold was
+        // released books nothing. Keyed on the ledger's own dispatch
+        // proof, never on the failure path alone.
+        if (reservationCallId !== null) {
+          const rec = options.ledger?.reservations().find((r) => r.callId === reservationCallId)
+          if (rec?.dispatchedAt !== undefined) settledSteps += envelope.budget.maxSteps
+        }
         results.set(envelope.id, {
           envelope,
           status: "failed",

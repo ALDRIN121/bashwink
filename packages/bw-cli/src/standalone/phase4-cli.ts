@@ -76,6 +76,7 @@ import {
   type ChildResult,
   type ParentGrant,
 } from "./coordinator.ts"
+import { acquireFileLock } from "../../../bw-evidence/src/file-lock.ts"
 import { executeCodeIsolated, nodeBinaryPath } from "./execute-code.ts"
 import {
   NativeBackendUnavailable,
@@ -240,7 +241,10 @@ function envelopeSchemaProblems(raw: unknown): string[] {
   if (e["mode"] !== "read" && e["mode"] !== "write") problems.push(`child mode '${String(e["mode"])}' must be 'write' or 'read'`)
   for (const f of ["tools", "readablePaths", "writablePaths", "credentials", "testChecks"]) {
     const v = e[f]
-    if (!Array.isArray(v) || v.some((x) => typeof x !== "string")) problems.push(`envelope ${f} must be an array of strings`)
+    // R4-001 (round 5): empty strings refuse (an empty scope would
+    // normalize to the whole workspace downstream).
+    if (!Array.isArray(v) || v.some((x) => typeof x !== "string" || (x as string).trim().length === 0))
+      problems.push(`envelope ${f} must be an array of non-empty strings`)
   }
   if (typeof e["model"] !== "string" || (e["model"] as string).length === 0) problems.push("envelope model is required")
   if (typeof e["network"] !== "boolean") problems.push("envelope network must be a boolean")
@@ -516,11 +520,37 @@ async function handleTeamRun(
     return 2
   }
   const spec = readJsonFile(path.resolve(ctx.cwd, file)) as TeamSpec
+  // R4-001 (round 5): an empty team refuses before any state creation --
+  // `[].every(...)` vacuously succeeding is not a successful run.
+  if (!Array.isArray(spec.children) || spec.children.length === 0) {
+    io.writeError("team spec declares no children; refusing (empty teams produce no work and no state)\n")
+    return 1
+  }
   // R4-001: complete child schemas before ANY authority logic or spawn.
   for (const c of spec.children) {
     const schemaProblems = envelopeSchemaProblems(c)
     if (schemaProblems.length > 0)
       throw new Error(`envelope '${(c as Partial<ChildEnvelope>).id ?? "?"}' malformed: ${schemaProblems.join("; ")}`)
+  }
+  // R4-001/R4-022 (round 5): executor shape validates BEFORE any state
+  // creation or allocation -- a malformed executor never leaves a ledger
+  // or worktree behind.
+  {
+    const executorProgramFlag = readFlag(args, "--executor-program")
+    const ex = spec.executor as { kind?: unknown; command?: unknown; args?: unknown } | undefined
+    const hasProgram = executorProgramFlag !== undefined && executorProgramFlag.length > 0
+    const hasShell =
+      ex !== undefined && ex.kind === "shell" && typeof ex.command === "string" && (ex.command as string).length > 0
+    if (!hasProgram && !hasShell) {
+      io.writeError(
+        "spec executor refused: provide --executor-program <file> or executor {kind:\"shell\", command, args} in the spec (validated before allocation)\n",
+      )
+      return 1
+    }
+    if (hasShell && !Array.isArray(ex!.args || [])) {
+      io.writeError("spec executor args must be an array (validated before allocation)\n")
+      return 1
+    }
   }
   const repoDir = path.resolve(ctx.cwd, readFlag(args, "--repo") ?? ctx.cwd)
   // R4-010: pin the base BEFORE allocation/execution; every observation
@@ -755,6 +785,22 @@ async function handleTeamRun(
     repoDir,
     baseCommit: pinnedBase,
     executor,
+    // R4-022 (round 5): grant/config/source preparation BEFORE the claim.
+    prepare: ({ envelope, worktree }) => {
+      if (executorProgram !== undefined) {
+        if (!envelope.tools.includes("execute_code"))
+          throw new Error(
+            `child '${envelope.id}' lacks execute_code in its own grant (program executor refused; parent grant alone never suffices)`,
+          )
+        if (ctx.config === undefined) throw new Error("team run requires a saved config for execute_code")
+        // Source loads now (zero-launch if missing) rather than after claim.
+        readFileSync(path.resolve(ctx.cwd, executorProgram), "utf8")
+      } else if (spec.executor?.kind === "shell") {
+        assertShellDispatchAllowed(envelope, worktree, repoDir)
+        if (ctx.config === undefined)
+          throw new Error("team dispatch requires a saved config (refusing to invent authority)")
+      }
+    },
     ledger,
     board,
     console: loadTeamConsole(ctx, runId),
@@ -1420,81 +1466,24 @@ function boardLockPath(file: string): string {
  * is never removed). An incompletely initialized lock (empty/garbled
  * token) is NOT dead by default.
  */
-function boardLockOwnerDead(tokenText: string): boolean {
-  const pid = Number(tokenText.trim().split(":")[0])
-  if (!Number.isSafeInteger(pid) || pid <= 0) return false
-  try {
-    process.kill(pid, 0)
-    return false
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "ESRCH"
-  }
-}
+// R4-002 (round 5): the board lock is the same shared ownership-safe
+// primitive as the ledger and recorder locks (bw-evidence file-lock).
+// Handles are kept in a map keyed by board file so the existing
+// acquire/release call sites stay shaped the same.
+const boardLockHandles = new Map<string, { release(): void }>()
 
 function acquireBoardLock(file: string): string {
-  const lock = boardLockPath(file)
   mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
-  const deadline = Date.now() + 10_000
-  const token = `${process.pid}:${Date.now()}:${randomBytes(9).toString("hex")}`
-  const claimPath = `${lock}.claim-${process.pid}-${Date.now()}-${randomBytes(4).toString("hex")}`
-  for (;;) {
-    try {
-      const fd = openSync(lock, fsConstants2.O_CREAT | fsConstants2.O_EXCL | fsConstants2.O_WRONLY, 0o600)
-      try {
-        writeSync(fd, `${token}\n`, null, "utf8")
-        fsyncSync(fd)
-      } finally {
-        closeSync(fd)
-      }
-      return token
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error
-      let observed: string | null = null
-      try {
-        observed = readFileSync(lock, "utf8")
-      } catch {
-        continue
-      }
-      if (observed !== null && boardLockOwnerDead(observed)) {
-        let claimed = false
-        try {
-          renameSync(lock, claimPath)
-          claimed = true
-        } catch {
-          /* competing recoverer won; retry */
-        }
-        if (claimed) {
-          try {
-            const claimedText = readFileSync(claimPath, "utf8")
-            if (boardLockOwnerDead(claimedText)) rmSync(claimPath, { force: true })
-            else {
-              try {
-                linkSync(claimPath, lock)
-              } catch {
-                /* slot taken by successor; never rename over it */
-              }
-            }
-          } catch {
-            /* claim vanished */
-          }
-          continue
-        }
-      }
-      if (Date.now() > deadline) throw new Error(`board lock timeout: ${lock}`)
-      const end = Date.now() + 5
-      while (Date.now() < end) {
-        /* spin-wait 5ms slices */
-      }
-    }
-  }
+  const handle = acquireFileLock(boardLockPath(file), { timeoutMs: 10_000 })
+  boardLockHandles.set(file, handle)
+  return handle.token
 }
 
-function releaseBoardLock(file: string, token: string): void {
-  try {
-    const current = readFileSync(boardLockPath(file), "utf8").trim()
-    if (current === token) rmSync(boardLockPath(file), { force: true })
-  } catch {
-    /* already gone */
+function releaseBoardLock(file: string, _token: string): void {
+  const handle = boardLockHandles.get(file)
+  if (handle !== undefined) {
+    boardLockHandles.delete(file)
+    handle.release()
   }
 }
 
@@ -2177,6 +2166,11 @@ async function handleTeamDelegate(
       ledger,
       board,
       executor,
+      prepare: ({ envelope, worktree }) => {
+        if (spec.executor?.kind === "shell") assertShellDispatchAllowed(envelope, worktree, repoDir)
+        if (ctx.config === undefined)
+          throw new Error("team dispatch requires a saved config (refusing to invent authority)")
+      },
       console: loadTeamConsole(ctx, runId),
       boardRefresh: () => board.refresh(),
       // R4-005: shared ceilings propagate through the delegation path too.

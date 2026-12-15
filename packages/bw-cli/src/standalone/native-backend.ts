@@ -203,7 +203,10 @@ export function buildNativeProfile(options: NativeProfileOptions): string {
           // binary directory (realpath/argv0 resolution). Grant metadata
           // + read on the measured binary's directory ONLY.
           `(allow file-read-metadata (subpath ${sbLiteral(path.dirname(options.runtimePath))}))`,
-          `(allow file-read* (subpath ${sbLiteral(path.dirname(options.runtimePath))}))`,
+          // R4-001 (round 5): NO recursive content read of the runtime
+          // directory -- node needs only its own binary (literal above)
+          // plus directory metadata for argv0 resolution. Sibling
+          // binaries stay denied.
         ]),
     '(allow file-read-metadata (literal "/") (subpath "/Users") (subpath "/private") (literal "/dev"))',
     ...writableRules,

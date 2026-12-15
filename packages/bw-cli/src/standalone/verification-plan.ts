@@ -97,6 +97,12 @@ export interface TreeRunObservation {
    * + skipped). Present only when the runner vocabulary was parsed.
    */
   readonly totalCases?: number
+  /**
+   * R4-020 (round 3): parsed skip count. `fixed` requires executed
+   * (non-skipped) coverage AND skip counts to be stable -- replacing a
+   * required pass with a skip must never read as a fix.
+   */
+  readonly skippedCases?: number
   readonly outputDigest: string
 }
 
@@ -275,12 +281,20 @@ export /**
  */
 function assertionIdentityOf(output: string, failingCases: readonly string[]): string {
   const lines = output.split("\n")
+  // R4-020 (round 3): identity comes from the DIAGNOSTIC BLOCK of the
+  // first failing case (AssertionError / expected / actual / stack
+  // frames), never from the bare `not ok` line -- two different
+  // assertions inside one named case must not share an identity.
+  const firstFail = lines.findIndex((l) => /^not ok\b/.test(l.trim()))
+  const window = firstFail >= 0 ? lines.slice(firstFail, firstFail + 14) : lines.slice(0, 14)
+  const diag = window.filter((l) =>
+    /AssertionError|ERR_ASSERTION|expected|actual|deepStrictEqual|strictEqual|Error:|at\s/i.test(l),
+  )
   const hit =
-    lines.find(
-      (l) =>
-        /AssertionError|ERR_ASSERTION|expected|actual|not ok|deepStrictEqual|strictEqual/i.test(l),
-    ) ?? "(no assertion line in output)"
-  return `${failingCases.join(",")}|${hit.trim().slice(0, 240)}`
+    diag.length > 0
+      ? diag.map((l) => l.trim()).join(" ").slice(0, 320)
+      : (window.find((l) => l.trim().length > 0) ?? "(no assertion diagnostic in output)")
+  return `${failingCases.join(",")}|${hit.trim().slice(0, 320)}`
 }
 
 function failingCaseIdentities(output: string): readonly string[] {
@@ -474,7 +488,7 @@ async function runOnce(
     // R3-003: total executed cases. A displaced/absent case changes this
     // count even when TAP numbering shifts a duplicate into its place.
     ...(observed !== null
-      ? { totalCases: observed.passes + observed.failures + observed.skipped }
+      ? { totalCases: observed.passes + observed.failures + observed.skipped, skippedCases: observed.skipped }
       : {}),
     outputDigest: digestOf(Buffer.from(output)),
   }
@@ -835,7 +849,12 @@ export async function compareVerificationTrees(
       // other (known or absent) is ambiguous and refuses `fixed`.
       const countStable = candidateRuns.every((o) => {
         if (base.totalCases === undefined && o.totalCases === undefined) return true
-        return o.totalCases === base.totalCases
+        if (o.totalCases !== base.totalCases) return false
+        // R4-020: newly skipped required coverage is displacement even
+        // when the total is preserved.
+        if (base.skippedCases !== undefined && o.skippedCases !== undefined)
+          return o.skippedCases === base.skippedCases
+        return o.skippedCases === base.skippedCases
       })
       const allRepeatsRecover =
         baseFailing.length > 0 &&

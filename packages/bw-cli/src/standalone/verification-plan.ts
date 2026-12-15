@@ -81,6 +81,13 @@ export interface TreeRunObservation {
   readonly truncated?: boolean
   /** Coarse failure cause derived from output; `setup` = module/runner could not start. */
   readonly cause: FailureCause
+  /**
+   * R4-020: assertion identity of the failure -- the failing output's
+   * assertion fingerprint (first assertion line + case set). Two runs
+   * failing the same NAMED case on DIFFERENT assertions have different
+   * causes and can never classify as preexisting/fixed.
+   */
+  readonly assertionIdentity?: string
   /** Stable failing case identities (TAP `not ok` names), sorted. */
   readonly failingCases: readonly string[]
   /** Stable passing case identities (TAP `ok` names), sorted. */
@@ -101,6 +108,12 @@ export interface VerificationComparison {
   readonly command: string
   readonly base: TreeRunObservation
   readonly candidate: TreeRunObservation
+  /**
+   * R4-020: EVERY candidate repeat observation (not just the first +
+   * labels) -- disagreeing repeats are inspectable evidence, and the
+   * classification is derived from all of them.
+   */
+  readonly candidateObservations?: readonly TreeRunObservation[]
   /** R4-020: candidate repetitions actually applied (bounded 1..3). */
   readonly candidateRepeats?: number
   readonly candidateRunLabels?: readonly string[]
@@ -254,7 +267,23 @@ export function caseIdentities(output: string, kind: "pass" | "fail"): readonly 
 }
 
 /** Extract stable failing case identities from TAP output. */
-export function failingCaseIdentities(output: string): readonly string[] {
+export /**
+ * R4-020: fingerprint of WHAT assertion failed, not just which case.
+ * Uses the first assertion-style line (AssertionError / expected /
+ * actual / not ok detail) plus the failing case set, so same-case
+ * different-assertion failures never share an identity.
+ */
+function assertionIdentityOf(output: string, failingCases: readonly string[]): string {
+  const lines = output.split("\n")
+  const hit =
+    lines.find(
+      (l) =>
+        /AssertionError|ERR_ASSERTION|expected|actual|not ok|deepStrictEqual|strictEqual/i.test(l),
+    ) ?? "(no assertion line in output)"
+  return `${failingCases.join(",")}|${hit.trim().slice(0, 240)}`
+}
+
+function failingCaseIdentities(output: string): readonly string[] {
   return caseIdentities(output, "fail")
 }
 
@@ -422,6 +451,8 @@ async function runOnce(
   const isRunner = isTestRunnerInvocation(exe!, args)
   const observed = isRunner ? parseObservedTestResults(output) : null
   const passing = observationPassesRaw(exitCode, observed, isRunner)
+  const cause = classifyFailureCause(exitCode, output, observed, passing && !executionUncertain)
+  const failingCasesList = failingCaseIdentities(output)
   return {
     tree,
     label,
@@ -434,8 +465,11 @@ async function runOnce(
     ...(isRunner && observed === null && !executionUncertain ? { observedUnparsed: true } : {}),
     // R4-020: truncation is uncertainty, carried into the observation.
     ...(outputTruncated ? { truncated: true } : {}),
-    cause: classifyFailureCause(exitCode, output, observed, passing && !executionUncertain),
-    failingCases: failingCaseIdentities(output),
+    cause,
+    ...(cause === "assertion"
+      ? { assertionIdentity: assertionIdentityOf(output, failingCasesList) }
+      : {}),
+    failingCases: failingCasesList,
     passingCases: passingCaseIdentities(output),
     // R3-003: total executed cases. A displaced/absent case changes this
     // count even when TAP numbering shifts a duplicate into its place.
@@ -796,13 +830,13 @@ export async function compareVerificationTrees(
       // must show the same recovered identities.
       const baseFailing = base.failingCases
       const countStable =
-        base.totalCases === undefined ||
-        candidateRuns.every((o) => o.totalCases === undefined || o.totalCases === base.totalCases)
+        base.totalCases !== undefined &&
+        candidateRuns.every((o) => o.totalCases === base.totalCases)
       const allRepeatsRecover =
         baseFailing.length > 0 &&
         candidateRuns.every((o) => baseFailing.every((c) => o.passingCases.includes(c)))
       const allRecovered = allRepeatsRecover && countStable
-      if (base.cause === "assertion" && allRecovered) {
+      if (base.cause === "assertion" && base.assertionIdentity !== undefined && allRecovered) {
         classification = "fixed"
         reasons.push(
           `base failed with an identified assertion cause on case(s) ${JSON.stringify(baseFailing)}; the same case(s) pass on candidate`,
@@ -820,9 +854,13 @@ export async function compareVerificationTrees(
     } else if (!observationPasses(base) && !observationPasses(candidate)) {
       const allRepeatsPreexisting =
         base.cause === "assertion" &&
+        base.assertionIdentity !== undefined &&
         base.failingCases.length > 0 &&
         candidateRuns.every(
-          (o) => o.cause === "assertion" && sameCaseSet(base.failingCases, o.failingCases),
+          (o) =>
+            o.cause === "assertion" &&
+            o.assertionIdentity === base.assertionIdentity &&
+            sameCaseSet(base.failingCases, o.failingCases),
         )
       if (allRepeatsPreexisting) {
         classification = "preexisting"
@@ -857,6 +895,7 @@ export async function compareVerificationTrees(
     // R4-020: repeat count actually applied (bounded 1..3) is evidence.
     candidateRepeats: repeats,
     candidateRunLabels: candidateRuns.map((o) => o.label),
+    candidateObservations: candidateRuns,
     reasons,
   }
 }

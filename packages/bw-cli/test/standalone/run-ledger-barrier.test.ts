@@ -10,7 +10,7 @@
  */
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -23,10 +23,13 @@ const ledgerModule = path.resolve(here, "../../src/standalone/run-ledger.ts")
 function workerScript(): string {
   return `
 import { RunLedger } from ${JSON.stringify(ledgerModule)};
-import { existsSync, readFileSync } from "node:fs";
-const [dir, actor, callId, requests, goFile, mode] = process.argv.slice(1);
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+const [dir, actor, callId, requests, goFile, mode, readyDir] = process.argv.slice(1);
 const ledger = RunLedger.open({ dir });
 if (mode === "barrier") {
+  // R4-002: explicit readiness acknowledgement -- written only AFTER this
+  // handle is open. The parent waits for BOTH files (no fixed sleep).
+  writeFileSync(readyDir + "/" + actor + ".ready", "ready");
   // Both handles are open before either reserves; rendezvous on the go-file.
   const deadline = Date.now() + 15000;
   while (!existsSync(goFile)) {
@@ -66,6 +69,7 @@ function runWorker(args: readonly string[]): Promise<{ code: number; out: string
     )
     let out = ""
     child.stdout?.on("data", (d) => (out += String(d)))
+    child.stderr?.on("data", (d) => (out += String(d)))
     child.on("close", (code) => resolve({ code: code ?? -1, out }))
   })
 }
@@ -79,10 +83,18 @@ test("R4-002: barrier-synchronized processes — exactly one wins the last unit"
       runId: "barrier-run",
       limits: { maxRequests: 1, maxTokens: 1_000_000, maxCostUsd: 100 },
     })
-    const a = runWorker([dir, "worker-a", "call-a", "1", goFile, "barrier"])
-    const b = runWorker([dir, "worker-b", "call-b", "1", goFile, "barrier"])
-    // Both processes are open and waiting; release them together.
-    await new Promise((r) => setTimeout(r, 400))
+    const readyDir = path.join(dir, "ready")
+    const { mkdirSync } = await import("node:fs")
+    mkdirSync(readyDir, { recursive: true })
+    const a = runWorker([dir, "worker-a", "call-a", "1", goFile, "barrier", readyDir])
+    const b = runWorker([dir, "worker-b", "call-b", "1", goFile, "barrier", readyDir])
+    // R4-002: wait for BOTH explicit readiness acknowledgements (handles
+    // open), then release together -- no timing assumption.
+    const readyDeadline = Date.now() + 15_000
+    while (!(existsSync(path.join(readyDir, "worker-a.ready")) && existsSync(path.join(readyDir, "worker-b.ready")))) {
+      if (Date.now() > readyDeadline) throw new Error("barrier workers never became ready")
+      await new Promise((r) => setTimeout(r, 20))
+    }
     writeFileSync(goFile, "go\n")
     const [ra, rb] = await Promise.all([a, b])
     assert.equal(

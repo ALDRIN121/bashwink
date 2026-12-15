@@ -46,7 +46,7 @@ import {
   type PreparedEdit,
 } from "./tools.ts"
 import { sanitizeSecretText } from "./security.ts"
-import type { RunLedger } from "./run-ledger.ts"
+import { RunLedger } from "./run-ledger.ts"
 import type { StandaloneConfig } from "./types.ts"
 
 export const GUEST_TOOLS = ["list_files", "read_file", "edit_file", "run_command"] as const
@@ -203,27 +203,16 @@ export class ProgramBroker {
     // durable shared reservations bound to the parent run.
     if (deps.ledger === undefined || (typeof deps.ledger !== "object" || deps.ledger === null))
       throw new Error("ProgramBroker requires a durable run ledger (refusing ledger-less guest dispatch)")
-    // R4-008 (round 5): the ledger must be a real RunLedger-shaped object
-    // bound to THIS grant's run -- duck-typed impostors and foreign-run
-    // ledgers refuse at construction, before any dispatch.
-    const ledgerAny = deps.ledger as unknown as {
-      runId?: unknown
-      reserve?: unknown
-      settle?: unknown
-      claimDispatch?: unknown
-      snapshot?: unknown
-    }
-    if (
-      typeof ledgerAny.runId !== "string" ||
-      typeof ledgerAny.reserve !== "function" ||
-      typeof ledgerAny.settle !== "function" ||
-      typeof ledgerAny.claimDispatch !== "function" ||
-      typeof ledgerAny.snapshot !== "function"
-    )
-      throw new Error("ProgramBroker requires a real RunLedger (reserve/settle/claimDispatch/snapshot + runId; refusing impostor ledgers)")
-    if (ledgerAny.runId !== grant.runId)
+    // R4-008 (round 6): the ledger must be an ACTUAL RunLedger instance
+    // (not merely a matching object) bound to THIS grant's run -- a
+    // duck-typed impostor fails the instanceof and refuses here.
+    if (!(deps.ledger instanceof RunLedger))
       throw new Error(
-        `ProgramBroker ledger run mismatch: grant run '${grant.runId}' != ledger run '${String(ledgerAny.runId)}' (foreign-run ledger refused)`,
+        "ProgramBroker requires a real RunLedger instance (matching object shape is not sufficient; refusing impostor ledgers)",
+      )
+    if (deps.ledger.runId !== grant.runId)
+      throw new Error(
+        `ProgramBroker ledger run mismatch: grant run '${grant.runId}' != ledger run '${String(deps.ledger.runId)}' (foreign-run ledger refused)`,
       )
     this.grant = grant
     this.deps = deps
@@ -331,6 +320,11 @@ export class ProgramBroker {
       0,
       this.deps.ledger.snapshot().limits.maxTokens - this.deps.ledger.usage().tokens,
     )
+    // R4-008 (round 6): zero remaining ledger balance refuses BEFORE any
+    // reservation/dispatch -- a zero-token reservation would otherwise
+    // dispatch and only refuse the response afterwards.
+    if (ledgerRemaining < 1)
+      return refuse("shared ledger token balance exhausted (remaining < 1 token; refusing before dispatch)", assessment.decision)
     const ledgerTokenReserve =
       this.grant.maxTokens >= 0
         ? Math.min(remainingTokens, ledgerRemaining)

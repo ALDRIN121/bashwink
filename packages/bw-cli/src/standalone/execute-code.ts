@@ -158,6 +158,9 @@ export async function executeCodeIsolated(input: ExecuteCodeInput): Promise<Prog
   try {
     assertNativePlatform()
   } catch (error) {
+    // R4-009 (round 6): a platform refusal CLEARS qualification -- an
+    // earlier successful probe must not keep execute_code advertised.
+    recordExecuteCodeQualification(false)
     if (scratch !== undefined) scratch.dispose()
     return fail(
       "unavailable",
@@ -288,6 +291,9 @@ export async function executeCodeIsolated(input: ExecuteCodeInput): Promise<Prog
       output: captured.text,
     }
   } catch (error) {
+    // R4-009 (round 6): a THROWN probe clears qualification too -- the
+    // exception path never leaves a stale qualified advertisement.
+    recordExecuteCodeQualification(false)
     if (error instanceof NativeBackendUnavailable)
       return { ...fail("unavailable", error.reason), policyDigest: null }
     return fail("failed", error instanceof Error ? error.message : String(error))
@@ -355,6 +361,10 @@ function startGuestBrokerPump(
   }
   let offset = 0
   let pendingBytes: Buffer = Buffer.alloc(0)
+  // R4-023 (round 6): after an oversized unterminated frame, discard
+  // THROUGH its terminating newline -- clearing the buffer alone lets a
+  // following suffix be interpreted as a fresh frame.
+  let discardingOversized = false
   let stopped = false
   let honored = 0
   let lastSeq = 0
@@ -431,13 +441,25 @@ function startGuestBrokerPump(
           pendingBytes,
           Buffer.from(buf.subarray(0, got)),
         ])
+        if (discardingOversized) {
+          // Skip everything through the oversized frame's delimiter; the
+          // bytes after it (if any) resume normal framing.
+          const nl = pendingBytes.indexOf(0x0a)
+          if (nl < 0) {
+            pendingBytes = Buffer.alloc(0)
+            return
+          }
+          pendingBytes = Buffer.from(pendingBytes.subarray(nl + 1))
+          discardingOversized = false
+        }
         if (
           pendingBytes.length > MAX_BROKER_FRAME_BYTES &&
           !pendingBytes.includes(0x0a)
         ) {
-          // Oversized unterminated frame: drop through... there is no
-          // delimiter yet; discarding the buffer is the only bound.
-          // The guest's request times out rather than dispatching.
+          // Oversized unterminated frame: enter discard-through-delimiter
+          // mode. The guest's request is dropped, never dispatched; a
+          // suffix after the delimiter is framed normally.
+          discardingOversized = true
           pendingBytes = Buffer.alloc(0)
           return
         }

@@ -759,23 +759,13 @@ export async function scheduleChildren(
         : options.ledger.reserve({
             actorId: envelope.id,
             callId,
-            // R4-003 (round 3): the action identity binds the FULL effect --
-            // goal, scopes, checks, executor surface and pinned base --
-            // not just id/mode/model/tools/budget.
-            actionDigest: patchDigest(
-              JSON.stringify([
-                envelope.id,
-                envelope.mode,
-                envelope.goal,
-                envelope.model,
-                envelope.tools,
-                envelope.readablePaths,
-                envelope.writablePaths,
-                envelope.testChecks,
-                envelope.budget,
-                options.repoDir ?? null,
-                pinnedBase ?? null,
-              ]),
+            // R4-003 (round 6): the action identity binds the COMPLETE
+            // dispatch surface (incl. credentials, network, deps, brief).
+            actionDigest: dispatchIdentityDigest(
+              envelope,
+              options.repoDir,
+              pinnedBase,
+              options.briefs?.get(envelope.id) ?? null,
             ),
             amount: {
               requests: envelope.budget.maxRequests,
@@ -823,6 +813,9 @@ export async function scheduleChildren(
       let branch: string | null = null
       let timer: ReturnType<typeof setTimeout> | undefined
       let timeoutFired = false
+      // R4-013 (round 6): the catch path classifies operator cancellation
+      // using the same controller the executor observed.
+      let controllerRef: AbortController | undefined
       try {
         if (envelope.mode === "write") {
           if (options.repoDir === undefined)
@@ -837,6 +830,7 @@ export async function scheduleChildren(
           alloc.set(envelope.id, a)
         }
         const controller = new AbortController()
+        controllerRef = controller
         inFlightControllers.set(envelope.id, controller)
         // R4-014: mentions NEVER abort active work. The scheduler used to
         // abort a child's signal on any mention, killing productive
@@ -866,20 +860,11 @@ export async function scheduleChildren(
         if (options.ledger !== undefined && reservationCallId !== null) {
           const claim = options.ledger.claimDispatch(
             reservationCallId,
-            patchDigest(
-              JSON.stringify([
-                envelope.id,
-                envelope.mode,
-                envelope.goal,
-                envelope.model,
-                envelope.tools,
-                envelope.readablePaths,
-                envelope.writablePaths,
-                envelope.testChecks,
-                envelope.budget,
-                options.repoDir ?? null,
-                pinnedBase ?? null,
-              ]),
+            dispatchIdentityDigest(
+              envelope,
+              options.repoDir,
+              pinnedBase,
+              options.briefs?.get(envelope.id) ?? null,
             ),
           )
           if (!claim.ok)
@@ -1061,19 +1046,25 @@ export async function scheduleChildren(
           const rec = options.ledger?.reservations().find((r) => r.callId === reservationCallId)
           if (rec?.dispatchedAt !== undefined) settledSteps += envelope.budget.maxSteps
         }
+        // R4-013 (round 6): an operator-aborted child whose executor
+        // REJECTED is still CANCELLED -- the rejection is a consequence of
+        // the abort, not an independent failure. Timeout keeps failed.
+        const operatorCancelled = controllerRef?.signal.aborted === true && !timeoutFired
         results.set(envelope.id, {
           envelope,
-          status: "failed",
+          status: operatorCancelled ? "cancelled" : "failed",
           ...(worktree !== null ? { worktree } : {}),
           ...(branch !== null ? { branch } : {}),
           ...(pinnedBase !== undefined ? { baseCommit: pinnedBase } : {}),
           ...(options.repoDir !== undefined ? { repoDir: path.resolve(options.repoDir) } : {}),
           reasons: [
-            timeoutFired
-              ? `child '${envelope.id}' exceeded its timeout budget (${error instanceof Error ? error.message : String(error)})`
-              : error instanceof Error
-                ? error.message
-                : String(error),
+            operatorCancelled
+              ? `cancelled while running; executor rejected after abort (${error instanceof Error ? error.message : String(error)})`
+              : timeoutFired
+                ? `child '${envelope.id}' exceeded its timeout budget (${error instanceof Error ? error.message : String(error)})`
+                : error instanceof Error
+                  ? error.message
+                  : String(error),
           ],
         })
       } finally {
@@ -1407,6 +1398,41 @@ export function integrateChildren(input: {
     merged.push(child.envelope.id)
   }
   return { worktree, merged, conflicts }
+}
+
+
+/**
+ * R4-003 (round 6): the COMPLETE immutable dispatch identity. Binds the
+ * envelope, its dependency edges, credentials/network surface and the
+ * isolated brief (when supplied) so a replay under any changed dispatch
+ * input refuses. Executor program bytes are bound by phase4's own
+ * dispatch (the envelope carries the spec identity via goal/model/tools).
+ */
+export function dispatchIdentityDigest(
+  envelope: ChildEnvelope,
+  repoDir: string | undefined,
+  pinnedBase: string | undefined,
+  brief: string | null | undefined,
+): string {
+  return patchDigest(
+    JSON.stringify([
+      envelope.id,
+      envelope.mode,
+      envelope.goal,
+      envelope.model,
+      [...envelope.tools].sort(),
+      [...envelope.readablePaths].sort(),
+      [...envelope.writablePaths].sort(),
+      [...envelope.testChecks],
+      envelope.budget,
+      [...envelope.credentials].sort(),
+      envelope.network,
+      [...(envelope.dependsOn ?? [])].sort(),
+      repoDir ?? null,
+      pinnedBase ?? null,
+      brief ?? null,
+    ]),
+  )
 }
 
 export function patchDigest(patchText: string): string {

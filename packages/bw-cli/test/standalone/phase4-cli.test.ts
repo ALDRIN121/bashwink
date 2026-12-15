@@ -5,6 +5,7 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import test from "node:test"
 import { runStandalone } from "../../src/standalone/terminal.ts"
+import { RunLedger } from "../../src/standalone/run-ledger.ts"
 import { grantWorkspaceTrust } from "../../src/standalone/security.ts"
 import { paths } from "../../src/paths.ts"
 import type { StandaloneConfig } from "../../src/standalone/types.ts"
@@ -576,6 +577,9 @@ test("BW-026/027/077/102: skill candidate lifecycle through the real CLI (propos
     for (const run of ["heldout-g1", "heldout-adv-1"]) {
       const runDir = path.join(f.home, "data", "phase4", run)
       mkdirSync(runDir, { recursive: true })
+      // R4-017 (round 6): evidence must verify against the run's ledger
+      // chain -- seed the actor evidence the evaluation cites.
+      ledgerSeed(runDir, run, ["heldout-child"])
       // A real completed child outcome (empty results resolve nothing).
       writeFileSync(
         path.join(runDir, "results.json"),
@@ -790,3 +794,24 @@ test("BW-099: team delegate prints distinct briefs, serializes overlaps, rejects
     rmSync(f.root, { recursive: true, force: true })
   }
 })
+
+/** R4-017: seed a run ledger with a linked, verifiable evidence chain per actor. */
+function ledgerSeed(runDir: string, runId: string, actorIds: readonly string[]): void {
+  if (RunLedger.exists(runDir)) return
+  const ledger = RunLedger.create({
+    dir: runDir,
+    runId,
+    limits: { maxRequests: 1000, maxTokens: 1_000_000, maxCostUsd: 1000 },
+    expectedActors: [...actorIds],
+  })
+  for (const actorId of actorIds) {
+    const recorder = ledger.actorRecorder(actorId)
+    recorder.recordTool(
+      "after",
+      { id: `${actorId}:seed`, tool: "seed", sessionID: runId },
+      { status: "completed", note: "fixture evidence" },
+    )
+    ledger.linkActorHead(actorId, path.join(runDir, `evidence-${actorId}.jsonl`), recorder.head, recorder.length)
+    ledger.bindActorSession(actorId, runId)
+  }
+}

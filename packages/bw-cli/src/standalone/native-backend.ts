@@ -11,7 +11,7 @@
  * qualified program runner BW-098 requires.
  */
 import { spawn, spawnSync } from "node:child_process"
-import { createHash } from "node:crypto"
+import { createHash, randomBytes } from "node:crypto"
 import {
   existsSync,
   mkdirSync,
@@ -359,14 +359,9 @@ export async function probeNativeBackend(options: {
   /** R4-013: caller deadline/cancellation propagates into every probe. */
   readonly signal?: AbortSignal
 }): Promise<NativeEvidence> {
-  try {
-    return await probeNativeBackendInner(options)
-  } catch (error) {
-    // Best-effort: remove any policy dir allocated before the throw.
-    // (The inner function's policyDir is local; sweep by prefix is wrong,
-    // so instead the inner cleanup handles its own dir -- see below.)
-    throw error
-  }
+  // Policy-dir cleanup on failure is handled inside the inner probe
+  // (it owns the directory it allocated).
+  return probeNativeBackendInner(options)
 }
 
 async function probeNativeBackendInner(options: {
@@ -435,9 +430,13 @@ async function probeNativeBackendInner(options: {
   process.once("exit", cleanupHostCanary)
   // R4-006 (round 5): the exit listener is deregistered on normal
   // completion below (no accumulation across probes).
-  const scratchFile = path.join(scratchDir, "probe-scratch.txt")
-  const hostFile = path.join(hostCanaryDir, "probe-host.txt")
-  const lateFile = path.join(scratchDir, "probe-descendant.txt")
+  // R4-006 (round 6): UNIQUE per-probe filenames -- a caller-supplied
+  // scratch tree cannot pre-plant a file/symlink at a predictable probe
+  // path, and two concurrent probes cannot collide.
+  const probeNonce = randomBytes(6).toString("hex")
+  const scratchFile = path.join(scratchDir, `probe-scratch-${probeNonce}.txt`)
+  const hostFile = path.join(hostCanaryDir, `probe-host-${probeNonce}.txt`)
+  const lateFile = path.join(scratchDir, `probe-descendant-${probeNonce}.txt`)
   const checks: NativeCheck[] = []
   const add = (id: string, ok: boolean, observed: string) => checks.push({ id, ok, observed })
 
@@ -491,7 +490,7 @@ async function probeNativeBackendInner(options: {
   // probe-work-read.txt. Read permission is measured on a canary in the
   // host-owned scratch tree (always readable under the policy), and
   // workDir readability is proven by metadata only below.
-  const readableCanary = path.join(scratchDir, "probe-scratch-read.txt")
+  const readableCanary = path.join(scratchDir, `probe-scratch-read-${probeNonce}.txt`)
   writeFileSync(readableCanary, "readable\n", { mode: 0o600 })
   try {
     const read = await runProbe(
@@ -572,8 +571,8 @@ async function probeNativeBackendInner(options: {
   // disposeProbePolicy owns its removal with the caller's scratch.)
   process.removeListener("exit", cleanupHostCanary)
   rmSync(hostCanaryDir, { recursive: true, force: true })
-  rmSync(path.join(scratchDir, "probe-scratch.txt"), { force: true })
-  rmSync(path.join(scratchDir, "probe-descendant.txt"), { force: true })
+  rmSync(scratchFile, { force: true })
+  rmSync(lateFile, { force: true })
   return {
     backend: "seatbelt",
     platform: process.platform,

@@ -38,7 +38,6 @@
 import { spawnSync } from "node:child_process"
 import { createHash, randomBytes } from "node:crypto"
 import { constants as fsConstants,
-  linkSync,
 } from "node:fs"
 import {
   accessSync,
@@ -54,7 +53,6 @@ import {
   readlinkSync,
   realpathSync,
   renameSync,
-  rmSync,
   writeSync,
   writeFileSync,
 } from "node:fs"
@@ -540,7 +538,12 @@ async function handleTeamRun(
     const ex = spec.executor as { kind?: unknown; command?: unknown; args?: unknown } | undefined
     const hasProgram = executorProgramFlag !== undefined && executorProgramFlag.length > 0
     const hasShell =
-      ex !== undefined && ex.kind === "shell" && typeof ex.command === "string" && (ex.command as string).length > 0
+      ex !== undefined &&
+      ex.kind === "shell" &&
+      typeof ex.command === "string" &&
+      (ex.command as string).length > 0 &&
+      Array.isArray(ex.args) &&
+      (ex.args as unknown[]).every((a) => typeof a === "string")
     if (!hasProgram && !hasShell) {
       io.writeError(
         "spec executor refused: provide --executor-program <file> or executor {kind:\"shell\", command, args} in the spec (validated before allocation)\n",
@@ -1303,21 +1306,26 @@ async function handleTeamIntegrate(
     return 1
   }
   const results = readJsonFile(resultsFile) as ChildResult[]
-  // R4-004 (round 5): integration verifies the run ledger first --
-  // forged results against an unverifiable ledger refuse.
+  // R4-004/R4-011 (round 6): integration REQUIRES a verifiable run
+  // ledger -- absence is not a pass. Forged results against a missing or
+  // unverifiable ledger refuse here, before any merge.
   {
     const ledgerDir = phase4Dir(ctx.dataDir, runId)
-    if (RunLedger.exists(ledgerDir)) {
-      try {
-        const ledger = RunLedger.open({ dir: ledgerDir })
-        const expected = (readJsonFile(resultsFile) as ChildResult[]).map((r) => r.envelope.id)
-        ledger.verifyActors(expected)
-      } catch (error) {
-        io.writeError(
-          `run ledger verification failed for '${runId}': ${error instanceof Error ? error.message : String(error)} (refusing integration on unverified evidence)\n`,
-        )
-        return 1
-      }
+    if (!RunLedger.exists(ledgerDir)) {
+      io.writeError(
+        `no run ledger for '${runId}': cannot verify actor evidence (refusing integration on unverified results)\n`,
+      )
+      return 1
+    }
+    try {
+      const ledger = RunLedger.open({ dir: ledgerDir })
+      const expected = (readJsonFile(resultsFile) as ChildResult[]).map((r) => r.envelope.id)
+      ledger.verifyActors(expected)
+    } catch (error) {
+      io.writeError(
+        `run ledger verification failed for '${runId}': ${error instanceof Error ? error.message : String(error)} (refusing integration on unverified evidence)\n`,
+      )
+      return 1
     }
   }
 
@@ -2150,6 +2158,31 @@ async function handleTeamDelegate(
     return 2
   }
   const spec = readJsonFile(path.resolve(ctx.cwd, file)) as TeamSpec
+  // R4-001 (round 6): an empty team refuses in delegate too -- `[].every()`
+  // is a vacuous success, not a run.
+  if (!Array.isArray(spec.children) || spec.children.length === 0) {
+    io.writeError("team spec declares no children; refusing (empty teams produce no work and no state)\n")
+    return 1
+  }
+  // R4-001 (round 6): executor shape validates before preview or state
+  // creation -- missing args or non-string args refuse outright.
+  {
+    const ex = spec.executor as { kind?: unknown; command?: unknown; args?: unknown } | undefined
+    if (ex !== undefined) {
+      if (ex.kind !== "shell") {
+        io.writeError("spec executor kind must be \"shell\" (validated before preview/allocation)\n")
+        return 1
+      }
+      if (typeof ex.command !== "string" || (ex.command as string).length === 0) {
+        io.writeError("spec executor command must be a non-empty string (validated before preview/allocation)\n")
+        return 1
+      }
+      if (!Array.isArray(ex.args) || ex.args.some((a) => typeof a !== "string")) {
+        io.writeError("spec executor args must be an array of strings (missing or non-string args refused before preview/allocation)\n")
+        return 1
+      }
+    }
+  }
   for (const c of spec.children) {
     const schemaProblems = envelopeSchemaProblems(c)
     if (schemaProblems.length > 0)
@@ -2647,13 +2680,22 @@ function corroborateProgramRun(
   ctx: Phase4CliContext,
   run: import("./execute-code.ts").ProgramRunRecord,
 ): void {
+  // R4-024 (round 6): a caller-controlled programId must never steer a
+  // filesystem lookup. Shared identifier guard + containment before any
+  // path construction.
+  if (typeof run.programId !== "string" || !idSafeToken(run.programId))
+    throw new Error(`program id '${String(run.programId)}' is not a canonical identifier (lookup refused)`)
   const stored = loadRunRecord(ctx.dataDir, run.programId)
   // R4-018 (round 4): existence is not corroboration -- parse the stored
   // team results and require THIS program identity among completed
   // outcomes. An empty or unrelated results.json refuses.
   let phase4Run = false
   try {
-    const resultsFile = path.join(ctx.dataDir, "phase4", run.programId, "results.json")
+    const phase4Root = path.resolve(ctx.dataDir, "phase4")
+    const resultsFile = path.resolve(phase4Root, run.programId, "results.json")
+    const rel = path.relative(phase4Root, resultsFile)
+    if (rel.startsWith("..") || path.isAbsolute(rel))
+      throw new Error(`program id '${run.programId}' escapes the phase4 state root (lookup refused)`)
     if (existsSync(resultsFile)) {
       const parsed = JSON.parse(readFileSync(resultsFile, "utf8")) as unknown
       if (Array.isArray(parsed)) {
@@ -3001,14 +3043,32 @@ async function handleSkillStore(
           const parsed = JSON.parse(readFileSync(resultsFile, "utf8")) as unknown
           if (!Array.isArray(parsed) || parsed.length === 0) return false
           // R4-017 (round 5): only a SUCCEEDED outcome resolves a
-          // successful-observation pointer -- a failed record proves a
-          // failure happened, not that this task succeeded.
-          return parsed.some(
-            (r) =>
-              r !== null &&
-              typeof r === "object" &&
-              (r as { status?: unknown }).status === "succeeded",
-          )
+          // successful-observation pointer.
+          // R4-017 (round 6): a bare status string is not evidence --
+          // the succeeded ids must be VERIFIED against the run's ledger
+          // evidence chain (verifyActors), so an unrelated child's
+          // handwritten "succeeded" record resolves nothing.
+          const succeededIds = parsed
+            .filter(
+              (r): r is { status: string; envelope?: { id?: unknown }; artifact?: { childId?: unknown } } =>
+                r !== null &&
+                typeof r === "object" &&
+                (r as { status?: unknown }).status === "succeeded",
+            )
+            .map(
+              (r) =>
+                (r.envelope?.id as string | undefined) ??
+                (r.artifact?.childId as string | undefined) ??
+                "",
+            )
+            .filter((id) => id.length > 0)
+          if (succeededIds.length === 0) return false
+          const ledgerDir = path.join(ctx.dataDir, "phase4", m[1]!)
+          if (!RunLedger.exists(ledgerDir)) return false
+          const ledger = RunLedger.open({ dir: ledgerDir })
+          // verifyActors throws unless every nr is linked + chain valid.
+          ledger.verifyActors(succeededIds)
+          return true
         } catch {
           return false
         }
@@ -3152,6 +3212,16 @@ async function handleDebug(
       // output -- detail required, nonempty). Confirmation later
       // resolves against these records, never bare strings.
       const detail = readFlag(args, "--detail")
+      // R4-019 (round 6): scope check FIRST -- a foreign-run/foreign-workspace
+      // operation must refuse before ANY mutation (the old order recorded
+      // the observation into the shared pointer before validating scope).
+      {
+        const t = ledger.all().find((h) => h.id === id)
+        if (t === undefined || t.runId !== runIdFlag || t.workspace !== debugWorkspaceKey(ctx)) {
+          io.writeError(`hypothesis '${id}' is not in run '${runIdFlag}' scope (foreign-run operation refused)\n`)
+          return 1
+        }
+      }
       const working = ledger
       if (pointer.startsWith("probe:") && working instanceof PersistentDebugLedger) {
         if (detail === undefined || detail.trim().length === 0) {
@@ -3161,13 +3231,6 @@ async function handleDebug(
           return 2
         }
         working.recordObservation(pointer, detail)
-      }
-      {
-        const t = ledger.all().find((h) => h.id === id)
-        if (t === undefined || t.runId !== runIdFlag || t.workspace !== debugWorkspaceKey(ctx)) {
-          io.writeError(`hypothesis '${id}' is not in run '${runIdFlag}' scope (foreign-run operation refused)\n`)
-          return 1
-        }
       }
       ledger.attachEvidence(id, pointer)
       saveLedger(ctx, ledger, runIdFlag)
@@ -3216,7 +3279,9 @@ async function handleDebug(
       return 0
     }
     if (sub === "root-cause") {
-      const declared = ledger.declareRootCause()
+      // R4-019 (round 6): root-cause resolves ONLY over this run+workspace
+      // scope -- hypotheses from other scopes never participate.
+      const declared = ledger.declareRootCause({ runId: runIdFlag, workspace: debugWorkspaceKey(ctx) })
       io.write(`${JSON.stringify(declared, null, 2)}\n`)
       return declared.rootCauseId !== null ? 0 : 1
     }

@@ -122,27 +122,53 @@ export function planDelegation(input: PlanDelegationInput): DelegationPlan {
   // upper-bound reservation, that child (and any later child needing the
   // same exhausted dimensions) is rejected at plan time — no speculative
   // calls under insufficient budget.
+  // R4-015 (round 6): steps are intentionally NOT statically summed here:
+  // the scheduler enforces the shared step ceiling against MEASURED settled
+  // steps plus in-flight ceilings; summing every child's worst-case
+  // ceiling rejects plans the scheduler admits (verified by fixture: two
+  // sequential 50-step writers under a 100-step parent).
   const feasible = budgetFeasibleChildren(parent, valid, input.ledger, rejections)
 
   const serializations: DelegationPlan["serializations"][number][] = []
   const briefs: DelegationBrief[] = []
   const mode: DelegationPlan["mode"] = executionModeFor(feasible)
 
+  // R4-015 (round 6): transitive dependency closure over the accepted
+  // set -- A->B->C yields C depends on BOTH b and a (explicit, ordered).
+  const acceptedIds = new Set(feasible.map((e) => e.id))
+  const directDeps = new Map(feasible.map((e) => [e.id, new Set(e.dependsOn ?? [])] as const))
+  const closureOf = (id: string): Set<string> => {
+    const out = new Set<string>()
+    const stack = [...(directDeps.get(id) ?? [])]
+    while (stack.length > 0) {
+      const dep = stack.pop()!
+      if (out.has(dep) || !acceptedIds.has(dep)) continue
+      out.add(dep)
+      for (const next of directDeps.get(dep) ?? []) stack.push(next)
+    }
+    return out
+  }
+
   for (let i = 0; i < feasible.length; i += 1) {
     const envelope = feasible[i]!
-    const deps = new Set(envelope.dependsOn ?? [])
+    const deps = new Set(closureOf(envelope.id))
     let serializedAfter: string | undefined
     if (envelope.mode === "write") {
+      // R4-015 (round 6): EVERY earlier overlapping writer is an edge,
+      // not just the first -- a three-writer overlap yields all edges.
       for (let j = 0; j < i; j += 1) {
         const earlier = feasible[j]!
         if (earlier.mode === "write" && writeScopesOverlap(envelope, earlier)) {
-          serializedAfter = earlier.id
+          if (serializedAfter === undefined) serializedAfter = earlier.id
           deps.add(earlier.id)
           serializations.push({ childId: envelope.id, after: earlier.id })
-          break
         }
       }
     }
+    // A serialization edge pulls in that writer's own transitive deps so
+    // the scheduler's DAG stays consistent (no "depends on B but B waits
+    // for something this child bypasses" holes).
+    for (const d of deps) for (const t of closureOf(d)) deps.add(t)
     const dependsOn = [...deps]
     briefs.push({
       childId: envelope.id,

@@ -13,6 +13,7 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import test from "node:test"
 import { allocateWorktree, patchDigest } from "../../src/standalone/coordinator.ts"
+import { RunLedger } from "../../src/standalone/run-ledger.ts"
 import { runStandalone } from "../../src/standalone/terminal.ts"
 import type { StandaloneConfig } from "../../src/standalone/types.ts"
 
@@ -33,6 +34,28 @@ function fakeIo() {
     close() {},
   }
   return io
+}
+
+/** Seed a REAL run ledger whose expected actors carry valid linked evidence chains. */
+function seedRunLedger(runDir: string, runId: string, actorIds: readonly string[]): void {
+  mkdirSync(runDir, { recursive: true })
+  if (RunLedger.exists(runDir)) return
+  const ledger = RunLedger.create({
+    dir: runDir,
+    runId,
+    limits: { maxRequests: 1000, maxTokens: 1_000_000, maxCostUsd: 1000 },
+    expectedActors: [...actorIds],
+  })
+  for (const actorId of actorIds) {
+    const recorder = ledger.actorRecorder(actorId)
+    recorder.recordTool(
+      "after",
+      { id: `${actorId}:seed`, tool: "seed", sessionID: runId },
+      { status: "completed", note: "fixture evidence" },
+    )
+    ledger.linkActorHead(actorId, path.join(runDir, `evidence-${actorId}.jsonl`), recorder.head, recorder.length)
+    ledger.bindActorSession(actorId, runId)
+  }
 }
 
 function fixture() {
@@ -93,6 +116,8 @@ function fixture() {
 
   const runDir = path.join(home, "data", "phase4", "run-011")
   mkdirSync(runDir, { recursive: true })
+  // R4-011 (round 6): integration now REQUIRES a verifiable ledger.
+  seedRunLedger(runDir, "run-011", ["kid-a"])
   const envelope = {
     id: "kid-a",
     goal: "build a",

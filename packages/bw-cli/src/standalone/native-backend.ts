@@ -688,11 +688,18 @@ function listProcesses(): ProcessRow[] | null {
   try {
     const listing = spawnSync("ps", ["-axo", "pid,ppid,lstart,command"], { encoding: "utf8" })
     if (listing.status !== 0 || !listing.stdout) return null
-    return listing.stdout
-      .split("\n")
-      .map((line) => /^\s*(\d+)\s+(\d+)\s+(.+?)\s{2,}(.*)$/.exec(line))
-      .filter((m): m is RegExpExecArray => m !== null)
-      .map((m) => ({ pid: Number(m[1]), ppid: Number(m[2]), started: m[3]!, command: m[4]! }))
+    // R4-007 (round 5): parse the KNOWN lstart shape explicitly
+    // (`Www Mmm DD HH:MM:SS YYYY`, DD zero- or space-padded). The old
+    // lazy `(.+?)\s{2,}` split dropped single-space rows and truncated
+    // single-digit dates inside the start field.
+    const rows: ProcessRow[] = []
+    for (const line of listing.stdout.split("\n")) {
+      const m = /^\s*(\d+)\s+(\d+)\s+((?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) [ \d]\d \d{2}:\d{2}:\d{2} \d{4})\s+(.*)$/.exec(line)
+      if (m === null) continue
+      rows.push({ pid: Number(m[1]), ppid: Number(m[2]), started: m[3]!, command: m[4]! })
+    }
+    // Incomplete enumeration is UNCERTAINTY, never an empty success.
+    return rows.length > 0 ? rows : null
   } catch {
     return null
   }

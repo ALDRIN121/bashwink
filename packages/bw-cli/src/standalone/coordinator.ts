@@ -871,31 +871,31 @@ export async function scheduleChildren(
         executorPromise.catch(() => {})
         let artifact: ChildArtifact
         try {
-          // Timeout classification: the timer's rejection is the budget
-          // verdict (status failed) even though the executor is drained.
-          const timedOut = (): boolean => timeoutFired
-          if (timedOut()) throw new Error(`child '${envelope.id}' exceeded its timeout budget`)
-          if (controller.signal.aborted) {
-            // Bounded drain: a well-behaved executor retires promptly
-            // after abort; if it does not settle within the grace, the
-            // catch path below finalizes as uncertain (hold retained)
-            // rather than hanging the scheduler. The late settlement is
-            // detached with a catch, never an unhandled rejection.
-            const raced = await Promise.race([
-              executorPromise.then((a) => ({ kind: "settled" as const, artifact: a })),
-              new Promise<{ kind: "grace" }>((resolve) => {
+          if (timeoutFired) throw new Error(`child '${envelope.id}' exceeded its timeout budget`)
+          // R4-013 (round 5): the drain grace arms on ACTUAL ABORT, not
+          // only when already aborted at invocation. An abort during
+          // the await starts a bounded window; an executor that never
+          // settles after abort finalizes as uncertain instead of
+          // hanging the scheduler forever. The late settlement is
+          // detached with a catch, never an unhandled rejection.
+          const raced = await Promise.race([
+            executorPromise.then((a) => ({ kind: "settled" as const, artifact: a })),
+            new Promise<{ kind: "grace" }>((resolve) => {
+              const arm = (): void => {
                 const g = setTimeout(() => resolve({ kind: "grace" }), 10_000)
                 g.unref?.()
-              }),
-            ])
-            if (raced.kind === "grace")
-              throw new Error(
-                `child '${envelope.id}' executor did not retire within the drain grace after abort (finalizing as uncertain)`,
-              )
-            artifact = raced.artifact
-          } else {
-            artifact = await executorPromise
-          }
+              }
+              if (controller.signal.aborted) arm()
+              else
+                controller.signal.addEventListener("abort", arm, { once: true })
+            }),
+          ])
+          if (raced.kind === "grace")
+            throw new Error(
+              `child '${envelope.id}' executor did not retire within the drain grace after abort (finalizing as uncertain)`,
+            )
+          artifact = raced.artifact
+          if (timeoutFired) throw new Error(`child '${envelope.id}' exceeded its timeout budget`)
         } finally {
           if (timer !== undefined) clearTimeout(timer)
         }

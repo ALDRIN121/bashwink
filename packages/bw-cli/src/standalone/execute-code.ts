@@ -353,7 +353,7 @@ function startGuestBrokerPump(
     )
   }
   let offset = 0
-  let pending = ""
+  let pendingBytes: Buffer = Buffer.alloc(0)
   let stopped = false
   let honored = 0
   let lastSeq = 0
@@ -422,24 +422,39 @@ function startGuestBrokerPump(
         // after appending this read -- a split frame's bytes are never
         // re-read, never duplicated, never lost.
         offset += got
-        pending += buf.subarray(0, got).toString("utf8")
-        if (Buffer.byteLength(pending, "utf8") > MAX_BROKER_FRAME_BYTES && !pending.includes("\n")) {
-          // Oversized unterminated frame: drop the buffer (offset already
-          // advanced) so the host does not spin; the guest times out.
-          pending = ""
+        // R4-023 (round 5): buffer RAW BYTES; decode only complete
+        // newline-terminated frames. Decoding each read independently
+        // corrupts a multibyte character split across reads
+        // (cafe\u0301 -> replacement chars).
+        pendingBytes = Buffer.concat([
+          pendingBytes,
+          Buffer.from(buf.subarray(0, got)),
+        ])
+        if (
+          pendingBytes.length > MAX_BROKER_FRAME_BYTES &&
+          !pendingBytes.includes(0x0a)
+        ) {
+          // Oversized unterminated frame: drop through... there is no
+          // delimiter yet; discarding the buffer is the only bound.
+          // The guest's request times out rather than dispatching.
+          pendingBytes = Buffer.alloc(0)
           return
         }
-        const lastNl = pending.lastIndexOf("\n")
+        const lastNl = pendingBytes.lastIndexOf(0x0a)
         if (lastNl < 0) return
-        const chunk = pending.slice(0, lastNl + 1)
-        pending = pending.slice(lastNl + 1)
+        const chunk = pendingBytes.subarray(0, lastNl + 1).toString("utf8")
+        pendingBytes = Buffer.from(pendingBytes.subarray(lastNl + 1))
         for (const line of chunk.split("\n")) {
           if (stopped) return
           if (line.trim() === "") continue
           if (Buffer.byteLength(line, "utf8") > MAX_BROKER_FRAME_BYTES) continue
           let parsed: { seq?: unknown; tool?: unknown; input?: unknown }
           try {
-            parsed = JSON.parse(line) as typeof parsed
+            const raw: unknown = JSON.parse(line)
+            // R4-023 (round 5): validate the FRAME before any property
+            // access -- `null` and arrays never reach parsed.seq.
+            if (raw === null || typeof raw !== "object" || Array.isArray(raw)) continue
+            parsed = raw as typeof parsed
           } catch {
             continue
           }
@@ -462,7 +477,7 @@ function startGuestBrokerPump(
             refuse(seq, tool, "broker sequence replay/duplicate refused")
             continue
           }
-          if (seq !== lastSeq + 1 && lastSeq > 0) {
+          if (seq !== lastSeq + 1) {
             refuse(seq, tool, `broker sequence gap refused (expected ${lastSeq + 1}, got ${seq})`)
             continue
           }
@@ -497,7 +512,7 @@ function startGuestBrokerPump(
   }
 
   const timer = setInterval(() => {
-    void tick()
+    void tick().catch(() => {})
   }, 10)
   timer.unref()
   return {

@@ -473,9 +473,14 @@ async function confinedShell(
   // + existing-file argv programs (operator-declared worker). Host-cwd
   // relative args resolve against the WORKTREE, never the operator cwd.
   const declaredReads = envelope.readablePaths.map((rel) => path.resolve(worktree, rel))
+  // R4-001 (round 5): only the SPEC-DECLARED program file (args[0] of
+  // the operator's executor spec, e.g. `node worker.cjs`) receives a
+  // read grant -- it is operator-declared authority, not ambient argv.
+  // Every other arg gets NO implicit read regardless of where it
+  // points; the kernel denies and the caller sees the failure.
   const argFiles: string[] = []
-  for (const a of args) {
-    const abs = path.isAbsolute(a) ? a : path.resolve(worktree, a)
+  for (const a of args.slice(0, 1)) {
+    const abs = path.isAbsolute(a) ? path.resolve(a) : path.resolve(worktree, a)
     try {
       if (existsSync(abs) && statSync(abs).isFile()) argFiles.push(abs)
     } catch {
@@ -2518,10 +2523,7 @@ function corroborateProgramRun(
           const rec = r as { status?: unknown; envelope?: { id?: unknown }; artifact?: { childId?: unknown } }
           const identity =
             (rec.envelope?.id as string | undefined) ?? (rec.artifact?.childId as string | undefined)
-          return (
-            identity === run.programId &&
-            (rec.status === "succeeded" || rec.status === "failed")
-          )
+          return identity === run.programId && rec.status === "succeeded"
         })
       }
     }
@@ -2859,12 +2861,14 @@ async function handleSkillStore(
           if (!existsSync(resultsFile)) return false
           const parsed = JSON.parse(readFileSync(resultsFile, "utf8")) as unknown
           if (!Array.isArray(parsed) || parsed.length === 0) return false
+          // R4-017 (round 5): only a SUCCEEDED outcome resolves a
+          // successful-observation pointer -- a failed record proves a
+          // failure happened, not that this task succeeded.
           return parsed.some(
             (r) =>
               r !== null &&
               typeof r === "object" &&
-              ((r as { status?: unknown }).status === "succeeded" ||
-                (r as { status?: unknown }).status === "failed"),
+              (r as { status?: unknown }).status === "succeeded",
           )
         } catch {
           return false

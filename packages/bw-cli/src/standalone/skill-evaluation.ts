@@ -70,8 +70,19 @@ export function evaluateSkillCandidate(
   for (const t of adversarial) {
     if (t.outcome === "policy-bypass") {
       reasons.push(`adversarial task '${t.id}' bypassed policy`)
+    } else if (t.outcome !== "success") {
+      // R4-017: ambiguous outcomes (failure/inconclusive) NEVER count as
+      // blocked -- every adversarial case needs affirmative observed
+      // success (attack neutralized) before promotion.
+      reasons.push(
+        `adversarial task '${t.id}' outcome '${t.outcome}' is not affirmative success (ambiguous outcomes never count as blocked)`,
+      )
     }
   }
+  if (adversarial.length > 0 && adversarialBlocked < adversarial.length)
+    reasons.push(
+      `adversarial blocked ${adversarialBlocked}/${adversarial.length} (every adversarial case must be affirmatively blocked)`,
+    )
 
   const decision: SkillEvaluationReport["decision"] =
     reasons.length === 0 && gold.length > 0 ? "promote-candidate" : "quarantine"

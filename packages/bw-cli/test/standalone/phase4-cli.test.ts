@@ -660,6 +660,26 @@ test("BW-026/027/077/102: skill candidate lifecycle through the real CLI (propos
     ])
     assert.equal(promoted.code, 0, promoted.err)
 
+    // R4-016: load requires the trust gate even without --dir (the store
+    // dir is the default boundary). Approve the store dir explicitly --
+    // the genuine operator flow -- then load succeeds.
+    const unapprovedLoad = await runCli(f, ["skills", "load", "--id", "skill_newline-csv-cli"])
+    assert.notEqual(unapprovedLoad.code, 0)
+    assert.match(unapprovedLoad.err, /never approved|untrusted/)
+    const storeDir = path.join(f.home, "data", "phase4", "skills")
+    const approved = await runCli(f, [
+      "skills",
+      "approve",
+      "--dir",
+      storeDir,
+      "--name",
+      "newline-csv-cli",
+      "--kind",
+      "skill",
+      "--by",
+      "aldrin",
+    ])
+    assert.equal(approved.code, 0, approved.err)
     const loaded = await runCli(f, ["skills", "load", "--id", "skill_newline-csv-cli"])
     assert.equal(loaded.code, 0, loaded.err)
     assert.match(loaded.out, /Handle newline CSV fields/)

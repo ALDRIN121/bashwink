@@ -2597,23 +2597,23 @@ async function handleSkillStore(
       return 0
     }
     if (sub === "load") {
-      const loadDir = readFlag(args, "--dir")
+      // R4-016: the trust gate is MANDATORY at consumption. Omitting
+      // --dir defaults to the store directory itself (never a bypass):
+      // the loaded record's canonical source must be the approved dir.
+      const loadDir = readFlag(args, "--dir") ?? store.dir
       const capabilitiesRaw = readFlag(args, "--capabilities")
-      const loaded =
-        loadDir !== undefined
-          ? store.loadForUse(id, {
-              trustStore: toolTrust(ctx),
-              dir: path.resolve(ctx.cwd, loadDir),
-              ...(capabilitiesRaw !== undefined
-                ? {
-                    capabilities: capabilitiesRaw
-                      .split(",")
-                      .map((c) => c.trim())
-                      .filter(Boolean),
-                  }
-                : {}),
-            })
-          : store.loadForUse(id)
+      const loaded = store.loadForUse(id, {
+        trustStore: toolTrust(ctx),
+        dir: path.resolve(ctx.cwd, loadDir),
+        ...(capabilitiesRaw !== undefined
+          ? {
+              capabilities: capabilitiesRaw
+                .split(",")
+                .map((c) => c.trim())
+                .filter(Boolean),
+            }
+          : {}),
+      })
       io.write(`${loaded.content}`)
       io.write(
         `[skill ${id} digest=${loaded.digest.slice(0, 16)} trust=${loaded.trust} untrusted=true]\n`,

@@ -325,12 +325,18 @@ export class SkillCandidateStore {
       candidates: data.candidates.map((c) => {
         if (c.id !== id) return c
         found = true
+        // R4-017: deletion purges ALL usable content -- title,
+        // prerequisites, caveats and origin references included. A
+        // deleted record carries only its tombstone identity.
         const purgedProposal = {
           ...c.proposal,
           markdown: "",
           steps: [],
           objective: "",
-          title: c.proposal.title,
+          title: "",
+          prerequisites: [],
+          caveats: [],
+          originRuns: [],
         }
         const { evaluation: _purged, ...rest } = c
         void _purged

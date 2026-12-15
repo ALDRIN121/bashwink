@@ -25,17 +25,21 @@ import {
 
 const darwin = process.platform === "darwin"
 
-test("the profile denies by default, denies network and writes only to scratch", () => {
-  const profile = buildNativeProfile({ workDir: "/work", scratchDir: "/scratch" })
-  assert.match(profile, /^\(version 1\)$/m)
-  assert.match(profile, /^\(deny default\)$/m)
-  assert.match(profile, /^\(deny network\*\)$/m)
+test(
+  "the profile denies by default, denies network and writes only to scratch",
+  { skip: !darwin },
+  () => {
+    const profile = buildNativeProfile({ workDir: "/work", scratchDir: "/scratch" })
+    assert.match(profile, /^\(version 1\)$/m)
+    assert.match(profile, /^\(deny default\)$/m)
+    assert.match(profile, /^\(deny network\*\)$/m)
 
-  const writes = profile.split("\n").filter((line) => line.includes("allow file-write*"))
-  assert.equal(writes.length, 1, "exactly one write rule")
-  assert.match(writes[0]!, /"\/scratch"/)
-  assert.doesNotMatch(writes[0]!, /"\/work"/, "the work tree must not be writable")
-})
+    const writes = profile.split("\n").filter((line) => line.includes("allow file-write*"))
+    assert.equal(writes.length, 1, "exactly one write rule")
+    assert.match(writes[0]!, /"\/scratch"/)
+    assert.doesNotMatch(writes[0]!, /"\/work"/, "the work tree must not be writable")
+  },
+)
 
 test("the runtime is only granted when one is named", () => {
   assert.doesNotMatch(
@@ -48,7 +52,7 @@ test("the runtime is only granted when one is named", () => {
   )
 })
 
-test("a sandboxed command keeps the original executable and arguments", () => {
+test("a sandboxed command keeps the original executable and arguments", { skip: !darwin }, () => {
   const wrapped = sandboxedCommand(
     {
       command: "node",

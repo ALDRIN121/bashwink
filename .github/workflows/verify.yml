@@ -172,6 +172,12 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: ${{ env.BUN_VERSION }}
+      # The standalone criteria tests spawn `node --test`; pin Node 22 (the
+      # project's stated minimum) so Linux runners do not use a preinstalled
+      # older Node whose reporter output the proof parser misreads.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
       - name: Install
         run: bun install --frozen-lockfile
       - name: CLI unit and integration tests

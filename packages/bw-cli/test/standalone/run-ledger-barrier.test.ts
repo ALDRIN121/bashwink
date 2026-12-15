@@ -13,12 +13,13 @@ import { spawn } from "node:child_process"
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
-import { fileURLToPath } from "node:url"
+import { fileURLToPath, pathToFileURL } from "node:url"
 import test from "node:test"
 import { RunLedger } from "../../src/standalone/run-ledger.ts"
 
 const here = path.dirname(fileURLToPath(import.meta.url))
-const ledgerModule = path.resolve(here, "../../src/standalone/run-ledger.ts")
+// file URL: a raw Windows path is not a valid import specifier.
+const ledgerModule = pathToFileURL(path.resolve(here, "../../src/standalone/run-ledger.ts")).href
 
 function workerScript(): string {
   return `

@@ -47,10 +47,13 @@ const MEDIUM_RISK_PATTERNS: readonly RegExp[] = [
 ]
 
 export function requiredEvidenceTier(changedFiles: readonly string[]): EvidenceTier {
-  if (changedFiles.some((f) => HIGH_RISK_PATTERNS.some((p) => p.test(f)))) {
+  // Paths may arrive in native form (Windows backslashes): the risk
+  // patterns are POSIX-shaped, so compare on a normalized copy.
+  const normalized = changedFiles.map((f) => f.replace(/\\/g, "/"))
+  if (normalized.some((f) => HIGH_RISK_PATTERNS.some((p) => p.test(f)))) {
     return "independent-plus-confirmation"
   }
-  if (changedFiles.some((f) => MEDIUM_RISK_PATTERNS.some((p) => p.test(f)))) {
+  if (normalized.some((f) => MEDIUM_RISK_PATTERNS.some((p) => p.test(f)))) {
     return "independent"
   }
   return "self"

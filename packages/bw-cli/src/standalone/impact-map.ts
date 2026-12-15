@@ -28,6 +28,11 @@ export interface ImpactMapReport {
 
 const SKIP_DIRS = new Set(["node_modules", ".git", "dist", "build", ".next"])
 
+/** Report paths are POSIX-style on every platform (forward slashes). */
+function toPosix(rel: string): string {
+  return path.sep === "\\" ? rel.split(path.sep).join("/") : rel
+}
+
 function listSourceFiles(root: string): string[] {
   const out: string[] = []
   const walk = (dir: string): void => {
@@ -47,7 +52,7 @@ function listSourceFiles(root: string): string[] {
         continue
       }
       if (st.isDirectory()) walk(full)
-      else if (/\.[cm]?[jt]sx?$/.test(name)) out.push(path.relative(root, full))
+      else if (/\.[cm]?[jt]sx?$/.test(name)) out.push(toPosix(path.relative(root, full)))
     }
   }
   walk(root)
@@ -72,7 +77,7 @@ function resolveSpecifier(root: string, fromFile: string, spec: string): string 
   if (base.endsWith(".mjs")) candidates.push(base.slice(0, -4) + ".ts")
   for (const candidate of candidates) {
     if (existsSync(candidate) && statSync(candidate).isFile()) {
-      return path.relative(root, candidate)
+      return toPosix(path.relative(root, candidate))
     }
   }
   return undefined
@@ -85,6 +90,8 @@ const IMPORT_PATTERNS: readonly RegExp[] = [
 ]
 
 export function buildImpactMap(root: string, changedFiles: readonly string[]): ImpactMapReport {
+  // Caller-supplied paths normalize the same way as scanned ones.
+  const changedList = changedFiles.map((c) => toPosix(c))
   const files = listSourceFiles(root)
   const fileSet = new Set(files)
   const edges = new Map<string, Set<string>>() // file -> its dependencies
@@ -122,7 +129,7 @@ export function buildImpactMap(root: string, changedFiles: readonly string[]): I
   const isTest = (f: string): boolean => /\.(?:test|spec)\.[cm]?[jt]sx?$/.test(f)
 
   const entries: ImpactEntry[] = []
-  for (const changed of changedFiles) {
+  for (const changed of changedList) {
     // Reverse-reachable set: everything that transitively depends on `changed`.
     const dependents = new Set<string>()
     const queue: string[] = [changed]
@@ -146,7 +153,7 @@ export function buildImpactMap(root: string, changedFiles: readonly string[]): I
 
   const uncertainFiles = [...uncertain].sort()
   return {
-    changed: [...changedFiles],
+    changed: [...changedList],
     entries,
     uncertainFiles,
     note:

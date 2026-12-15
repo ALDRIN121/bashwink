@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import test from "node:test"
+import { fileURLToPath, pathToFileURL } from "node:url"
 import {
   MessageBoard,
   allocateWorktree,
@@ -371,8 +372,12 @@ test("BW-037: conflicting child branches are reported, never force-merged", asyn
     assert.equal(integration.conflicts.length, 1)
     // The integrated tree still has the first branch's content — no silent overwrite.
     const { readFileSync } = await import("node:fs")
+    // Normalize line endings: Git for Windows may check the file out as CRLF.
     assert.equal(
-      readFileSync(path.join(integration.worktree, "src", "value.cjs"), "utf8"),
+      readFileSync(path.join(integration.worktree, "src", "value.cjs"), "utf8").replace(
+        /\r\n/g,
+        "\n",
+      ),
       "module.exports = 1\n",
     )
     releaseWorktree({
@@ -507,13 +512,15 @@ test("BW-035: a fast child does not pin the scheduler for its whole timeout budg
     // timer — it pins the *process* event loop, not the await. Measure process exit in a
     // subprocess whose only work is one instant child with a 60s budget: a correct
     // scheduler exits in ~1s; the uncleared-timer defect holds it for the full minute.
+    // file URL: a raw Windows path (`D:\...`) is not a valid import specifier.
+    const coordinatorUrl = pathToFileURL(
+      path.join(
+        path.dirname(fileURLToPath(import.meta.url)),
+        "../../src/standalone/coordinator.ts",
+      ),
+    ).href
     const script = `
-      const { scheduleChildren } = await import(${JSON.stringify(
-        path.join(
-          path.dirname(new URL(import.meta.url).pathname),
-          "../../src/standalone/coordinator.ts",
-        ),
-      )});
+      const { scheduleChildren } = await import(${JSON.stringify(coordinatorUrl)});
       const parent = { tools: ["read_file", "run_command"], writablePaths: ["."], readablePaths: ["."], network: false, credentials: [], budget: { maxRequests: 100, maxTokens: 200000, maxSteps: 100, timeoutMs: 60000 }, model: "test-model" };
       const env = { id: "fast-child", goal: "g", mode: "read", readablePaths: ["."], writablePaths: [], testChecks: ["true"], model: "test-model", budget: { maxRequests: 20, maxTokens: 50000, maxSteps: 50, timeoutMs: 60000 }, tools: ["read_file", "run_command"], network: false, credentials: [], cancellable: true, depth: 0 };
       const results = await scheduleChildren([env], parent, { executor: async () => ({ childId: "fast-child", changedPaths: [], patchId: null, commitId: null, testExitCode: 0, checkRecords: [{ check: "true", exitCode: 0 }], knownRisks: [], claim: "done", requestsUsed: 1, tokensUsed: 1, stepsUsed: 1, costUsd: 0 }) });

@@ -649,15 +649,11 @@ export async function scheduleChildren(
         const controller = new AbortController()
         inFlightControllers.set(envelope.id, controller)
         let timer: ReturnType<typeof setTimeout> | undefined
-        // BW-100 wakeup loop: when a board post mentions this child, abort its
-        // signal so a waiting executor wakes instead of polling. Event-driven
-        // via MessageBoard.onPost; unsubscribed when the child settles.
-        let stopWakeup: (() => void) | undefined
-        if (options.board !== undefined) {
-          stopWakeup = options.board.onPost((post) => {
-            if (post.mentions.includes(envelope.id)) controller.abort()
-          })
-        }
+        // R4-014: mentions NEVER abort active work. The scheduler used to
+        // abort a child's signal on any mention, killing productive
+        // children mid-command. Wakeups are now targeted waits
+        // (MessageBoard.waitForMention) that executors opt into; the
+        // child signal is reserved for timeout + operator cancel.
         const timed = new Promise<never>((_resolve, reject) => {
           timer = setTimeout(() => {
             controller.abort()
@@ -681,7 +677,6 @@ export async function scheduleChildren(
           timed,
         ]).finally(() => {
           if (timer !== undefined) clearTimeout(timer)
-          stopWakeup?.()
         })
         // BW-097: settle from the artifact's measured usage. Settlement is
         // idempotent in the ledger, so a retried settle cannot double-count.
@@ -945,6 +940,32 @@ export interface BoardPost {
   readonly at: string
 }
 
+/**
+ * R4-014: canonical persisted board record. ONE shape on disk and in
+ * memory -- runId is persisted, so a reload/save round trip compares
+ * identical records (the old shape mismatch made every second post
+ * report a false conflict).
+ */
+export interface PersistedBoard {
+  readonly version: 1
+  readonly runId: string
+  readonly members: readonly string[]
+  readonly posts: readonly BoardPost[]
+}
+
+export function boardPostEqual(a: BoardPost, b: BoardPost): boolean {
+  return (
+    a.id === b.id &&
+    a.runId === b.runId &&
+    a.sender === b.sender &&
+    a.text === b.text &&
+    a.seq === b.seq &&
+    a.at === b.at &&
+    a.mentions.length === b.mentions.length &&
+    a.mentions.every((m, i) => m === b.mentions[i])
+  )
+}
+
 export class MessageBoard {
   private readonly posts: BoardPost[] = []
   private readonly byId = new Map<string, BoardPost>()
@@ -978,7 +999,23 @@ export class MessageBoard {
     readonly seq?: number
   }): BoardPost {
     const existing = this.byId.get(input.id)
-    if (existing) return existing
+    if (existing) {
+      // R4-014: id reuse with DIFFERENT content is a conflict, never a
+      // silent idempotent return. Identical replay (restart dedupe) is.
+      const mentions = input.mentions ?? []
+      const identical =
+        existing.sender === input.sender &&
+        existing.text === input.text &&
+        existing.mentions.length === mentions.length &&
+        existing.mentions.every((m, i) => m === mentions[i]) &&
+        (input.seq === undefined || input.seq === existing.seq) &&
+        (input.at === undefined || input.at === existing.at)
+      if (!identical)
+        throw new Error(
+          `board post id '${input.id}' already exists with different content (conflicting reuse refused)`,
+        )
+      return existing
+    }
     if (!this.members.has(input.sender))
       throw new Error(
         `unknown sender '${input.sender}' is not a board member (forged authority rejected)`,
@@ -1021,6 +1058,47 @@ export class MessageBoard {
   /** Posts mentioning `recipient` after `afterSeq` — the targeted wakeup source. */
   wakeupsFor(recipient: string, afterSeq = 0): BoardPost[] {
     return this.posts.filter((p) => p.seq > afterSeq && p.mentions.includes(recipient))
+  }
+
+  /**
+   * R4-014: targeted wait. Resolves with the first post mentioning
+   * `recipient` after `afterSeq` (already-present posts resolve
+   * immediately). This is a WAKE, never a cancel: the waiting child's
+   * signal stays untouched, and unrelated mentions never resolve it.
+   * Each waiter resolves exactly once; `signal` abort rejects.
+   */
+  waitForMention(
+    recipient: string,
+    afterSeq = 0,
+    signal?: AbortSignal,
+  ): Promise<BoardPost> {
+    return new Promise<BoardPost>((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(new Error("board wait cancelled"))
+        return
+      }
+      const existing = this.wakeupsFor(recipient, afterSeq)[0]
+      if (existing !== undefined) {
+        resolve(existing)
+        return
+      }
+      const onPost = (post: BoardPost): void => {
+        if (post.seq > afterSeq && post.mentions.includes(recipient)) {
+          cleanup()
+          resolve(post)
+        }
+      }
+      const onAbort = (): void => {
+        cleanup()
+        reject(new Error("board wait cancelled"))
+      }
+      const cleanup = (): void => {
+        this.waiters.delete(onPost)
+        signal?.removeEventListener("abort", onAbort)
+      }
+      this.waiters.add(onPost)
+      signal?.addEventListener("abort", onAbort, { once: true })
+    })
   }
 
   all(): readonly BoardPost[] {

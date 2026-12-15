@@ -36,7 +36,7 @@
  */
 
 import { spawnSync } from "node:child_process"
-import { createHash } from "node:crypto"
+import { createHash, randomBytes } from "node:crypto"
 import { constants as fsConstants } from "node:fs"
 import {
   accessSync,
@@ -50,7 +50,9 @@ import {
 import path from "node:path"
 import {
   MessageBoard,
+  boardPostEqual,
   type BoardPost,
+  type PersistedBoard,
   allocateWorktree,
   integrateChildren,
   patchDigest,
@@ -87,6 +89,7 @@ import {
   type SharedBudget,
 } from "./phase4-support.ts"
 import { RunLedger } from "./run-ledger.ts"
+import { sanitizeSecretText } from "./security.ts"
 import { SkillCandidateStore } from "./skill-store.ts"
 import { ToolTrustStore } from "./tool-trust.ts"
 import { planDelegation, runDelegated } from "./delegation.ts"
@@ -1015,17 +1018,14 @@ async function handleTeamWorktree(
 function loadBoard(ctx: Phase4CliContext, runId: string, members: readonly string[]): MessageBoard {
   const file = path.join(phase4Dir(ctx.dataDir, runId), "board.json")
   if (!existsSync(file)) return new MessageBoard(runId, new Set(members))
-  const data = readJsonFile(file) as {
-    members: readonly string[]
-    posts: readonly {
-      id: string
-      sender: string
-      text: string
-      mentions: readonly string[]
-      seq?: number
-      at?: string
-    }[]
-  }
+  const data = readJsonFile(file) as PersistedBoard
+  // R4-014: canonical run-bound record -- a board persisted for another
+  // run (or a legacy shape without runId) refuses instead of silently
+  // rebasing onto this run's identity.
+  if (data.version !== 1 || data.runId !== runId)
+    throw new Error(
+      `persisted board at ${file} does not belong to run '${runId}' (refusing to load a foreign/legacy board)`,
+    )
   const board = new MessageBoard(runId, new Set(data.members))
   for (const p of data.posts)
     board.post({
@@ -1033,9 +1033,10 @@ function loadBoard(ctx: Phase4CliContext, runId: string, members: readonly strin
       sender: p.sender,
       text: p.text,
       mentions: p.mentions,
-      ...(p.at !== undefined ? { at: p.at } : {}),
-      ...(p.seq !== undefined ? { seq: p.seq } : {}),
+      at: p.at,
+      seq: p.seq,
     })
+  void members
   return board
 }
 
@@ -1052,12 +1053,16 @@ function saveBoard(
   const file = path.join(phase4Dir(ctx.dataDir, runId), "board.json")
   const byId = new Map<string, BoardPost>()
   if (existsSync(file)) {
-    const disk = readJsonFile(file) as { posts?: readonly BoardPost[] }
+    const disk = readJsonFile(file) as PersistedBoard
+    if (disk.version !== 1 || disk.runId !== runId)
+      throw new Error(`persisted board at ${file} does not belong to run '${runId}'`)
     for (const p of disk.posts ?? []) byId.set(p.id, p)
   }
   for (const p of board.all()) {
     const existing = byId.get(p.id)
-    if (existing !== undefined && JSON.stringify(existing) !== JSON.stringify(p))
+    // R4-014: field-wise canonical comparison (never JSON.stringify over
+    // differently-shaped records -- that false-conflicted every reload).
+    if (existing !== undefined && !boardPostEqual(existing, p))
       throw new Error(
         `board post '${p.id}' conflicts with the persisted copy (refusing to overwrite)`,
       )
@@ -1069,17 +1074,15 @@ function saveBoard(
     if (merged[i]!.seq !== i + 1)
       throw new Error(`board sequence corrupted after merge at index ${i} (seq ${merged[i]!.seq})`)
   }
-  writeJsonFile(file, {
-    members,
-    posts: merged.map((p) => ({
-      id: p.id,
-      sender: p.sender,
-      text: p.text,
-      mentions: p.mentions,
-      seq: p.seq,
-      at: p.at,
-    })),
-  })
+  // R4-014: canonical record INCLUDING runId; text is redacted at the
+  // persistence boundary so synthetic secrets never reach disk verbatim.
+  const record: PersistedBoard = {
+    version: 1,
+    runId,
+    members: [...members],
+    posts: merged.map((p) => ({ ...p, text: sanitizeSecretText(p.text) })),
+  }
+  writeJsonFile(file, record)
 }
 
 /**
@@ -1103,10 +1106,9 @@ function ensureBoardTokens(
   }
   const tokens = new Map<string, string>()
   for (const m of members)
-    tokens.set(
-      m,
-      `tok-${createHash("sha256").update(`${runId}:${m}:${Date.now()}`).digest("hex").slice(0, 32)}`,
-    )
+    // R4-014: isolated random bearer token per actor+run (never derived
+    // from guessable timestamp/identity material).
+    tokens.set(m, `tok-${randomBytes(24).toString("hex")}`)
   mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
   writeFileSync(file, `${JSON.stringify({ tokens: Object.fromEntries(tokens) }, null, 2)}\n`, {
     mode: 0o600,

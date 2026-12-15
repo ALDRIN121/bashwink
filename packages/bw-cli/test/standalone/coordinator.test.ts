@@ -377,10 +377,10 @@ test("BW-034: duplicate worktree allocation for one child refuses", () => {
   }
 })
 
-test("BW-100: board rejects forged senders, dedupes posts, targets wakeups", () => {
+test("BW-100: board rejects forged senders, dedupes posts, targets wakeups", async () => {
   const board = new MessageBoard("run-1", new Set(["coord", "child-a", "child-b"]))
   const first = board.post({ id: "p1", sender: "child-a", text: "question?", mentions: ["coord"] })
-  const duplicate = board.post({ id: "p1", sender: "child-a", text: "question?" })
+  const duplicate = board.post({ id: "p1", sender: "child-a", text: "question?", mentions: ["coord"] })
   assert.equal(duplicate.seq, first.seq)
   assert.equal(board.all().length, 1)
   assert.throws(() => board.post({ id: "p2", sender: "mallory", text: "hi" }), /forged authority/)
@@ -399,6 +399,16 @@ test("BW-100: board rejects forged senders, dedupes posts, targets wakeups", () 
     ["p1"],
   )
   assert.deepEqual(board.wakeupsFor("child-b"), [])
+  // R4-014: reusing an id with different content refuses instead of silently returning the first post.
+  assert.throws(
+    () => board.post({ id: "p1", sender: "child-a", text: "different" }),
+    /conflicting reuse refused/,
+  )
+  // R4-014: a targeted wait resolves on a mention and never on unrelated traffic.
+  const pending = board.waitForMention("child-b", 2)
+  board.post({ id: "p6", sender: "coord", text: "for a", mentions: ["child-a"] })
+  board.post({ id: "p7", sender: "coord", text: "for b", mentions: ["child-b"] })
+  assert.equal((await pending).id, "p7")
 })
 
 test("BW-033: an unknown child mode is rejected by envelope validation, not treated as read", () => {

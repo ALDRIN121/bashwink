@@ -887,7 +887,18 @@ export class RunLedger {
         throw new Error(
           `actor '${link.actorId}' evidence head mismatch: index links head=${link.head.slice(0, 12)}… seq=${link.seq}, file has head=${result.head.slice(0, 12)}… seq=${result.entries}`,
         )
-      if (link.sessionID !== undefined && result.entries > 0) {
+      // R4-004 (round 3): session binding is REQUIRED for every finalized
+      // link. Removing the optional binding must never suppress checks --
+      // an unbound link compared against the ledger's own runId refuses.
+      if (link.sessionID === undefined)
+        throw new Error(
+          `actor '${link.actorId}' evidence link has no session binding (unbound links refused)`,
+        )
+      if (link.sessionID !== this.runId)
+        throw new Error(
+          `actor '${link.actorId}' evidence link bound to session '${link.sessionID}', not this ledger's run '${this.runId}' (foreign binding refused)`,
+        )
+      if (result.entries > 0) {
         const text = readFileSync(link.evidenceFile, "utf8")
         for (const line of text.split("\n")) {
           if (line.trim().length === 0) continue

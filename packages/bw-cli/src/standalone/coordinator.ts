@@ -657,8 +657,23 @@ export async function scheduleChildren(
         : options.ledger.reserve({
             actorId: envelope.id,
             callId,
+            // R4-003 (round 3): the action identity binds the FULL effect --
+            // goal, scopes, checks, executor surface and pinned base --
+            // not just id/mode/model/tools/budget.
             actionDigest: patchDigest(
-              JSON.stringify([envelope.id, envelope.mode, envelope.model, envelope.tools, envelope.budget]),
+              JSON.stringify([
+                envelope.id,
+                envelope.mode,
+                envelope.goal,
+                envelope.model,
+                envelope.tools,
+                envelope.readablePaths,
+                envelope.writablePaths,
+                envelope.testChecks,
+                envelope.budget,
+                options.repoDir ?? null,
+                pinnedBase ?? null,
+              ]),
             ),
             amount: {
               requests: envelope.budget.maxRequests,
@@ -743,7 +758,19 @@ export async function scheduleChildren(
           const claim = options.ledger.claimDispatch(
             reservationCallId,
             patchDigest(
-              JSON.stringify([envelope.id, envelope.mode, envelope.model, envelope.tools, envelope.budget]),
+              JSON.stringify([
+                envelope.id,
+                envelope.mode,
+                envelope.goal,
+                envelope.model,
+                envelope.tools,
+                envelope.readablePaths,
+                envelope.writablePaths,
+                envelope.testChecks,
+                envelope.budget,
+                options.repoDir ?? null,
+                pinnedBase ?? null,
+              ]),
             ),
           )
           if (!claim.ok)

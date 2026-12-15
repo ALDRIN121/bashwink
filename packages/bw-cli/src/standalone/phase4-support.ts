@@ -19,7 +19,7 @@ import { createHash } from "node:crypto"
 import { spawnSync } from "node:child_process"
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
-import { probeNativeBackend, type NativeCheck, type NativeEvidence } from "./native-backend.ts"
+import { probeNativeBackend, disposeProbePolicy, type NativeCheck, type NativeEvidence } from "./native-backend.ts"
 import type { StandaloneConfig } from "./types.ts"
 import { createProbeScratch } from "./native-backend.ts"
 
@@ -57,12 +57,14 @@ export async function runSandboxNetworkCredentialSuite(options: {
   readonly runtimePath?: string
 }): Promise<SandboxSuiteReport> {
   const scratch = createProbeScratch("bw-sandbox-suite-")
+  let evidenceRef: NativeEvidence | undefined
   try {
     const evidence: NativeEvidence = await probeNativeBackend({
       workDir: scratch.workDir,
       scratchDir: scratch.scratchDir,
       ...(options.runtimePath !== undefined ? { runtimePath: options.runtimePath } : {}),
     })
+    evidenceRef = evidence
     const byId = new Map(evidence.checks.map((c) => [c.id, c] as const))
     const named: readonly (readonly [string, string])[] = [
       ["network-denied", "loopback-connect-denied"],
@@ -92,6 +94,7 @@ export async function runSandboxNetworkCredentialSuite(options: {
       networkAndCredentialSafe: checks.filter((c) => netCredIds.includes(c.id)).every((c) => c.ok),
     }
   } finally {
+    if (evidenceRef !== undefined) disposeProbePolicy(evidenceRef)
     scratch.dispose()
   }
 }

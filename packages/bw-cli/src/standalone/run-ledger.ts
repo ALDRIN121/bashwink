@@ -33,7 +33,6 @@ import {
   readFileSync,
   renameSync,
   rmSync,
-  statSync,
   writeSync,
 } from "node:fs"
 import path from "node:path"
@@ -61,6 +60,14 @@ export interface ReservationRecord {
   readonly actorId: string
   readonly reserved: ReservationAmount
   readonly state: ReservationState
+  /**
+   * R4-003: digest over the exact action bytes (actor + amount + call intent).
+   * A replay under the same call id with different action content refuses --
+   * matching actor/amount alone never legitimizes changed bytes.
+   */
+  readonly actionDigest?: string
+  /** R4-003: exclusive first-dispatch transition has been claimed. */
+  readonly dispatchedAt?: string
   readonly settledActual?: ReservationAmount
   readonly createdAt: string
   readonly settledAt?: string
@@ -237,57 +244,83 @@ export class RunLedger {
     return `${RunLedger.indexPath(this.dir)}.lock`
   }
 
+  private lockToken: string | null = null
+
+  /**
+   * R4-002: ownership-safe lock. The holder writes a random token; recovery
+   * (a lock whose owner pid is dead) is the ONLY takeover path -- never age.
+   * Release removes the file ONLY if its token still matches ours, so a
+   * successor's lock can never be deleted by a slow predecessor.
+   */
   private acquireLock(): void {
     const lock = this.lockPath()
     const deadline = Date.now() + 10_000
+    const token = `${process.pid}:${Date.now()}:${Math.random().toString(36).slice(2, 10)}`
     for (;;) {
       try {
         const fd = openSync(lock, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600)
         try {
-          writeSync(fd, `${process.pid}\n`, null, "utf8")
+          writeSync(fd, `${token}\n`, null, "utf8")
           fsyncSync(fd)
         } finally {
           closeSync(fd)
         }
+        this.lockToken = token
         return
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error
-        // Stale takeover ONLY on a positively observed old lock. A stat error
-        // (lock vanished mid-check) must never delete a live holder's lock —
-        // that would let two transactions interleave.
-        let stale = false
+        // Takeover only when the owner is positively dead (pid not alive).
+        // A live-but-slow owner is waited on, never evicted.
+        let ownerDead = false
         try {
-          stale = Date.now() - statSync(lock).mtimeMs > 30_000
-        } catch {
-          stale = false
-        }
-        if (stale) {
-          rmSync(lock, { force: true })
+          const owner = readFileSync(lock, "utf8").trim().split(":")[0]
+          const pid = Number(owner)
+          if (Number.isSafeInteger(pid) && pid > 0) {
+            try { process.kill(pid, 0) } catch { ownerDead = true }
+          }
+        } catch { ownerDead = true }
+        if (ownerDead) {
+          // Re-read: only remove if the dead owner's token is still there
+          // (a successor may have just taken over).
+          try {
+            const still = readFileSync(lock, "utf8").trim()
+            const pid2 = Number(still.split(":")[0])
+            let dead2 = false
+            try { process.kill(pid2, 0) } catch { dead2 = true }
+            if (dead2) rmSync(lock, { force: true })
+          } catch { /* vanished; loop retries create */ }
           continue
         }
         if (Date.now() > deadline) throw new Error(`run ledger lock timeout: ${lock}`)
         const end = Date.now() + 5
-        while (Date.now() < end) {
-          /* spin-wait 5ms slices; the holder's transaction is short */
-        }
+        while (Date.now() < end) { /* spin-wait 5ms slices */ }
       }
     }
   }
 
   private releaseLock(): void {
-    try {
-      rmSync(this.lockPath(), { force: true })
-    } catch {
-      /* lock already gone */
+    // R4-002: remove only OUR lock (token match). A successor's lock
+    // occupying the path is never deleted.
+    if (this.lockToken !== null) {
+      try {
+        const current = readFileSync(this.lockPath(), "utf8").trim()
+        if (current === this.lockToken) rmSync(this.lockPath(), { force: true })
+      } catch { /* already gone */ }
+      this.lockToken = null
     }
   }
 
   private reloadFromDisk(): void {
+    // R4-002: a missing/mismatched/malformed authoritative index refuses --
+    // cached state is never silently retained under a mutation.
     const file = RunLedger.indexPath(this.dir)
-    if (!existsSync(file)) return
-    const index = JSON.parse(readFileSync(file, "utf8")) as RunLedgerIndex
-    if (index.version !== 1)
-      throw new Error(`unsupported run-ledger version ${String(index.version)}`)
+    if (!existsSync(file)) throw new Error(`run ledger index missing during transaction: ${file}`)
+    let index: RunLedgerIndex
+    try { index = JSON.parse(readFileSync(file, "utf8")) as RunLedgerIndex } catch (e) {
+      throw new Error(`run ledger index malformed at ${file}: ${e instanceof Error ? e.message : String(e)}`)
+    }
+    if (index.version !== 1 || index.runId !== this.runId)
+      throw new Error(`run ledger index mismatch at ${file} (version=${String(index.version)}, runId=${String(index.runId)}, expected runId=${this.runId})`)
     this.index = index
   }
 
@@ -302,15 +335,20 @@ export class RunLedger {
       closeSync(fd)
     }
     renameSync(tmp, RunLedger.indexPath(this.dir))
+    try { const dfd = openSync(this.dir, "r"); try { fsyncSync(dfd) } finally { closeSync(dfd) } } catch { /* dir fsync unsupported */ }
   }
 
   private mutate(fn: (index: RunLedgerIndex) => RunLedgerIndex): void {
     this.acquireLock()
     try {
       this.reloadFromDisk()
-      const next = fn(this.index)
-      this.index = { ...next, updatedAt: this.now().toISOString() }
-      this.persist()
+      const next = { ...fn(this.index), updatedAt: this.now().toISOString() }
+      // R4-002: publish to disk FIRST (tmp+fsync+rename); only a durably
+      // persisted state becomes the cache. A failed persist leaves the
+      // previous cache intact and the mutation visibly failed.
+      const prev = this.index
+      this.index = next
+      try { this.persist() } catch (e) { this.index = prev; throw e }
     } finally {
       this.releaseLock()
     }
@@ -340,6 +378,8 @@ export class RunLedger {
     readonly actorId: string
     readonly callId: string
     readonly amount: ReservationAmount
+    /** R4-003: digest of the exact action bytes this reservation authorizes. */
+    readonly actionDigest?: string
   }): ReserveResult {
     if (!idSafe.test(input.actorId))
       return { ok: false, reason: `invalid actor id '${input.actorId}'` }
@@ -351,25 +391,33 @@ export class RunLedger {
     this.mutate((index) => {
       const existing = index.reservations[input.callId]
       if (existing !== undefined) {
-        if (!sameAmount(existing.reserved, input.amount) || existing.actorId !== input.actorId) {
+        const digestMismatch =
+          existing.actionDigest !== undefined &&
+          input.actionDigest !== undefined &&
+          existing.actionDigest !== input.actionDigest
+        if (
+          !sameAmount(existing.reserved, input.amount) ||
+          existing.actorId !== input.actorId ||
+          digestMismatch
+        ) {
           result = {
             ok: false,
-            reason: `call id '${input.callId}' already reserved under a different amount or actor (replay refused)`,
+            reason: `call id '${input.callId}' already reserved under a different action (actor/amount/digest mismatch; replay refused)`,
           }
           return index
         }
-        // Idempotent lookup — state decides dispatchability. Only a still-
-        // pending reservation may be (re)dispatched by this caller; terminal
-        // states mean the effect already happened (or was released).
+        // R4-003: lookup NEVER grants dispatch. A bare reserve on an
+        // existing record reports alreadyDispatched=true (pending included):
+        // first dispatch requires claimDispatch(). Only claimDispatch's
+        // exclusive transition may authorize the effect, exactly once.
         result = {
-          ok: existing.state === "pending",
+          ok: false,
           reservation: existing,
-          alreadyDispatched: existing.state !== "pending",
-          ...(existing.state !== "pending"
-            ? {
-                reason: `reservation '${input.callId}' is '${existing.state}' — effect already dispatched; reconcile, do not re-dispatch`,
-              }
-            : {}),
+          alreadyDispatched: true,
+          reason:
+            existing.state === "pending"
+              ? `reservation '${input.callId}' already exists pending undispatched — call claimDispatch() for the exclusive first-dispatch transition`
+              : `reservation '${input.callId}' is '${existing.state}' — effect already dispatched; reconcile, do not re-dispatch`,
         }
         return index
       }
@@ -402,6 +450,7 @@ export class RunLedger {
         actorId: input.actorId,
         reserved: { ...input.amount },
         state: "pending",
+        ...(input.actionDigest !== undefined ? { actionDigest: input.actionDigest } : {}),
         createdAt: this.now().toISOString(),
       }
       result = { ok: true, reservation: record, alreadyDispatched: false }
@@ -492,6 +541,62 @@ export class RunLedger {
       return { ...index, reservations: { ...index.reservations, [callId]: updated } }
     })
     return result
+  }
+
+  /**
+   * R4-003: exclusive first-dispatch transition. Exactly one caller wins;
+   * every later claim (any process, after any crash) is refused with
+   * alreadyDispatched=true so the caller reconciles instead of re-running
+   * the effect. The winner persists dispatchedAt BEFORE the effect runs.
+   */
+  claimDispatch(callId: string, actionDigest?: string): ReserveResult {
+    let result: ReserveResult = { ok: false, reason: "uninitialized" }
+    this.mutate((index) => {
+      const existing = index.reservations[callId]
+      if (existing === undefined) {
+        result = { ok: false, reason: `unknown reservation '${callId}'` }
+        return index
+      }
+      if (
+        actionDigest !== undefined &&
+        existing.actionDigest !== undefined &&
+        actionDigest !== existing.actionDigest
+      ) {
+        result = { ok: false, alreadyDispatched: true, reason: `call id '${callId}' action digest mismatch — changed action bytes refused` }
+        return index
+      }
+      if (existing.dispatchedAt !== undefined || existing.state !== "pending") {
+        result = {
+          ok: false,
+          alreadyDispatched: true,
+          reservation: existing,
+          reason: `reservation '${callId}' already dispatched (state='${existing.state}') — reconcile, do not re-dispatch`,
+        }
+        return index
+      }
+      const claimed: ReservationRecord = { ...existing, dispatchedAt: this.now().toISOString() }
+      result = { ok: true, reservation: claimed, alreadyDispatched: false }
+      return { ...index, reservations: { ...index.reservations, [callId]: claimed } }
+    })
+    return result
+  }
+
+  /**
+   * R4-003: reconciler view -- pending reservations that were DISPATCHED but
+   * never settled are the crash-after-effect set. They keep their holds
+   * until an operator/executor reconciles them (settle with measured usage,
+   * or markUncertain); they are never silently freed or re-dispatched.
+   */
+  undispatched(): readonly ReservationRecord[] {
+    return Object.values(this.index.reservations).filter(
+      (r) => r.state === "pending" && r.dispatchedAt === undefined,
+    )
+  }
+
+  dispatchedUnsettled(): readonly ReservationRecord[] {
+    return Object.values(this.index.reservations).filter(
+      (r) => r.state === "pending" && r.dispatchedAt !== undefined,
+    )
   }
 
   /**

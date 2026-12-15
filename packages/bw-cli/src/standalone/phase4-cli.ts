@@ -37,7 +37,16 @@
 
 import { spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
+import { constants as fsConstants } from "node:fs"
+import {
+  accessSync,
+  statSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from "node:fs"
 import path from "node:path"
 import {
   MessageBoard,
@@ -55,6 +64,10 @@ import {
   type ParentGrant,
 } from "./coordinator.ts"
 import { executeCodeIsolated, nodeBinaryPath } from "./execute-code.ts"
+import {
+  NativeBackendUnavailable,
+  runConfinedCommand,
+} from "./native-backend.ts"
 import {
   HypothesisLedger,
   TeamConsole,
@@ -157,12 +170,76 @@ function defaultParentGrant(config?: StandaloneConfig): ParentGrant {
 }
 
 /**
+ * R4-001: complete-schema validation for spec-supplied grants/envelopes.
+ * A malformed half-object never reaches subset logic -- every field the
+ * authority intersection reads is checked for shape first (arrays of
+ * strings, boolean network/cancellable, finite positive-integer budgets,
+ * model string). Problems collect; the caller refuses before any spawn.
+ */
+function grantSchemaProblems(label: string, raw: unknown): string[] {
+  const problems: string[] = []
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw))
+    return [`${label} must be a JSON object`]
+  const g = raw as Record<string, unknown>
+  const strArray = (field: string): void => {
+    const v = g[field]
+    if (!Array.isArray(v) || v.some((x) => typeof x !== "string" || (x as string).length === 0))
+      problems.push(`${label} ${field} must be an array of non-empty strings`)
+  }
+  strArray("tools"); strArray("writablePaths"); strArray("readablePaths"); strArray("credentials")
+  if (typeof g["network"] !== "boolean") problems.push(`${label} network must be a boolean`)
+  if (typeof g["model"] !== "string" || (g["model"] as string).length === 0)
+    problems.push(`${label} model must be a non-empty string`)
+  const b = g["budget"] as Record<string, unknown> | undefined
+  if (b === null || typeof b !== "object" || Array.isArray(b)) {
+    problems.push(`${label} budget is required`)
+  } else {
+    for (const f of ["maxRequests", "maxTokens", "maxSteps", "timeoutMs"]) {
+      const v = b[f]
+      if (typeof v !== "number" || !Number.isSafeInteger(v) || (v as number) <= 0)
+        problems.push(`${label} budget ${f} must be a positive integer`)
+    }
+    if (b["maxCostUsd"] !== undefined) {
+      const v = b["maxCostUsd"]
+      if (typeof v !== "number" || !Number.isFinite(v) || (v as number) < 0)
+        problems.push(`${label} budget maxCostUsd must be finite and non-negative`)
+    }
+  }
+  return problems
+}
+
+function envelopeSchemaProblems(raw: unknown): string[] {
+  const problems: string[] = []
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw))
+    return ["envelope must be a JSON object"]
+  const e = raw as Record<string, unknown>
+  if (typeof e["id"] !== "string" || (e["id"] as string).length === 0) problems.push("envelope id is required")
+  if (typeof e["goal"] !== "string" || (e["goal"] as string).trim().length === 0) problems.push("envelope goal is required")
+  if (e["mode"] !== "read" && e["mode"] !== "write") problems.push(`child mode '${String(e["mode"])}' must be 'write' or 'read'`)
+  for (const f of ["tools", "readablePaths", "writablePaths", "credentials", "testChecks"]) {
+    const v = e[f]
+    if (!Array.isArray(v) || v.some((x) => typeof x !== "string")) problems.push(`envelope ${f} must be an array of strings`)
+  }
+  if (typeof e["model"] !== "string" || (e["model"] as string).length === 0) problems.push("envelope model is required")
+  if (typeof e["network"] !== "boolean") problems.push("envelope network must be a boolean")
+  if (typeof e["cancellable"] !== "boolean") problems.push("envelope cancellable must be a boolean")
+  if (!Number.isSafeInteger(e["depth"]) || (e["depth"] as number) !== 0)
+    problems.push(`envelope depth must be exactly 0 (got ${String(e["depth"])})`)
+  problems.push(...grantSchemaProblems("envelope", { tools: e["tools"], writablePaths: e["writablePaths"], readablePaths: e["readablePaths"], credentials: e["credentials"], network: e["network"], model: e["model"], budget: e["budget"] }).filter((x) => !x.startsWith("envelope tools") && !x.startsWith("envelope writablePaths") && !x.startsWith("envelope readablePaths") && !x.startsWith("envelope credentials") && !x.startsWith("envelope network") && !x.startsWith("envelope model")))
+  return problems
+}
+
+/**
  * R4-001: intersect a spec-supplied parent with trusted runtime authority.
  * The spec may only NARROW (fewer tools, tighter paths/budgets); any
  * widening dimension refuses the whole run before any spawn.
  */
 function intersectParent(trusted: ParentGrant, specParent: ParentGrant | undefined): ParentGrant {
   if (specParent === undefined) return trusted
+  // R4-001: schema first -- a malformed half-object never reaches subset logic.
+  const schema = grantSchemaProblems("spec parent", specParent)
+  if (schema.length > 0)
+    throw new Error(`spec parent authority refused (malformed): ${schema.join("; ")}`)
   const problems: string[] = []
   for (const tool of specParent.tools)
     if (!trusted.tools.includes(tool))
@@ -184,7 +261,10 @@ function intersectParent(trusted: ParentGrant, specParent: ParentGrant | undefin
     b.timeoutMs > tb.timeoutMs
   )
     problems.push("spec parent widens the trusted budget")
-  if (b.maxCostUsd !== undefined && (tb.maxCostUsd === undefined || b.maxCostUsd > tb.maxCostUsd))
+  // R4-005: a priced cap NARROWER than an uncapped trusted grant is a
+  // legitimate narrowing (the trusted grant is fixed generous runtime
+  // authority). Only widening a PRICED trusted cap refuses.
+  if (b.maxCostUsd !== undefined && tb.maxCostUsd !== undefined && b.maxCostUsd > tb.maxCostUsd)
     problems.push("spec parent widens the trusted cost budget")
   for (const rel of specParent.writablePaths)
     if (!withinTrustedScopes(trusted.writablePaths, rel))
@@ -231,17 +311,8 @@ async function handleTeamValidate(
   }
   // Shaped the same way validateChildEnvelope expects; missing fields fail as problems,
   // never as a thrown TypeError.
-  const problems: string[] = []
-  const shape = envelope as Partial<ChildEnvelope>
-  if (typeof shape.id !== "string" || shape.id.length === 0)
-    problems.push("envelope id is required")
-  if (!Array.isArray(shape.tools)) problems.push("envelope tools must be an array")
-  if (!Array.isArray(shape.readablePaths)) problems.push("envelope readablePaths must be an array")
-  if (!Array.isArray(shape.writablePaths)) problems.push("envelope writablePaths must be an array")
-  if (!Array.isArray(shape.credentials)) problems.push("envelope credentials must be an array")
-  if (!Array.isArray(shape.testChecks)) problems.push("envelope testChecks must be an array")
-  if (shape.budget === undefined || typeof shape.budget !== "object")
-    problems.push("envelope budget is required")
+  // R4-001: complete schema (every field the authority logic reads).
+  const problems = envelopeSchemaProblems(envelope)
   if (problems.length > 0) {
     io.writeError(`envelope malformed:\n${problems.map((p) => `  - ${p}`).join("\n")}\n`)
     return 1
@@ -325,12 +396,61 @@ function assertShellDispatchAllowed(
     })()
     if (realWorktree === realRepo)
       throw new Error(`write child '${envelope.id}' would run in the main checkout (refused)`)
-    if (!envelope.tools.includes("run_command") && !envelope.tools.includes("edit_file"))
+    // R4-001: the CHILD grant must carry the actual executor capability.
+    // A parent-only grant never authorizes a shell worker, and edit_file
+    // alone does not authorize spawning a host process.
+    if (!envelope.tools.includes("run_command"))
       throw new Error(
-        `write child '${envelope.id}' lacks run_command/edit_file grant for shell dispatch`,
+        `write child '${envelope.id}' lacks run_command in its own grant for shell dispatch (parent grant alone never suffices; edit_file does not authorize process spawn)`,
+      )
+    if (envelope.network)
+      throw new Error(
+        `write child '${envelope.id}' requests network access; confined dispatch denies network by construction (refusing before launch)`,
       )
   }
   void envelope
+}
+
+/**
+ * R4-001: confined shell dispatch. The worker runs through the qualified
+ * native backend with writable roots = exactly the child's declared
+ * writable scopes (inside its worktree). Refusal (platform/probe/drift)
+ * throws BEFORE any launch -- there is no host fallback.
+ */
+async function confinedShell(
+  ctx: { readonly config?: StandaloneConfig },
+  envelope: ChildEnvelope,
+  worktree: string,
+  command: string,
+  args: readonly string[],
+  env: Record<string, string>,
+  timeoutMs: number,
+): Promise<{ readonly exitCode: number | null; readonly output: string; readonly policyDigest: string }> {
+  if (ctx.config === undefined)
+    throw new Error("team dispatch requires a saved config (refusing to invent authority)")
+  const writableRoots = envelope.writablePaths.map((rel) => path.resolve(worktree, rel))
+  // R4-001: the operator-declared worker program (an existing file arg,
+  // e.g. `node worker.cjs`) must be READABLE under the policy. Grant read
+  // for exactly those declared program files -- never write, never wider.
+  const readableRoots = args.filter((a) => {
+    try {
+      return existsSync(a) && statSync(a).isFile()
+    } catch {
+      return false
+    }
+  })
+  const resolved = await runConfinedCommand({
+    config: ctx.config,
+    workDir: worktree,
+    writableRoots,
+    ...(readableRoots.length > 0 ? { readableRoots } : {}),
+    executable: resolveCommandExecutable(command),
+    args: [...args],
+    cwd: worktree,
+    env,
+    timeoutMs,
+  })
+  return { exitCode: resolved.exitCode, output: resolved.output, policyDigest: resolved.policyDigest }
 }
 
 async function handleTeamRun(
@@ -344,7 +464,13 @@ async function handleTeamRun(
     return 2
   }
   const spec = readJsonFile(path.resolve(ctx.cwd, file)) as TeamSpec
-  const repoDir = readFlag(args, "--repo") ?? ctx.cwd
+  // R4-001: complete child schemas before ANY authority logic or spawn.
+  for (const c of spec.children) {
+    const schemaProblems = envelopeSchemaProblems(c)
+    if (schemaProblems.length > 0)
+      throw new Error(`envelope '${(c as Partial<ChildEnvelope>).id ?? "?"}' malformed: ${schemaProblems.join("; ")}`)
+  }
+  const repoDir = path.resolve(ctx.cwd, readFlag(args, "--repo") ?? ctx.cwd)
   const parent = intersectParent(trustedParentFor(ctx), spec.parent)
   const chain = new EvidenceChain()
   // BW-097: the run's durable ledger — scheduler reserves/settles through it,
@@ -389,7 +515,7 @@ async function handleTeamRun(
         worktree !== null ? observedChangedPaths(worktree, baseCommitOf(repoDir)) : []
       const checks =
         worktree !== null
-          ? runDeclaredChecks(envelope, worktree, envelope.budget.timeoutMs)
+          ? await runDeclaredChecks(requireConfig(ctx), envelope, worktree, envelope.budget.timeoutMs)
           : { failedCheck: "(no worktree)", exitCode: null }
       const checksPassed = checks.failedCheck === null
       const artifact: ChildArtifact = {
@@ -421,28 +547,59 @@ async function handleTeamRun(
       const subst = (s: string): string =>
         s.replaceAll("{{childId}}", envelope.id).replaceAll("{{worktree}}", worktree ?? repoDir)
       const env = scrubbedChildEnv(envelope)
-      const r = spawnSync(spec.executor.command, spec.executor.args.map(subst), {
-        cwd: worktree ?? repoDir,
-        encoding: "utf8",
-        timeout: envelope.budget.timeoutMs,
-        env,
-      })
+      // R4-001: confined dispatch only. No host fallback -- a refusal here
+      // fails the child with zero launches.
+      let r: { status: number | null; stdout: string; stderr: string }
+      try {
+        const confined = await confinedShell(
+          ctx,
+          envelope,
+          worktree ?? repoDir,
+          spec.executor.command,
+          spec.executor.args.map(subst),
+          env,
+          envelope.budget.timeoutMs,
+        )
+        r = {
+          status: confined.exitCode,
+          stdout: confined.output,
+          stderr: "",
+        }
+        chain.append(envelope.id, "confined-dispatch", `policyDigest=${confined.policyDigest}`)
+      } catch (error) {
+        const reason =
+          error instanceof NativeBackendUnavailable
+            ? `confined dispatch refused: ${error.reason}`
+            : `confined dispatch failed: ${error instanceof Error ? error.message : String(error)}`
+        // R4-004: a refusal is coordinator-authored truth -- record it in
+        // the child's chain (zero launches) instead of leaving no evidence.
+        recordChildEvent(ledger, envelope.id, "shell-refused", { reason, launches: 0 })
+        throw new Error(reason)
+      }
       const changedPaths =
         worktree !== null ? observedChangedPaths(worktree, baseCommitOf(repoDir)) : []
       // R4-010: the worker's own exit is work evidence, not the test result.
       // Declared checks run independently against the resulting tree.
       const checks =
         worktree !== null
-          ? runDeclaredChecks(envelope, worktree, envelope.budget.timeoutMs)
+          ? await runDeclaredChecks(requireConfig(ctx), envelope, worktree, envelope.budget.timeoutMs)
           : { failedCheck: "(no worktree)", exitCode: null }
       const checksPassed = checks.failedCheck === null
       const artifact: ChildArtifact = {
         childId: envelope.id,
         changedPaths,
-        patchId: null,
+        // R4-010: exact patch identity over the observed diff bytes (paths
+        // alone never satisfy the writer gate).
+        patchId:
+          worktree !== null ? patchDigest(observedDiffText(worktree, baseCommitOf(repoDir))) : null,
         commitId: null,
         testExitCode: checksPassed ? 0 : checks.exitCode,
-        knownRisks: checksPassed ? [] : [`declared check failed: ${checks.failedCheck}`],
+        knownRisks: [
+          ...(checksPassed ? [] : [`declared check failed: ${checks.failedCheck}`]),
+          ...(r.status === 0
+            ? []
+            : [`worker exit ${String(r.status)}: ${(r.stdout ?? "").slice(0, 300)}`]),
+        ],
         claim: r.status === 0 && checksPassed ? "done" : "failed",
         requestsUsed: 1,
         tokensUsed: 0,
@@ -535,6 +692,40 @@ function baseCommitOf(repoDir: string): string {
  * never values from the parent env). The spec's shell command still runs,
  * but it cannot inherit ambient secrets the envelope never granted.
  */
+/** R4-001: resolve a bare command name via the scrubbed PATH; absolute paths pass through. */
+function resolveCommandExecutable(command: string): string {
+  if (command.includes("/")) return command
+  const dirs = (process.env["PATH"] ?? "").split(path.delimiter).filter(Boolean)
+  for (const dir of dirs) {
+    const candidate = path.join(dir, command)
+    try {
+      accessSync(candidate, fsConstants.X_OK)
+      return candidate
+    } catch {
+      /* keep searching */
+    }
+  }
+  return command
+}
+
+function requireConfig(ctx: Phase4CliContext): StandaloneConfig {
+  if (ctx.config === undefined)
+    throw new Error("declared checks require a saved config (refusing to run unconfined)")
+  return ctx.config
+}
+
+/** R4-010: exact diff bytes vs the pinned base (committed + uncommitted). */
+function observedDiffText(worktree: string, baseCommit: string): string {
+  const committed = gitOut(worktree, ["diff", baseCommit])
+  if (committed.status !== 0)
+    throw new Error(
+      `patch collection failed (diff vs base): ${(committed.stderr || committed.stdout).trim().slice(0, 300)}`,
+    )
+  const untracked = gitOut(worktree, ["ls-files", "--others", "--exclude-standard"])
+  const extra = untracked.status === 0 ? untracked.stdout : ""
+  return `${committed.stdout}\n--untracked--\n${extra}`
+}
+
 function scrubbedChildEnv(envelope: ChildEnvelope): Record<string, string> {
   const env: Record<string, string> = {}
   for (const key of ["PATH", "LANG", "LC_ALL", "TZ", "TMPDIR"]) {
@@ -583,26 +774,38 @@ function observedChangedPaths(worktree: string, baseCommit: string): string[] {
  * each check string is tokenized conservatively: a check containing shell
  * metacharacters is refused rather than interpreted).
  */
-function runDeclaredChecks(
+async function runDeclaredChecks(
+  config: StandaloneConfig,
   envelope: ChildEnvelope,
   worktree: string,
   timeoutMs: number,
-): { readonly failedCheck: string | null; readonly exitCode: number | null } {
+): Promise<{ readonly failedCheck: string | null; readonly exitCode: number | null }> {
   for (const check of envelope.testChecks) {
     if (/[;|&$<>"'`\\]/.test(check)) return { failedCheck: check, exitCode: null }
     const parts = check.trim().split(/\s+/).filter(Boolean)
     if (parts.length === 0) return { failedCheck: check, exitCode: null }
     const [command, ...args] = parts as [string, ...string[]]
-    const r = spawnSync(command, args, {
-      cwd: worktree,
-      encoding: "utf8",
-      timeout: timeoutMs,
-      // Declared checks run with the scrubbed child env (no inherited
-      // credentials); PATH from the operator env is preserved so the
-      // declared toolchain resolves.
-      env: scrubbedChildEnv(envelope),
-    })
-    if (r.status !== 0) return { failedCheck: check, exitCode: r.status }
+    // R4-001: declared checks execute under the same confined backend as
+    // workers -- scrubbed env AND a filesystem/network boundary. A check
+    // that cannot be confined (platform/probe refusal) FAILS the artifact
+    // rather than running unconfined on the host.
+    let status: number | null
+    try {
+      const confined = await runConfinedCommand({
+        config,
+        workDir: worktree,
+        writableRoots: envelope.writablePaths.map((rel) => path.resolve(worktree, rel)),
+        executable: resolveCommandExecutable(command),
+        args,
+        cwd: worktree,
+        env: scrubbedChildEnv(envelope),
+        timeoutMs,
+      })
+      status = confined.exitCode
+    } catch {
+      return { failedCheck: check, exitCode: null }
+    }
+    if (status !== 0) return { failedCheck: check, exitCode: status }
   }
   return { failedCheck: null, exitCode: 0 }
 }
@@ -722,7 +925,12 @@ async function handleTeamIntegrate(
   const checkFailures: { readonly childId: string; readonly check: string }[] = []
   for (const r of mergeable) {
     if (!integration.merged.includes(r.envelope.id)) continue
-    const checks = runDeclaredChecks(r.envelope, integration.worktree, r.envelope.budget.timeoutMs)
+    const checks = await runDeclaredChecks(
+      requireConfig(ctx),
+      r.envelope,
+      integration.worktree,
+      r.envelope.budget.timeoutMs,
+    )
     if (checks.failedCheck !== null)
       checkFailures.push({ childId: r.envelope.id, check: checks.failedCheck })
   }
@@ -1161,6 +1369,11 @@ async function handleTeamDelegate(
     return 2
   }
   const spec = readJsonFile(path.resolve(ctx.cwd, file)) as TeamSpec
+  for (const c of spec.children) {
+    const schemaProblems = envelopeSchemaProblems(c)
+    if (schemaProblems.length > 0)
+      throw new Error(`envelope '${(c as Partial<ChildEnvelope>).id ?? "?"}' malformed: ${schemaProblems.join("; ")}`)
+  }
   const parent = intersectParent(trustedParentFor(ctx), spec.parent)
   const runId = readFlag(args, "--run")
   const wantsRun = runId !== undefined
@@ -1181,7 +1394,7 @@ async function handleTeamDelegate(
     const ledger = openRunLedger(ctx, runId, parent)
     const boardMembers = ["coordinator", "parent", ...spec.children.map((c) => c.id)]
     const board = loadBoard(ctx, runId, boardMembers)
-    const repoDir = readFlag(args, "--repo") ?? ctx.cwd
+    const repoDir = path.resolve(ctx.cwd, readFlag(args, "--repo") ?? ".")
     const executor = async (input: {
       envelope: ChildEnvelope
       worktree: string | null
@@ -1208,24 +1421,41 @@ async function handleTeamDelegate(
         BASHWINK_CHILD_BRIEF: briefText,
         BASHWINK_CHILD_ID: input.envelope.id,
       }
-      const r = spawnSync(spec.executor.command, spec.executor.args.map(subst), {
-        cwd: input.worktree ?? repoDir,
-        encoding: "utf8",
-        timeout: input.envelope.budget.timeoutMs,
-        env: childEnv,
-      })
+      let r: { status: number | null; stdout: string; stderr: string }
+      try {
+        const confined = await confinedShell(
+          ctx,
+          input.envelope,
+          input.worktree ?? repoDir,
+          spec.executor.command,
+          spec.executor.args.map(subst),
+          childEnv,
+          input.envelope.budget.timeoutMs,
+        )
+        r = { status: confined.exitCode, stdout: confined.output, stderr: "" }
+      } catch (error) {
+        const reason =
+          error instanceof NativeBackendUnavailable
+            ? `confined dispatch refused: ${error.reason}`
+            : `confined dispatch failed: ${error instanceof Error ? error.message : String(error)}`
+        recordChildEvent(ledger, input.envelope.id, "shell-refused", { reason, launches: 0 })
+        throw new Error(reason)
+      }
       // R4-010: observed paths vs pinned base + independently run checks.
       const changedPaths =
         input.worktree !== null ? observedChangedPaths(input.worktree, baseCommitOf(repoDir)) : []
       const checks =
         input.worktree !== null
-          ? runDeclaredChecks(input.envelope, input.worktree, input.envelope.budget.timeoutMs)
+          ? await runDeclaredChecks(requireConfig(ctx), input.envelope, input.worktree, input.envelope.budget.timeoutMs)
           : { failedCheck: "(no worktree)", exitCode: null }
       const checksPassed = checks.failedCheck === null
       const artifact: ChildArtifact = {
         childId: input.envelope.id,
         changedPaths,
-        patchId: null,
+        patchId:
+          input.worktree !== null
+            ? patchDigest(observedDiffText(input.worktree, baseCommitOf(repoDir)))
+            : null,
         commitId: null,
         testExitCode: checksPassed ? 0 : checks.exitCode,
         knownRisks: checksPassed ? [] : [`declared check failed: ${checks.failedCheck}`],
@@ -1331,6 +1561,12 @@ async function handleTeamBudget(
         return 2
       }
       const costRaw = readFlag(args, "--cost")
+      // R4-005: under a hard cost cap, omitted --cost is unknown pricing,
+      // never free. An explicitly priced 0 (--cost 0, local models) books.
+      if (costRaw === undefined && ledger.snapshot().limits.maxCostUsd >= 0) {
+        io.writeError("refusing reserve without --cost under a hard cost cap (unknown pricing is not free)\n")
+        return 1
+      }
       const result = ledger.reserve({
         actorId: childId,
         callId,
@@ -1354,6 +1590,13 @@ async function handleTeamBudget(
         return 1
       }
       const costRaw = readFlag(args, "--cost")
+      if (costRaw === undefined && ledger.snapshot().limits.maxCostUsd >= 0) {
+        const rec = ledger.reservations().find((r) => r.callId === id)
+        if (rec !== undefined && rec.reserved.costUsd > 0) {
+          io.writeError("refusing settle without --cost for a cost-reserved call (unknown pricing is not free)\n")
+          return 1
+        }
+      }
       const result = ledger.settle(id, {
         requests: num("--requests"),
         tokens: num("--tokens"),

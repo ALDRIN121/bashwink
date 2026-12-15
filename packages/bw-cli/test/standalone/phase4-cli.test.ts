@@ -269,6 +269,8 @@ test("BW-097: budget reserve/settle over cap refuses, release frees capacity", a
       "5",
       "--tokens",
       "500",
+      "--cost",
+      "1",
     ])
     assert.equal(created.code, 0, created.err)
     const reserved = await runCli(f, [
@@ -299,6 +301,8 @@ test("BW-097: budget reserve/settle over cap refuses, release frees capacity", a
       "3",
       "--tokens",
       "500",
+      "--cost",
+      "0.5",
     ])
     assert.equal(ok.code, 0, ok.err)
     const idMatch = ok.out.match(/reserved (\S+)/)
@@ -316,6 +320,8 @@ test("BW-097: budget reserve/settle over cap refuses, release frees capacity", a
       "3",
       "--tokens",
       "300",
+      "--cost",
+      "0.4",
     ])
     assert.equal(settled.code, 0, settled.err)
     const shown = await runCli(f, ["team", "budget", "--run", "budget-run", "show"])

@@ -25,7 +25,7 @@
 
 import { createHash } from "node:crypto"
 import { spawnSync } from "node:child_process"
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import type { RunLedger } from "./run-ledger.ts"
 import type { TeamConsole } from "./phase4-audit.ts"
@@ -178,8 +178,10 @@ export function validateChildEnvelope(
     problems.push(
       `child model '${envelope.model}' differs from parent model '${parent.model}' (exact model authority required)`,
     )
-  if (envelope.depth > 0)
-    problems.push("recursive delegation is rejected: only the root coordinator may spawn children")
+  if (!Number.isSafeInteger(envelope.depth) || envelope.depth !== 0)
+    problems.push(
+      `recursive delegation is rejected: only the root coordinator may spawn children (depth must be exactly 0, got ${String(envelope.depth)})`,
+    )
   if (envelope.mode !== "write" && envelope.mode !== "read")
     problems.push(`child mode '${String(envelope.mode)}' must be 'write' or 'read'`)
   if (envelope.mode === "write" && envelope.writablePaths.length === 0)
@@ -222,7 +224,7 @@ export function validateChildEnvelope(
     ["timeoutMs", b.timeoutMs],
   ]
   for (const [name, value] of positiveFields) {
-    if (!Number.isFinite(value) || value <= 0)
+    if (!Number.isFinite(value) || value <= 0 || !Number.isInteger(value))
       problems.push(`child budget ${name} must be finite and positive (got ${String(value)})`)
   }
   if (b.maxCostUsd !== undefined && (!Number.isFinite(b.maxCostUsd) || b.maxCostUsd < 0))
@@ -260,6 +262,15 @@ function git(args: string[], cwd: string): { status: number; stdout: string; std
  * BW-034: allocate a distinct worktree + branch per write child.
  * Refuses when the branch or worktree path already exists — two writers never share a checkout.
  */
+export interface WorktreeAllocation {
+  readonly childId: string
+  readonly worktree: string
+  readonly branch: string
+  readonly repoDir: string
+  readonly baseCommit: string | null
+  readonly allocatedAt: string
+}
+
 export function allocateWorktree(input: {
   readonly repoDir: string
   readonly childId: string
@@ -281,6 +292,23 @@ export function allocateWorktree(input: {
     throw new Error(
       `worktree allocation failed for '${input.childId}': ${(added.stderr || added.stdout).trim()}`,
     )
+  const record: WorktreeAllocation = {
+    childId: input.childId,
+    worktree,
+    branch,
+    repoDir: path.resolve(input.repoDir),
+    baseCommit: input.baseCommit ?? null,
+    allocatedAt: new Date().toISOString(),
+  }
+  try {
+    writeFileSync(
+      path.join(path.dirname(worktree), `.allocation-${input.childId}.json`),
+      `${JSON.stringify(record, null, 2)}\n`,
+      { mode: 0o600 },
+    )
+  } catch {
+    // allocation itself succeeded; record is advisory — release re-verifies via git
+  }
   return { worktree, branch }
 }
 
@@ -341,7 +369,29 @@ export function releaseWorktree(input: {
       `branch '${branch}' has unmerged work and --force was not given; preserved (nothing released)`,
     )
   const worktreeExists = existsSync(wt)
+  // R4-012: a MISSING worktree with its branch still present is a recovery
+  // case, not a cleanup case. Never delete the branch out from under a
+  // worktree someone removed by hand — preserve both for recovery unless
+  // the caller explicitly forces (attributable destructive cleanup).
+  if (!worktreeExists && branchExists) {
+    if (input.force !== true)
+      throw new Error(
+        `refusing to delete branch '${branch}': its worktree '${wt}' is missing (preserved for recovery; pass force:true only for attributable destructive cleanup)`,
+      )
+    // force with missing worktree: prune stale worktree metadata, then
+    // delete the branch (the only path that reaches here is explicit).
+    git(["worktree", "prune"], input.repoDir)
+  }
   if (worktreeExists) {
+    // R4-012: verify the ACTUAL branch git has registered at this worktree
+    // matches the expected coordinator branch. A replacement checkout under
+    // the expected directory (another branch, or none) is NOT ours to remove.
+    const registered = git(["rev-parse", "--abbrev-ref", "HEAD"], wt)
+    const actualBranch = registered.status === 0 ? registered.stdout.trim() : ""
+    if (actualBranch !== branch)
+      throw new Error(
+        `refusing to release '${wt}': git registers branch '${actualBranch || "(detached)"}' there, not coordinator branch '${branch}' (replacement checkout preserved)`,
+      )
     const removed = git(
       ["worktree", "remove", ...(input.force ? ["--force"] : []), wt],
       input.repoDir,
@@ -352,7 +402,9 @@ export function releaseWorktree(input: {
       )
   }
   if (branchExists) {
-    const deleted = git(["branch", "-D", branch], input.repoDir)
+    // R4-012: non-forced deletion by default. -d refuses unmerged work at
+    // the git level too; -D only under explicit attributable force (above).
+    const deleted = git(["branch", input.force ? "-D" : "-d", branch], input.repoDir)
     if (deleted.status !== 0)
       throw new Error(
         `branch cleanup failed for '${branch}': ${(deleted.stderr || deleted.stdout).trim()}`,
@@ -373,13 +425,16 @@ export function validateChildArtifact(envelope: ChildEnvelope, artifact: ChildAr
       problems.push("a 'done' claim requires a recorded test exit code")
     else if (artifact.testExitCode !== 0)
       problems.push(`a 'done' claim with failing tests (exit ${artifact.testExitCode}) is rejected`)
-    if (
-      envelope.mode === "write" &&
-      artifact.changedPaths.length === 0 &&
-      artifact.patchId === null &&
-      artifact.commitId === null
-    )
-      problems.push("a write child's 'done' claim requires changed paths or a patch/commit id")
+    if (envelope.mode === "write") {
+      // R4-010: a writer's done claim needs BOTH observed changes and an
+      // exact patch/commit identity. Paths alone (a driftable claim) or a
+      // self-minted patch id alone (an empty writer minting its own id)
+      // never suffice.
+      if (artifact.changedPaths.length === 0)
+        problems.push("a write child's 'done' claim requires independently observed changed paths")
+      if (artifact.patchId === null && artifact.commitId === null)
+        problems.push("a write child's 'done' claim requires a patch or commit identity")
+    }
   }
   for (const rel of artifact.changedPaths) {
     if (envelope.mode !== "write") problems.push(`read-only child reported a change to '${rel}'`)
@@ -518,6 +573,9 @@ export async function scheduleChildren(
         : options.ledger.reserve({
             actorId: envelope.id,
             callId,
+            actionDigest: patchDigest(
+              JSON.stringify([envelope.id, envelope.mode, envelope.model, envelope.tools, envelope.budget]),
+            ),
             amount: {
               requests: envelope.budget.maxRequests,
               tokens: envelope.budget.maxTokens,
@@ -540,6 +598,24 @@ export async function scheduleChildren(
         return
       }
       reservationCallId = callId
+      // R4-003: exclusive first-dispatch transition BEFORE any effect.
+      // A crash after this claim but before settlement leaves a
+      // dispatched-unsettled hold a resumed coordinator reconciles --
+      // it never re-dispatches. A lost claim rejects without effects.
+      const claim = options.ledger.claimDispatch(
+        callId,
+        patchDigest(
+          JSON.stringify([envelope.id, envelope.mode, envelope.model, envelope.tools, envelope.budget]),
+        ),
+      )
+      if (!claim.ok) {
+        results.set(envelope.id, {
+          envelope,
+          status: "rejected",
+          reasons: [`first-dispatch claim refused: ${claim.reason ?? "unknown"} -- reconcile, re-dispatch refused`],
+        })
+        return
+      }
     }
     running.add(envelope.id)
     // R4-022: claim the in-flight slot BEFORE the async body runs. An IIFE
@@ -644,14 +720,24 @@ export async function scheduleChildren(
           })
         }
       } catch (error) {
-        // BW-097: a thrown/timeout child may have spent budget whose outcome
-        // is unknown — the reservation becomes uncertain and keeps its hold,
-        // never reclaimed as if nothing happened.
+        // BW-097/R4-022: distinguish pre-dispatch allocation failure (no
+        // worktree, executor never invoked) from executed work. A known-
+        // undispatched reservation is released with its diagnostics kept;
+        // work that may have run keeps its hold as uncertain.
         if (options.ledger !== undefined && reservationCallId !== null) {
-          options.ledger.markUncertain(
-            reservationCallId,
-            error instanceof Error ? error.message : String(error),
-          )
+          const rec = options.ledger.reservations().find((r) => r.callId === reservationCallId)
+          const dispatched = rec?.dispatchedAt !== undefined
+          if (!dispatched && worktree === null && branch === null) {
+            options.ledger.release(
+              reservationCallId,
+              `pre-dispatch failure, executor never invoked: ${error instanceof Error ? error.message : String(error)}`,
+            )
+          } else {
+            options.ledger.markUncertain(
+              reservationCallId,
+              error instanceof Error ? error.message : String(error),
+            )
+          }
         }
         results.set(envelope.id, {
           envelope,
@@ -669,7 +755,11 @@ export async function scheduleChildren(
     })()
   }
 
-  const maxWriters = options.maxWriters ?? MAX_WRITERS
+  // R4-015: MAX_WRITERS is a hard ceiling — a caller-supplied cap above it
+  // is clamped, never honored. Two writers is the product limit, always.
+  const maxWriters = Math.min(options.maxWriters ?? MAX_WRITERS, MAX_WRITERS)
+  if (!Number.isSafeInteger(maxWriters) || maxWriters < 1)
+    throw new Error(`maxWriters must be a positive integer (got ${String(options.maxWriters)})`)
   // BW-101 cancel propagation (event-driven): subscribing to the console means
   // a cancel issued mid-run aborts in-flight children IMMEDIATELY, not at the
   // next completion. Unsubscribed when the run drains.

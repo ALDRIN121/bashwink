@@ -3393,7 +3393,14 @@ export async function runStandalone(
       // config model + persisted workspace trust), never from a spec file.
       let trustedParent: ParentGrant | undefined
       if (loaded.status === "ok") {
-        const boundary = createBoundaryContext(cwd, resolved, loaded.config, env)
+        // R4-001: trust resolves for the TARGET repository (--repo selects
+        // the checkout the run will mutate), never for cwd alone. An
+        // untrusted --repo target gets a read-only grant even from a
+        // trusted cwd.
+        const repoIdx = argv.indexOf("--repo")
+        const repoFlag = repoIdx >= 0 ? argv[repoIdx + 1] : undefined
+        const targetDir = repoFlag !== undefined ? path.resolve(cwd, repoFlag) : cwd
+        const boundary = createBoundaryContext(targetDir, resolved, loaded.config, env)
         trustedParent = {
           tools: boundary.trusted
             ? ["list_files", "read_file", "edit_file", "run_command", "execute_code"]

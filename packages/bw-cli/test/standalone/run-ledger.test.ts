@@ -30,14 +30,20 @@ test("BW-097 T097-01: two workers race the last request unit — exactly one res
     assert.equal(second.ok, false)
     assert.match(second.reason ?? "", /over-committed/)
 
-    // Idempotent replay: same call id + same amount is the same reservation.
+    // R4-003: a bare reserve replay NEVER grants dispatch -- lookup and the
+    // exclusive claimDispatch transition are separate. The replay reports
+    // alreadyDispatched and the claim is what authorizes the effect, once.
     const replay = ledger.reserve({
       actorId: "kid-1",
       callId: "call-a",
       amount: { requests: 1, tokens: 500, costUsd: 0.5 },
     })
-    assert.equal(replay.ok, true)
+    assert.equal(replay.ok, false)
+    assert.equal(replay.alreadyDispatched, true)
     assert.equal(replay.reservation?.callId, "call-a")
+    assert.equal(ledger.claimDispatch("call-a").ok, true)
+    assert.equal(ledger.claimDispatch("call-a").alreadyDispatched, true)
+    assert.equal(ledger.claimDispatch("call-a").ok, false)
 
     // Same call id under a different amount is a replay attack — refused.
     const forged = ledger.reserve({

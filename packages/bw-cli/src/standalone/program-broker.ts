@@ -261,6 +261,18 @@ export class ProgramBroker {
             amount: { requests: 1, tokens: ledgerTokenReserve, costUsd: 0 },
           })
         : undefined
+    if (reserved !== undefined && reserved.ok) {
+      const claim = ledger!.claimDispatch(callId)
+      if (!claim.ok) {
+        this.inFlight.delete(callId)
+        this.usedRequests -= 1
+        this.usedTokens -= tokenCharge
+        return refuse(
+          `first-dispatch claim refused: ${claim.reason ?? "unknown"}`,
+          assessment.decision,
+        )
+      }
+    }
     if (reserved !== undefined && !reserved.ok) {
       this.inFlight.delete(callId)
       this.usedRequests -= 1

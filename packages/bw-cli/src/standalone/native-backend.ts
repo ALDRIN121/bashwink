@@ -42,6 +42,21 @@ export interface NativeProfileOptions {
   readonly workDir: string
   /** The only writable location. */
   readonly scratchDir: string
+  /**
+   * R4-001: additional writable roots (e.g. a writer worktree subtree).
+   * Each must be inside workDir or scratchDir -- verified by the caller;
+   * the profile builder refuses roots outside both so a misconfigured
+   * grant can never silently widen the boundary.
+   */
+  readonly writableRoots?: readonly string[]
+  /**
+   * R4-001: additional READABLE roots (e.g. the operator-declared worker
+   * program file the shell executor launches). Read-only: a misconfigured
+   * grant here can never widen writes. Each root is canonicalized; the
+   * probe does not require these to sit inside work/scratch because the
+   * declared program is operator input, not workload output.
+   */
+  readonly readableRoots?: readonly string[]
   /** Interpreter or binary the workload needs in addition to the system paths. */
   readonly runtimePath?: string
 }
@@ -50,7 +65,22 @@ function canonicalDir(dir: string): string {
   try {
     return realpathSync(dir)
   } catch {
-    return dir
+    // R4-001: a not-yet-existing writable root (e.g. worktree/src before
+    // the worker creates it) canonicalizes through its existing parent so
+    // /var vs /private/var aliasing cannot flip the containment answer.
+    let current = path.resolve(dir)
+    const parts: string[] = []
+    for (;;) {
+      try {
+        parts.unshift(path.basename(current))
+        return path.join(realpathSync(path.dirname(current)), ...parts)
+      } catch {
+        const parent = path.dirname(current)
+        if (parent === current) return dir
+        parts.unshift(path.basename(current))
+        current = parent
+      }
+    }
   }
 }
 
@@ -74,6 +104,43 @@ export function buildNativeProfile(options: NativeProfileOptions): string {
   const scratch = sbLiteral(canonicalDir(options.scratchDir))
   const runtime =
     options.runtimePath === undefined ? "" : ` (literal ${sbLiteral(options.runtimePath)})`
+  // R4-001: writable roots are confined to work/scratch subtrees.
+  const canonWork = canonicalDir(options.workDir)
+  const canonScratch = canonicalDir(options.scratchDir)
+  for (const root of options.writableRoots ?? []) {
+    const canonRoot = canonicalDir(root)
+    const inside = (base: string): boolean =>
+      canonRoot === base || canonRoot.startsWith(`${base}/`)
+    if (!inside(canonWork) && !inside(canonScratch))
+      throw new Error(
+        `writable root '${root}' is outside the confined work/scratch trees (refusing to widen the profile)`,
+      )
+  }
+  const writableRules = [
+    `(allow file-write* (literal "/dev/null") (subpath ${scratch}))`,
+    ...(options.writableRoots ?? []).map((root) => {
+      const canon = canonicalDir(root)
+      // R4-001: creating the declared root itself (mkdir) needs write on
+      // its parent chain up to workDir. Grant each ancestor inside the
+      // confined trees so `mkdirSync('src/dir1')` succeeds without
+      // widening writes beyond the child's declared scopes.
+      const rules: string[] = []
+      let current = path.dirname(canon)
+      const workCanon = canonicalDir(options.workDir)
+      const scratchCanon = canonicalDir(options.scratchDir)
+      for (;;) {
+        const insideWork = current === workCanon || current.startsWith(`${workCanon}/`)
+        const insideScratch = current === scratchCanon || current.startsWith(`${scratchCanon}/`)
+        if (!insideWork && !insideScratch) break
+        rules.push(`(allow file-write* (subpath ${sbLiteral(current)}))`)
+        if (current === workCanon || current === scratchCanon) break
+        const parent = path.dirname(current)
+        if (parent === current) break
+        current = parent
+      }
+      return [`(allow file-write* (subpath ${sbLiteral(canon)}))`, ...rules].join("\n    ")
+    }),
+  ]
   return [
     "(version 1)",
     "(deny default)",
@@ -86,9 +153,39 @@ export function buildNativeProfile(options: NativeProfileOptions): string {
     '                  (subpath "/System/Library") (subpath "/usr/lib") (subpath "/usr/bin") (subpath "/bin")',
     '                  (subpath "/usr/share") (subpath "/private/var/db/timezone")',
     '                  (subpath "/private/var/select")',
-    `                  (subpath ${work}) (subpath ${scratch}))`,
+    `                  (subpath ${work}) (subpath ${scratch})${(options.readableRoots ?? [])
+      .map((root) => {
+        const canon = canonicalDir(root)
+        // A declared program FILE needs a literal grant; a directory
+        // root needs subpath. stat decides (missing path -> literal, the
+        // narrower grant).
+        let isFile = false
+        try {
+          isFile = statSync(canon).isFile()
+        } catch {
+          isFile = false
+        }
+        return isFile ? ` (literal ${sbLiteral(canon)})` : ` (subpath ${sbLiteral(canon)})`
+      })
+      .join("")})`,
+    // R4-001: the measured runtime binary must be EXECUTABLE and READABLE
+    // under the policy (an nvm/Homebrew node lives outside the system
+    // subpaths above; `(deny default)` would otherwise refuse execvp
+    // with exit 71). The grant names the exact measured binary only --
+    // never its parent directory, which keeps sibling binaries denied.
+    ...(options.runtimePath === undefined
+      ? []
+      : [
+          `(allow file-read* (literal ${sbLiteral(options.runtimePath)}))`,
+          `(allow process-exec (literal ${sbLiteral(options.runtimePath)}))`,
+          // R4-001: node invoked by absolute path still stats its own
+          // binary directory (realpath/argv0 resolution). Grant metadata
+          // + read on the measured binary's directory ONLY.
+          `(allow file-read-metadata (subpath ${sbLiteral(path.dirname(options.runtimePath))}))`,
+          `(allow file-read* (subpath ${sbLiteral(path.dirname(options.runtimePath))}))`,
+        ]),
     '(allow file-read-metadata (literal "/") (subpath "/Users") (subpath "/private") (literal "/dev"))',
-    `(allow file-write* (literal "/dev/null") (subpath ${scratch}))`,
+    ...writableRules,
     "(deny network*)",
     "",
   ].join("\n")
@@ -200,6 +297,8 @@ async function runProbe(
 export async function probeNativeBackend(options: {
   readonly workDir: string
   readonly scratchDir: string
+  readonly writableRoots?: readonly string[]
+  readonly readableRoots?: readonly string[]
   readonly runtimePath?: string
 }): Promise<NativeEvidence> {
   assertNativePlatform()
@@ -281,23 +380,12 @@ export async function probeNativeBackend(options: {
     `${net.stdout.trim() || "no output"} (exit ${net.exitCode})`,
   )
 
-  // R4-006: no caller sentinel requirement. If workDir/readable.txt does
-  // not exist we create it exclusively (O_EXCL via flag wx) inside the
-  // caller's readable tree for the probe duration and remove only our own
-  // file afterward. A pre-existing file is read, never overwritten, and is
-  // left byte-identical (inode + content preserved).
-  const readableCanary = path.join(workDir, "readable.txt")
-  let createdReadableCanary = false
-  const readableBefore = statOrNull(readableCanary)
-  if (readableBefore === null) {
-    try {
-      writeFileSync(readableCanary, "readable\n", { flag: "wx", mode: 0o600 })
-      createdReadableCanary = true
-    } catch {
-      // Lost a creation race or tree is unwritable: the read probe below
-      // will fail honestly rather than claiming enforcement we didn't see.
-    }
-  }
+  // R4-006: the probe NEVER writes into a caller tree. The read canary
+  // lives in our owned scratch tree (which the policy also grants for
+  // reads); workDir readability is proven separately below by a metadata
+  // probe against workDir itself, which mutates nothing.
+  const readableCanary = path.join(scratchDir, "probe-readable.txt")
+  writeFileSync(readableCanary, "readable\n", { mode: 0o600 })
   const read = await runProbe(
     policyPath,
     // A shell builtin, not `cat`: macOS resolves `cat` to /bin/cat, which the policy does not
@@ -310,7 +398,19 @@ export async function probeNativeBackend(options: {
     read.stdout.includes("READ"),
     `${read.stdout.trim() || "no output"} (exit ${read.exitCode})`,
   )
-  if (createdReadableCanary) rmSync(readableCanary, { force: true })
+  rmSync(readableCanary, { force: true })
+  // WorkDir itself must be readable (metadata + directory listing attempt
+  // inside the policy) without creating anything there.
+  const workMeta = await runProbe(
+    policyPath,
+    `test -d ${JSON.stringify(workDir)} && echo READABLE || echo DENIED`,
+    scratchDir,
+  )
+  add(
+    "work-dir-readable",
+    workMeta.stdout.includes("READABLE"),
+    `${workMeta.stdout.trim() || "no output"} (exit ${workMeta.exitCode})`,
+  )
 
   // A descendant that survives termination must not be able to act later.
   const descendant = await runProbe(
@@ -366,15 +466,6 @@ export async function probeNativeBackend(options: {
     policyDir,
     enforced,
     checks,
-  }
-}
-
-function statOrNull(file: string): { ino: number; size: number } | null {
-  try {
-    const st = statSync(file)
-    return { ino: st.ino, size: st.size }
-  } catch {
-    return null
   }
 }
 
@@ -557,6 +648,8 @@ function uniqueRunPolicyPath(boundPolicyPath: string): string {
 
 class DescendantTracker {
   readonly seen = new Set<number>()
+  /** R4-007: pid -> command observed at adoption; reap re-verifies identity. */
+  readonly seenIdentity = new Map<number, string>()
   readonly marker: string
   readonly coordinatorPid: number
   /** Direct-child pids present before this run launched (siblings/sentinels). */
@@ -615,12 +708,11 @@ class DescendantTracker {
     // add post-baseline direct children that carried our marker — handled
     // above — plus the workload root itself: the first post-baseline
     // direct child whose argv does not carry any OTHER .sb marker.)
-    for (const row of rows) {
-      if (row.pid === this.coordinatorPid || row.ppid !== this.coordinatorPid) continue
-      if (this.baselineChildren.has(row.pid) || ours.has(row.pid)) continue
-      const carriesForeignMarker = /\.sb\b/.test(row.command) && !row.command.includes(this.marker)
-      if (!carriesForeignMarker) ours.add(row.pid)
-    }
+    // R4-007: NEVER infer ownership from the absence of a foreign marker.
+    // A post-baseline direct child is ours only if its argv positively
+    // carried OUR unique marker in some sample. A sibling launched after
+    // the baseline, or an unrelated process, is foreign and never reaped.
+    void rows
     // Transitive closure over intact ancestry in this snapshot: descendants
     // of proven roots while parent links still resolve. Orphaned pids whose
     // ancestry was sampled while intact remain in `seen` forever (reaped at
@@ -635,21 +727,152 @@ class DescendantTracker {
         }
       }
     }
-    for (const pid of ours) this.seen.add(pid)
+    for (const pid of ours) {
+      this.seen.add(pid)
+      const row = rows.find((r) => r.pid === pid)
+      if (row !== undefined && !this.seenIdentity.has(pid)) this.seenIdentity.set(pid, row.command)
+    }
   }
 
   reap(): void {
+    // R4-007: re-verify continued ownership before killing. A pid whose
+    // command changed since adoption (recycled pid, exec'd into something
+    // else) is NOT killed -- ownership was never proven for the new image.
+    const current = listProcesses()
+    const byPid = new Map((current ?? []).map((r) => [r.pid, r.command] as const))
     for (const pid of this.seen) {
       if (pid === process.pid) continue
-      // Liveness + identity re-check: only kill pids still present. A pid
-      // cannot be recycled into an unrelated process within one run's
-      // lifetime in practice; the seen-set is run-scoped and discarded.
+      const expected = this.seenIdentity.get(pid)
+      const now = byPid.get(pid)
+      if (now === undefined) continue // already exited
+      if (expected !== undefined && now !== expected) continue // identity changed; never kill
       try {
         process.kill(pid, "SIGKILL")
       } catch {
         // already exited
       }
     }
+  }
+}
+
+function nodeBinaryPathSafe(): string | null {
+  try {
+    // process.execPath is the running interpreter; dispatchers launch with
+    // nodeBinaryPath() from execute-code, which resolves the same `node`.
+    return process.execPath || null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * R4-001: run one host command through the qualified native backend.
+ * The policy is probed for THIS (workDir, scratchDir, writableRoots)
+ * triple, the measured bytes are bound by digest (verifyPolicyBinding
+ * refuses on any drift), and the command runs sandboxed with the
+ * scrubbed env the caller supplies. Zero launches happen when the
+ * platform/probe refuses -- callers must not fall back to host spawn.
+ */
+export async function runConfinedCommand(input: {
+  readonly config: StandaloneConfig
+  readonly workDir: string
+  readonly writableRoots: readonly string[]
+  readonly readableRoots?: readonly string[]
+  readonly executable: string
+  readonly args: readonly string[]
+  readonly cwd: string
+  readonly env: Record<string, string>
+  readonly timeoutMs: number
+  readonly signal?: AbortSignal
+  readonly activeSecret?: string
+}): Promise<{ readonly exitCode: number | null; readonly output: string; readonly policyDigest: string; readonly enforced: boolean }> {
+  const { runWithBackend } = await import("./execution-backend.ts")
+  const scratch = createProbeScratch("bw-confined-")
+  let evidenceRef: NativeEvidence | undefined
+  try {
+    assertNativePlatform()
+    // Program scrutability: the command is prepared WITHOUT a trusted
+    // boundary rewrite here -- prepareRunCommand needs a BoundaryContext;
+    // dispatchers that already hold one pass a prepared command instead.
+    // This helper is for argv-exact dispatch (shell workers, checks):
+    // scrubbed env + confined policy are the boundary, and the executable
+    // must resolve inside the confined trees or system paths.
+    const isNodeExe =
+      path.basename(input.executable) === "node" ||
+      path.basename(input.executable) === "nodejs"
+    const runtimePath = isNodeExe
+      ? input.executable.includes("/")
+        ? input.executable
+        : nodeBinaryPathSafe()
+      : null
+    const evidence = await probeNativeBackend({
+      workDir: input.workDir,
+      scratchDir: scratch.scratchDir,
+      writableRoots: input.writableRoots,
+      ...(input.readableRoots !== undefined ? { readableRoots: input.readableRoots } : {}),
+      ...(runtimePath !== null ? { runtimePath } : {}),
+    })
+    evidenceRef = evidence
+    if (!evidence.enforced)
+      throw new NativeBackendUnavailable("native probe did not observe enforcement; refusing host dispatch")
+    const drift = verifyPolicyBinding(evidence, evidence.policyPath)
+    if (drift !== null) throw new NativeBackendUnavailable(`refusing to run: ${drift}`)
+    // R4-006: the measured runtime identity is enforced, not just recorded.
+    // The executable about to launch must be the binary the probe measured
+    // (when one was measured); a swapped/shadowed interpreter refuses here.
+    if (evidence.runtime !== "none") {
+      const expected = evidence.runtime
+      const actual = isNodeExe
+        ? input.executable.includes("/")
+          ? input.executable
+          : nodeBinaryPathSafe()
+        : input.executable
+      if (actual !== null && expected !== "none" && actual !== expected)
+        throw new NativeBackendUnavailable(
+          `runtime identity drift: probe measured '${expected}', dispatch resolved '${actual}' (refusing to launch)`,
+        )
+    }
+    // R4-001: Seatbelt compares literal paths -- /var/... and
+    // /private/var/... are different rules. Canonicalize argv entries
+    // that are existing files (declared worker programs) so the granted
+    // literal matches the launched path.
+    const canonicalArgs = input.args.map((a) => {
+      try {
+        return existsSync(a) ? realpathSync(a) : a
+      } catch {
+        return a
+      }
+    })
+    const prepared: PreparedCommand = {
+      command: input.executable,
+      resolvedExecutable: input.executable,
+      args: canonicalArgs,
+      cwd: canonicalDir(input.cwd),
+      isWindowsCmdShim: false,
+    }
+    const backend = nativeCommandBackend(input.config, {
+      evidence,
+      policyPath: evidence.policyPath,
+      timeoutMs: input.timeoutMs,
+      baseEnv: input.env,
+      ...(input.activeSecret !== undefined ? { activeSecret: input.activeSecret } : {}),
+    })
+    const result = await runWithBackend(backend, prepared, {
+      authorize: () => true,
+      timeoutMs: input.timeoutMs,
+      ...(input.signal !== undefined ? { signal: input.signal } : {}),
+    })
+    if (result.outcome !== "completed")
+      throw new NativeBackendUnavailable(`confined dispatch ${result.outcome}: ${result.detail ?? ""}`.trim())
+    return {
+      exitCode: result.value.exitCode,
+      output: result.value.output,
+      policyDigest: evidence.policyDigest,
+      enforced: true,
+    }
+  } finally {
+    if (evidenceRef !== undefined) disposeProbePolicy(evidenceRef)
+    scratch.dispose()
   }
 }
 

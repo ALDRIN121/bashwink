@@ -195,7 +195,7 @@ test("R4-001: trusted profile + narrowing spec parent runs the authorized child"
       "ok-test",
     ])
     assert.equal(ran.code, 0, ran.out + ran.err)
-    assert.match(ran.out, /kid-1: succeeded/)
+    assert.match(ran.out, /kid-1: succeeded/, ran.out + ran.err)
   } finally {
     f.cleanup()
   }

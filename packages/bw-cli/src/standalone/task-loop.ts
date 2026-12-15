@@ -3100,11 +3100,17 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
               boundary,
               config: input.config,
               ledger: brokerLedger,
-              policyContext: {
+              // R4-008 (round 4): live context per nested request -- trust
+              // and mode are re-read from the CURRENT boundary, and budget
+              // exhaustion reflects the parent run's cumulative spend.
+              policyContext: () => ({
                 workspace: boundary.workspace,
                 trusted: boundary.trusted,
                 mode: permissionMode,
-              },
+                budgetExhausted:
+                  (budgets.maxRequests !== undefined && requests >= budgets.maxRequests) ||
+                  (budgets.maxTotalTokens !== undefined && totalTokens >= budgets.maxTotalTokens),
+              }),
               // R4-008: real nested approvals. ask/review decisions route
               // through authorizeAction (same Guardian + prompt + token
               // redemption as direct calls) instead of a blanket refusal.

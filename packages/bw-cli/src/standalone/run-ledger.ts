@@ -35,6 +35,8 @@ import {
   rmSync,
   writeSync,
   linkSync,
+  lstatSync,
+  realpathSync,
 } from "node:fs"
 import path from "node:path"
 import {
@@ -782,8 +784,51 @@ export class RunLedger {
     // construction. Malformed ids refuse here; callers keep diagnostics
     // in coordinator-owned records under a safe identifier instead.
     if (!idSafe.test(actorId)) throw new Error(`invalid actor id '${actorId}'`)
+    // R4-004 (round 4): a persisted link is validated BEFORE it is
+    // trusted for opening: the actor must be an EXPECTED member, and
+    // the linked file must be a regular file inside THIS ledger's
+    // directory (canonical containment -- a redirected/symlinked/
+    // foreign path refuses instead of being opened for append).
+    if (
+      this.index.expectedActors !== undefined &&
+      this.index.expectedActors.length > 0 &&
+      !this.index.expectedActors.includes(actorId)
+    )
+      throw new Error(`actor '${actorId}' is not an expected member of run '${this.runId}' (refusing to open its recorder)`)
     const link = this.index.actors[actorId]
     const file = link?.evidenceFile ?? path.join(this.dir, `evidence-${actorId}.jsonl`)
+    try {
+      const canonDir = realpathSync(this.dir)
+      // Compare canonical spellings (the /var vs /private/var alias must
+      // not flip the containment answer either way).
+      const resolved = (() => {
+        const abs = path.resolve(file)
+        try {
+          return realpathSync(abs)
+        } catch {
+          try {
+            return path.join(realpathSync(path.dirname(abs)), path.basename(abs))
+          } catch {
+            return abs
+          }
+        }
+      })()
+      const rel = path.relative(canonDir, resolved)
+      if (rel.startsWith("..") || path.isAbsolute(rel))
+        throw new Error(`actor evidence file escapes the ledger directory: ${file}`)
+      if (existsSync(resolved)) {
+        const st = lstatSync(resolved)
+        if (!st.isFile() || st.isSymbolicLink())
+          throw new Error(`actor evidence file is not a regular file: ${file}`)
+        if (realpathSync(resolved) !== resolved && resolved.startsWith(canonDir) === false)
+          throw new Error(`actor evidence file resolves outside the ledger directory: ${file}`)
+      }
+    } catch (error) {
+      if (error instanceof Error && /actor evidence/.test(error.message)) throw error
+      throw new Error(
+        `actor evidence file for '${actorId}' failed ownership validation: ${error instanceof Error ? error.message : String(error)}`,
+      )
+    }
     return new EvidenceRecorder({ directory: path.dirname(file), file: path.basename(file) })
   }
 

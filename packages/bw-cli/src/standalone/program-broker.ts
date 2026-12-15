@@ -125,7 +125,13 @@ export interface BrokerDeps {
     import("./tools.ts").PreparedCommand,
     import("./tools.ts").CommandRunResult
   >
-  readonly policyContext: PolicyContext
+  /**
+   * R4-008 (round 4): current policy context, evaluated PER REQUEST
+   * (scope fence, budget exhaustion, trust and mode at dispatch time) --
+   * a static snapshot taken at broker construction goes stale as the
+   * parent run progresses. A plain object is still accepted.
+   */
+  readonly policyContext: PolicyContext | (() => PolicyContext)
   /** Human approval for `ask` decisions. Must return true to dispatch. */
   readonly confirm: (input: {
     readonly tool: string
@@ -201,6 +207,11 @@ export class ProgramBroker {
     this.deps = deps
   }
 
+  private currentPolicyContext(): PolicyContext {
+    const pc = this.deps.policyContext
+    return typeof pc === "function" ? pc() : pc
+  }
+
   /** Handle one guest request. Refusals are values, never exceptions. */
   async handle(request: BrokerRequest): Promise<BrokerResult> {
     const tool = request.tool
@@ -229,7 +240,7 @@ export class ProgramBroker {
 
     // --- 2. Assess the prepared effect. ---
     const action = this.actionFor(tool as GuestTool, prepared0.effect, input)
-    const assessment = assessAction(action, this.deps.policyContext)
+    const assessment = assessAction(action, this.currentPolicyContext())
     if (assessment.decision === "block")
       return refuse(`policy block: ${assessment.reasons.join("; ")}`, "block")
 
@@ -256,7 +267,7 @@ export class ProgramBroker {
       if (!reprepared.ok) return refuse(reprepared.reason, assessment.decision)
       const reassessed = assessAction(
         this.actionFor(tool as GuestTool, reprepared.effect, input),
-        this.deps.policyContext,
+        this.currentPolicyContext(),
       )
       if (reassessed.decision === "block")
         return refuse(`policy block after re-assessment: ${reassessed.reasons.join("; ")}`, "block")

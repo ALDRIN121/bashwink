@@ -4,7 +4,7 @@ An evidence-first coding agent: it records what it actually did — commands, ex
 outputs, hash-chained and independently verifiable — instead of reporting what it claims to
 have done.
 
-**Status:** Standalone alpha **`v0.2.0-alpha.3`** ([ADR-015](docs/bashwink/ADR-015-STANDALONE-CODING-ALPHA.md)) runs purely on Node.js 22+ and npm without OpenCode, Hermes, Pi, or Bun. Phase 0 and Phase 1 are gate-passed for the historical OpenCode substrate; Phase 2 has a local Apple Silicon pass. Cross-platform and live-provider qualification remain open. See [implementation status](docs/bashwink/IMPLEMENTATION_STATUS.md), [supported platforms](docs/bashwink/SUPPORTED_PLATFORMS.md), and [next steps](docs/bashwink/NEXT_STEPS.md).
+**Status:** Standalone alpha **`v0.2.0-alpha.3`** ([ADR-015](docs/bashwink/ADR-015-STANDALONE-CODING-ALPHA.md)) runs purely on Node.js 22+ and npm without OpenCode, Hermes, Pi, or Bun. Phase 0 and Phase 1 are gate-passed for the historical OpenCode substrate; Phase 2 has a local Apple Silicon pass. Cross-platform and live-provider qualification remain open. Phase 4 coordination work (`team`, `handoff`, `skills`, `debug`, `sandbox`) is merged to `main` with its review gate still **open** — the coordinator, per-child worktrees, message board, shared budget ledger and the macOS Seatbelt sandbox backend are implemented but not gate-passed. See [implementation status](docs/bashwink/IMPLEMENTATION_STATUS.md), [supported platforms](docs/bashwink/SUPPORTED_PLATFORMS.md), and [next steps](docs/bashwink/NEXT_STEPS.md).
 
 ## Set up Bashwink with an AI agent
 
@@ -200,7 +200,7 @@ The earlier fork-based `0.1.0-alpha.1` build artifacts remain pinned as the roll
 
 ```text
 bashwink/
-  packages/bw-cli/src/standalone/  Standalone Node >=22.13.0 CLI, setup, HTTP provider, 4-tool loop, terminal UI
+  packages/bw-cli/src/standalone/  Standalone Node >=22.13.0 CLI, setup, HTTP provider, 4-tool loop, terminal UI, Phase 4 coordinator/team/board/budget/handoff/skills/debug modules and the macOS Seatbelt native backend
   packages/bw-cli/src/{paths,trust,test-changes}.ts
                                    Reused workspace trust, XDG/`BASHWINK_HOME` path resolution, test-path detection
   packages/bw-evidence/src/        Hash-chained evidence recorder (`recorder.ts`) and physical path boundary (`scope.ts`)
@@ -220,6 +220,18 @@ bashwink/
 | `bashwink doctor` | Verify Node `>=22.13.0`, saved profile, credential reference, workspace trust, and `evidence.jsonl` |
 | `bashwink trust [dir] --by <name>` | Grant interactive edit/command trust for a workspace directory |
 | `bashwink evidence verify [file]` | Verify the SHA-256 hash chain of `evidence.jsonl` |
+| `bashwink team validate --file <envelope.json>` | Validate a child envelope against the parent grant before any state exists |
+| `bashwink team run --file <team.json> [--repo <dir>]` | Run a team spec through the coordinator with per-child worktrees, confined shell/program workers and a shared budget ledger |
+| `bashwink team delegate --file <team.json> [--run <id>]` | Preview briefs or dispatch delegated children (isolated briefs, serialized overlaps, widened grants refused) |
+| `bashwink team integrate --run <id>` | Verify recorded patches against the pinned base; preview or apply approved merges |
+| `bashwink team worktree allocate\|release` | Allocate or release a child worktree branch |
+| `bashwink team board --run <id> post\|list` | Cross-process message board (token-authenticated posts, mentions) |
+| `bashwink team console --run <id> show\|pause\|resume\|cancel` | Operator control over a running team |
+| `bashwink team budget --run <id> reserve\|settle\|release\|show` | Shared run budget ledger inspection/operations |
+| `bashwink handoff write\|show\|consume` | Repo-, base- and evidence-bound handoff batons between runs |
+| `bashwink skills audit\|review\|propose\|evaluate\|promote\|revoke ...` | Tool/skill audit, generated-program review, and skill-candidate lifecycle |
+| `bashwink debug ledger --run <id> add\|evidence\|confirm\|refute\|root-cause\|show` | Per-run debug hypothesis ledger backed by probe observations |
+| `bashwink sandbox suite` | Native sandbox qualification suite (macOS Seatbelt) |
 | `bashwink --version` / `--help` | Print version or CLI usage |
 
 Interactive commands inside `bashwink`: `/setup`, `/trust`, `/help`, `/exit` (`Ctrl+C` cancels the active request/command or exits cleanly at prompt).
@@ -253,8 +265,8 @@ python3 scripts/verify_bashwink_docs.py --check-manifest
 
 ## Known limitations
 
-- **Not an OS sandbox:** Workspace trust, diff previews, command confirmations, symlink/`.git`/protected-root checks reduce accidents, but approved shell commands execute with your OS user permissions. `bashwink --sandbox` is not shipped in standalone `0.2.0-alpha.3` and fails closed with exit `3`.
-- **OpenAI-compatible endpoint scope:** Talks HTTPS (hosted) or loopback HTTP/HTTPS (local) Chat Completions; multi-agent workers and MCP servers remain out of scope for this foreground single-task alpha.
+- **Not an OS sandbox:** Workspace trust, diff previews, command confirmations, symlink/`.git`/protected-root checks reduce accidents, but approved shell commands execute with your OS user permissions. `bashwink --sandbox` is not shipped in standalone `0.2.0-alpha.3` and fails closed with exit `3`. Phase 4 adds a native macOS `sandbox-exec` (Seatbelt) backend used by `team` shell workers and exercised by `bashwink sandbox suite` — it is macOS-only and refuses native execution on Linux and Windows.
+- **OpenAI-compatible endpoint scope:** Talks HTTPS (hosted) or loopback HTTP/HTTPS (local) Chat Completions; MCP servers remain out of scope for this foreground single-task alpha. Phase 4 team workers exist behind the open Phase 4 gate; they are not part of the released alpha surface.
 - **Platform verification status:** Qualified locally on macOS Apple Silicon (`darwin-arm64`) on both Node `v22.13.0` and `v22.23.2`. Windows x64 (`win32-x64`), macOS Intel (`darwin-x64`), Linux x64/ARM64 (glibc & musl) remain **UNVERIFIED** until run on those hosts/runners; see [supported platforms](docs/bashwink/SUPPORTED_PLATFORMS.md).
 - **Historical fork baseline:** Legacy `v0.1.0-alpha.1` scripts and `vendor/engine/` are retained only as the documented rollback baseline ([ADR-015](docs/bashwink/ADR-015-STANDALONE-CODING-ALPHA.md), `e4d675111fc93906803dd638af4d36eaf6ad91f0`). Do not use `scripts/build_npm_package.py` on `main`; use `npm run install:local`.
 

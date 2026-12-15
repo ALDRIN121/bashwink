@@ -2965,6 +2965,13 @@ async function handleDebug(
         }
         working.recordObservation(pointer, detail)
       }
+      {
+        const t = ledger.all().find((h) => h.id === id)
+        if (t === undefined || t.runId !== runIdFlag || t.workspace !== debugWorkspaceKey(ctx)) {
+          io.writeError(`hypothesis '${id}' is not in run '${runIdFlag}' scope (foreign-run operation refused)\n`)
+          return 1
+        }
+      }
       ledger.attachEvidence(id, pointer)
       saveLedger(ctx, ledger, runIdFlag)
       io.write(`evidence attached to ${id}\n`)
@@ -2973,9 +2980,20 @@ async function handleDebug(
     if (sub === "confirm") {
       const id = readFlag(args, "--id")
       if (!id) {
-        io.writeError("usage: bashwink debug ledger confirm --id <id>\n")
+        io.writeError("usage: bashwink debug ledger confirm --id <id> [--test <distinguishing test>]\n")
         return 2
       }
+      // R4-019 (round 4): operations are scoped to the requested run --
+      // a hypothesis from another run/workspace refuses here.
+      const target = ledger.all().find((h) => h.id === id)
+      if (target === undefined || target.runId !== runIdFlag || target.workspace !== debugWorkspaceKey(ctx)) {
+        io.writeError(`hypothesis '${id}' is not in run '${runIdFlag}' scope (foreign-run operation refused)\n`)
+        return 1
+      }
+      // The auto-opened triggering hypothesis carries no distinguishing
+      // test; the operator names it here (confirm() requires one).
+      const test = readFlag(args, "--test")
+      if (test !== undefined) ledger.setDistinguishingTest(id, test)
       ledger.confirm(id)
       saveLedger(ctx, ledger, runIdFlag)
       io.write(`hypothesis ${id} confirmed\n`)
@@ -2987,6 +3005,13 @@ async function handleDebug(
       if (!id || !reason) {
         io.writeError("usage: bashwink debug ledger refute --id <id> --reason <text>\n")
         return 2
+      }
+      {
+        const t = ledger.all().find((h) => h.id === id)
+        if (t === undefined || t.runId !== runIdFlag || t.workspace !== debugWorkspaceKey(ctx)) {
+          io.writeError(`hypothesis '${id}' is not in run '${runIdFlag}' scope (foreign-run operation refused)\n`)
+          return 1
+        }
       }
       ledger.refute(id, reason)
       saveLedger(ctx, ledger, runIdFlag)

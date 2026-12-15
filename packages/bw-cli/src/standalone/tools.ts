@@ -69,13 +69,14 @@ export function selectToolDefinitions(capabilities: {
 let executeCodeQualifiedCache: boolean | undefined
 
 /**
- * R4-009: availability means QUALIFIED, not merely present. The backend
- * must actually enforce (probe passes) and must not be disabled by the
- * operator (`BASHWINK_DISABLE_SANDBOX=1`). The probe is synchronous-
- * unavailable here, so qualification means: darwin + sandbox-exec present
- * AND not disabled -- dispatch itself re-probes and refuses on failure,
- * so the registry never advertises a capability dispatch would refuse
- * for platform/disable reasons. Cached per process.
+ * R4-009 (round 3): availability means QUALIFIED. The synchronous
+ * registry gate is darwin + sandbox-exec present + not disabled; the
+ * first actual dispatch probe REFINES the cache via
+ * `recordExecuteCodeQualification` (enforced -> qualified, refused ->
+ * disqualified for the rest of the process), so the registry never
+ * keeps advertising a capability the backend has just refused.
+ * Dispatch still re-probes and refuses on its own -- the cache only
+ * stops advertisement after an observed refusal.
  */
 export function executeCodeAvailable(): boolean {
   if (executeCodeQualifiedCache !== undefined) return executeCodeQualifiedCache
@@ -85,6 +86,11 @@ export function executeCodeAvailable(): boolean {
   executeCodeQualifiedCache =
     !disabled && process.platform === "darwin" && existsSync("/usr/bin/sandbox-exec")
   return executeCodeQualifiedCache
+}
+
+/** R4-009: refine the cached verdict from an observed probe outcome. */
+export function recordExecuteCodeQualification(enforced: boolean): void {
+  executeCodeQualifiedCache = enforced
 }
 
 /** Test hook: forget the cached qualification verdict. */

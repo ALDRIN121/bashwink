@@ -42,6 +42,7 @@ import {
   disposeProbePolicy,
   type NativeEvidence,
 } from "./native-backend.ts"
+import { recordExecuteCodeQualification } from "./tools.ts"
 import type { PreparedCommand } from "./tools.ts"
 import type { StandaloneConfig } from "./types.ts"
 import { runWithBackend } from "./execution-backend.ts"
@@ -166,6 +167,9 @@ export async function executeCodeIsolated(input: ExecuteCodeInput): Promise<Prog
       runtimePath: input.runtimePath,
     })
     evidenceRef = evidence
+    // R4-009: refine the registry qualification cache from the observed
+    // probe (a refusal stops execute_code advertisement process-wide).
+    recordExecuteCodeQualification(evidence.enforced)
     if (!evidence.enforced)
       return fail("denied", "native probe did not observe enforcement; refusing to run unconfined")
 

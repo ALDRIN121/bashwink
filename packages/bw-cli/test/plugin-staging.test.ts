@@ -13,7 +13,7 @@ import {
 } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
-import { mustCopyPlugin, stagePlugins } from "../src/paths.js"
+import { mustCopyPlugin, renameDirectory, stagePlugins } from "../src/paths.js"
 
 const root = realpathSync(mkdtempSync(path.join(tmpdir(), "bw-staging-")))
 afterAll(() => rmSync(root, { recursive: true, force: true }))
@@ -158,5 +158,64 @@ describe("home directory", () => {
     ])
       expect(directory.startsWith(profile)).toBe(true)
     expect(resolved.config).toBe(path.join(profile, ".config", "bashwink"))
+  })
+})
+
+describe("renaming a freshly staged directory", () => {
+  const failing = (codes: readonly string[]) => {
+    const calls: string[] = []
+    const rename = (from: string, to: string) => {
+      calls.push(`${from}->${to}`)
+      const code = codes[calls.length - 1]
+      if (code !== undefined) throw Object.assign(new Error(code), { code })
+    }
+    return { calls, rename }
+  }
+
+  test("on Windows a transient lock (EPERM, EACCES, EBUSY) is retried with bounded backoff", () => {
+    const f = failing(["EPERM", "EACCES", "EBUSY"])
+    const waits: number[] = []
+    renameDirectory("a", "b", {
+      platform: "win32",
+      rename: f.rename,
+      sleep: (ms) => waits.push(ms),
+    })
+    expect(f.calls).toEqual(["a->b", "a->b", "a->b", "a->b"])
+    expect(waits).toEqual([10, 20, 40])
+  })
+
+  test("a lock that never clears still fails, after a bounded number of attempts", () => {
+    const f = failing(Array(20).fill("EPERM"))
+    const waits: number[] = []
+    expect(() =>
+      renameDirectory("a", "b", {
+        platform: "win32",
+        rename: f.rename,
+        sleep: (ms) => waits.push(ms),
+      }),
+    ).toThrow("EPERM")
+    expect(f.calls.length).toBe(10)
+    expect(waits.reduce((sum, ms) => sum + ms, 0)).toBeLessThanOrEqual(1_500)
+  })
+
+  test("other platforms and other errors are not retried", () => {
+    for (const [platform, code] of [
+      ["linux", "EPERM"],
+      ["darwin", "EBUSY"],
+      ["win32", "ENOENT"],
+      ["win32", "EEXIST"],
+    ] as const) {
+      const f = failing([code])
+      expect(() =>
+        renameDirectory("a", "b", {
+          platform,
+          rename: f.rename,
+          sleep: () => {
+            throw new Error("must not wait")
+          },
+        }),
+      ).toThrow(code)
+      expect(f.calls.length).toBe(1)
+    }
   })
 })

@@ -352,11 +352,48 @@ function publishDirectory(built: string, target: string): void {
   try {
     if (existsSync(target) || isLink(target)) {
       displaced = `${target}.old-${process.pid}`
-      renameSync(target, displaced)
+      renameDirectory(target, displaced)
     }
-    renameSync(built, target)
+    renameDirectory(built, target)
   } finally {
     if (displaced !== undefined) rmSync(displaced, { recursive: true, force: true })
+  }
+}
+
+const RENAME_ATTEMPTS = 10
+const TRANSIENT_WINDOWS_RENAME = new Set(["EPERM", "EACCES", "EBUSY"])
+const SLEEP_CELL = new Int32Array(new SharedArrayBuffer(4))
+
+/**
+ * Rename a directory that was just written.
+ *
+ * On Windows a virus scanner or search indexer can briefly hold a handle inside a fresh copy, so
+ * the rename fails with EPERM, EACCES or EBUSY even though nothing is wrong. Those codes are
+ * retried there with a short, bounded backoff (about one second in total); every other error,
+ * and every error on other platforms, is thrown at once.
+ */
+export function renameDirectory(
+  from: string,
+  to: string,
+  options: {
+    /** Test hooks. */
+    readonly platform?: NodeJS.Platform
+    readonly rename?: (from: string, to: string) => void
+    readonly sleep?: (ms: number) => void
+  } = {},
+): void {
+  const rename = options.rename ?? renameSync
+  const sleep = options.sleep ?? ((ms: number) => Atomics.wait(SLEEP_CELL, 0, 0, ms))
+  const windows = (options.platform ?? process.platform) === "win32"
+  for (let attempt = 1; ; attempt++) {
+    try {
+      rename(from, to)
+      return
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code ?? ""
+      if (!windows || !TRANSIENT_WINDOWS_RENAME.has(code) || attempt >= RENAME_ATTEMPTS) throw error
+      sleep(Math.min(10 * 2 ** (attempt - 1), 200))
+    }
   }
 }
 
@@ -416,7 +453,7 @@ export function stagePlugins(
         if (copy) copyPlugin(spec.directory, built)
         else symlinkSync(spec.directory, built, "dir")
         if (options.preserveExisting) publishDirectory(built, target)
-        else renameSync(built, target)
+        else renameDirectory(built, target)
       } finally {
         rmSync(temporary, { recursive: true, force: true })
       }

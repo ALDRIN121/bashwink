@@ -25,7 +25,9 @@
 
 import { createHash } from "node:crypto"
 import { spawnSync } from "node:child_process"
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync,
+  rmSync,
+} from "node:fs"
 import path from "node:path"
 import type { RunLedger } from "./run-ledger.ts"
 import type { TeamConsole } from "./phase4-audit.ts"
@@ -329,14 +331,19 @@ export function allocateWorktree(input: {
     baseCommit: input.baseCommit ?? null,
     allocatedAt: new Date().toISOString(),
   }
+  // R4-012 (round 3): the allocation record is DURABLE and REQUIRED --
+  // if it cannot persist, allocation fails (and the just-created
+  // worktree/branch are rolled back) rather than leaving an unverifiable
+  // checkout that release() would later have to trust by name alone.
+  const recordFile = path.join(path.dirname(worktree), `.allocation-${input.childId}.json`)
   try {
-    writeFileSync(
-      path.join(path.dirname(worktree), `.allocation-${input.childId}.json`),
-      `${JSON.stringify(record, null, 2)}\n`,
-      { mode: 0o600 },
+    writeFileSync(recordFile, `${JSON.stringify(record, null, 2)}\n`, { mode: 0o600 })
+  } catch (error) {
+    git(["worktree", "remove", "--force", worktree], input.repoDir)
+    git(["branch", "-D", branch], input.repoDir)
+    throw new Error(
+      `worktree allocation record could not persist for '${input.childId}' (rolled back): ${error instanceof Error ? error.message : String(error)}`,
     )
-  } catch {
-    // allocation itself succeeded; record is advisory — release re-verifies via git
   }
   return { worktree, branch }
 }
@@ -397,6 +404,56 @@ export function releaseWorktree(input: {
     throw new Error(
       `branch '${branch}' has unmerged work and --force was not given; preserved (nothing released)`,
     )
+  // R4-012 (round 3): release requires the durable allocation record --
+  // repo, worktree path, branch and base must match this release. A
+  // hand-created clean worktree with matching names but no record (or a
+  // mismatched record) is preserved, never removed.
+  const recordFile = path.join(path.dirname(wt), `.allocation-${childId}.json`)
+  let allocationRecord: WorktreeAllocation | null = null
+  try {
+    allocationRecord = JSON.parse(readFileSync(recordFile, "utf8")) as WorktreeAllocation
+  } catch {
+    allocationRecord = null
+  }
+  if (allocationRecord === null) {
+    // Idempotent re-release: a fully released allocation (worktree,
+    // branch and record all gone) is a successful no-op. Anything ELSE
+    // without a record is an unrecorded checkout and is preserved.
+    const anyBranch = git(["branch", "--list", branch], input.repoDir).stdout.trim().length > 0
+    if (!existsSync(wt) && !anyBranch) return
+    throw new Error(
+      `refusing to release '${wt}': no durable allocation record at '${recordFile}' (unrecorded checkouts are preserved)`,
+    )
+  }
+  // Compare canonical spellings: allocation recorded the path as given
+  // (possibly the /var alias); release canonicalizes through the repo.
+  const canonPath = (q: string): string => {
+    try {
+      return realpathSync(q)
+    } catch {
+      let cur = path.resolve(q)
+      const parts: string[] = []
+      for (;;) {
+        try {
+          return path.join(realpathSync(path.dirname(cur)), path.basename(cur), ...parts)
+        } catch {
+          const parent = path.dirname(cur)
+          if (parent === cur) return path.resolve(q)
+          parts.unshift(path.basename(cur))
+          cur = parent
+        }
+      }
+    }
+  }
+  if (
+    allocationRecord.childId !== childId ||
+    allocationRecord.branch !== branch ||
+    canonPath(allocationRecord.worktree) !== canonPath(wt) ||
+    canonPath(allocationRecord.repoDir) !== canonPath(repo)
+  )
+    throw new Error(
+      `refusing to release '${wt}': allocation record mismatch (record child='${allocationRecord.childId}', branch='${allocationRecord.branch}'; not this allocation)`,
+    )
   const worktreeExists = existsSync(wt)
   // R4-012: a MISSING worktree with its branch still present is a recovery
   // case, not a cleanup case. Never delete the branch out from under a
@@ -438,6 +495,13 @@ export function releaseWorktree(input: {
       throw new Error(
         `branch cleanup failed for '${branch}': ${(deleted.stderr || deleted.stdout).trim()}`,
       )
+  }
+  // Allocation fully released: the record is spent (a second release
+  // refuses on the missing record, never double-deletes).
+  try {
+    rmSync(recordFile, { force: true })
+  } catch {
+    /* record removal is bookkeeping; the worktree/branch are gone */
   }
 }
 
@@ -1135,6 +1199,32 @@ export function integrateChildren(input: {
   )
   if (added.status !== 0)
     throw new Error(`integration worktree failed: ${(added.stderr || added.stdout).trim()}`)
+  // R4-012 (round 3): the integration allocation carries the same durable
+  // record discipline as child allocations (release verifies it).
+  try {
+    writeFileSync(
+      path.join(path.dirname(worktree), `.allocation-integration.json`),
+      `${JSON.stringify(
+        {
+          childId: "integration",
+          worktree,
+          branch: "bashwink/integration",
+          repoDir: path.resolve(input.repoDir),
+          baseCommit: input.baseCommit,
+          allocatedAt: new Date().toISOString(),
+        },
+        null,
+        2,
+      )}\n`,
+      { mode: 0o600 },
+    )
+  } catch (error) {
+    git(["worktree", "remove", "--force", worktree], input.repoDir)
+    git(["branch", "-D", "bashwink/integration"], input.repoDir)
+    throw new Error(
+      `integration allocation record could not persist (rolled back): ${error instanceof Error ? error.message : String(error)}`,
+    )
+  }
   const merged: string[] = []
   const conflicts: { childId: string; reason: string }[] = []
   for (const child of input.children) {

@@ -175,14 +175,25 @@ export function buildNativeProfile(options: NativeProfileOptions): string {
     `                  (subpath ${scratch})${(options.readableRoots ?? [])
       .map((root) => {
         const canon = canonicalDir(root)
-        // A declared program FILE needs a literal grant; a directory
-        // root needs subpath. stat decides (missing path -> literal, the
-        // narrower grant).
+        // R4-001 (round 5): canonical authority check. A readable root
+        // inside the confined trees earns a subpath grant; a root
+        // OUTSIDE them earns only a literal grant and only when it is
+        // an existing regular FILE (the operator-declared program).
+        // An outside DIRECTORY refuses -- canonicalizing must never
+        // silently widen authority.
+        const insideTree = (base: string): boolean => canon === base || canon.startsWith(`${base}/`)
         let isFile = false
         try {
           isFile = statSync(canon).isFile()
         } catch {
           isFile = false
+        }
+        if (!insideTree(canonWork) && !insideTree(canonScratch)) {
+          if (!isFile)
+            throw new Error(
+              `readable root '${root}' canonicalizes outside the confined trees and is not a program file (refusing to widen the profile)`,
+            )
+          return ` (literal ${sbLiteral(canon)})`
         }
         return isFile ? ` (literal ${sbLiteral(canon)})` : ` (subpath ${sbLiteral(canon)})`
       })
@@ -973,9 +984,13 @@ export async function runConfinedCommand(input: {
     // /private/var/... are different rules. Canonicalize argv entries
     // that are existing files (declared worker programs) so the granted
     // literal matches the launched path.
+    // R4-001 (round 5): relative args resolve against the EXECUTION
+    // directory (input.cwd canonicalized), never the host cwd.
+    const execCwd = canonicalDir(input.cwd)
     const canonicalArgs = input.args.map((a) => {
       try {
-        return existsSync(a) ? realpathSync(a) : a
+        const abs = path.isAbsolute(a) ? a : path.resolve(execCwd, a)
+        return existsSync(abs) ? realpathSync(abs) : a
       } catch {
         return a
       }

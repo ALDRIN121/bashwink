@@ -211,7 +211,7 @@ test("R4-011: a branch drifted since the run is refused (observed != claimed pat
     f.git(["commit", "-qm", "post-run drift"], wt)
     const preview = await runIntegrate(f, ["--preview", "--approve", "kid-a"])
     assert.equal(preview.code, 1)
-    assert.match(preview.out, /REFUSED.*branch drift/)
+    assert.match(preview.out, /REFUSED.*content drift/)
     const applied = await runIntegrate(f, ["--approve", "kid-a"])
     assert.equal(applied.code, 1)
     assert.equal(existsSync(path.join(f.repo, ".bashwink-worktrees", "integration")), false)

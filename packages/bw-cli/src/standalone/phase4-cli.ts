@@ -886,10 +886,18 @@ function recordUndispatchedOutcomes(
 ): void {
   for (const r of results) {
     if (r.artifact !== undefined) continue
+    // R4-004 (round 5): launches derive from the LEDGER's dispatch proof,
+    // never a hardcoded 0 -- an artifact-less outcome after a real start
+    // (dispatch exception) records launches truthfully.
+    const rec = ledger
+      .reservations()
+      .find((x) => x.callId.endsWith(`:${r.envelope.id}:reserve`))
+    const launches = rec?.dispatchedAt !== undefined ? 1 : 0
     recordChildEvent(ledger, r.envelope.id, `undispatched:${r.status}`, {
       status: r.status,
       reasons: [...r.reasons],
-      launches: 0,
+      launches,
+      dispatchedAt: rec?.dispatchedAt ?? null,
     })
   }
 }
@@ -1101,24 +1109,29 @@ function scrubbedChildEnv(envelope: ChildEnvelope): Record<string, string> {
  * Collection failure is an error, never an empty list.
  */
 function observedChangedPaths(worktree: string, baseCommit: string): string[] {
-  const committed = gitOut(worktree, ["diff", "--name-only", baseCommit])
+  // R4-010 (round 5): NUL-delimited output -- paths containing newlines
+  // or spaces are unambiguous (no trim/split heuristics).
+  const committed = gitOut(worktree, ["diff", "--name-only", "-z", baseCommit])
   if (committed.status !== 0)
     throw new Error(
       `changed-path collection failed (diff vs base): ${(committed.stderr || committed.stdout).trim().slice(0, 300)}`,
     )
-  const committedPaths = committed.stdout
-    .split("\n")
-    .map((l) => l.trim())
-    .filter(Boolean)
-  const uncommitted = gitOut(worktree, ["status", "--porcelain", "--untracked-files=all"])
+  const committedPaths = committed.stdout.split("\0").filter(Boolean)
+  const uncommitted = gitOut(worktree, ["status", "--porcelain=v1", "-z", "--untracked-files=all"])
   if (uncommitted.status !== 0)
     throw new Error(
       `changed-path collection failed (status): ${(uncommitted.stderr || uncommitted.stdout).trim().slice(0, 300)}`,
     )
-  const statusPaths = uncommitted.stdout
-    .split("\n")
-    .map((line) => line.slice(3).trim())
-    .filter(Boolean)
+  // Porcelain -z: entries are `XY <path>\0` (rename: `XY <path>\0<orig>\0`).
+  const statusPaths: string[] = []
+  const entries = uncommitted.stdout.split("\0")
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i]!
+    if (entry.length < 4) continue
+    const xy = entry.slice(0, 2)
+    statusPaths.push(entry.slice(3))
+    if (xy.includes("R") || xy.includes("C")) i += 1 // orig path consumes next field
+  }
   return [...new Set([...committedPaths, ...statusPaths])].sort()
 }
 
@@ -1154,22 +1167,33 @@ function verifyChildPatch(
     problems.push(
       `branch '${result.branch}' does not descend from base ${recordedBase.slice(0, 12)} (drifted or foreign)`,
     )
-  const diff = gitOut(repoDir, ["diff", "--name-only", recordedBase, result.branch])
-  if (diff.status !== 0) {
-    problems.push(
-      `cannot diff '${result.branch}' vs base: ${(diff.stderr || diff.stdout).trim().slice(0, 200)}`,
-    )
-    return { ok: false, problems }
+  // R4-011 (round 5): compare against WORKTREE content when it survives
+  // (uncommitted worker output is genuine -- branch diffs cannot
+  // reproduce it). Fall back to the branch diff only when the worktree
+  // is gone (then the patch-digest check below binds committed bytes).
+  let observed: readonly string[]
+  const wt = result.worktree
+  if (wt !== undefined && existsSync(wt)) {
+    try {
+      observed = observedChangedPaths(wt, recordedBase)
+    } catch (error) {
+      problems.push(`worktree changed-path collection failed: ${error instanceof Error ? error.message : String(error)}`)
+      return { ok: false, problems }
+    }
+  } else {
+    const diff = gitOut(repoDir, ["diff", "--name-only", "-z", recordedBase, result.branch])
+    if (diff.status !== 0) {
+      problems.push(
+        `cannot diff '${result.branch}' vs base: ${(diff.stderr || diff.stdout).trim().slice(0, 200)}`,
+      )
+      return { ok: false, problems }
+    }
+    observed = diff.stdout.split("\0").map((l) => l.trim()).filter(Boolean).sort()
   }
-  const observed = diff.stdout
-    .split("\n")
-    .map((l) => l.trim())
-    .filter(Boolean)
-    .sort()
   const claimed = [...(artifact.changedPaths ?? [])].sort()
   if (JSON.stringify(observed) !== JSON.stringify(claimed))
     problems.push(
-      `branch drift: observed paths [${observed.join(", ")}] != artifact paths [${claimed.join(", ")}]`,
+      `content drift: observed paths [${observed.join(", ")}] != artifact paths [${claimed.join(", ")}]`,
     )
   // R4-011: content identity. The recorded patch digest must match the
   // current branch diff bytes, and the recorded tree digest must match
@@ -1229,19 +1253,37 @@ async function handleTeamIntegrate(
     return 1
   }
   const results = readJsonFile(resultsFile) as ChildResult[]
+  // R4-004 (round 5): integration verifies the run ledger first --
+  // forged results against an unverifiable ledger refuse.
+  {
+    const ledgerDir = phase4Dir(ctx.dataDir, runId)
+    if (RunLedger.exists(ledgerDir)) {
+      try {
+        const ledger = RunLedger.open({ dir: ledgerDir })
+        const expected = (readJsonFile(resultsFile) as ChildResult[]).map((r) => r.envelope.id)
+        ledger.verifyActors(expected)
+      } catch (error) {
+        io.writeError(
+          `run ledger verification failed for '${runId}': ${error instanceof Error ? error.message : String(error)} (refusing integration on unverified evidence)\n`,
+        )
+        return 1
+      }
+    }
+  }
+
 
   // R4-011: the run's recorded pinned base is authoritative. A
   // caller-supplied --base must match it exactly; otherwise the whole
   // integration refuses (stale selections never merge).
   // R4-011 (round 3): the recorded repository is part of the binding --
   // results recorded against a DIFFERENT repo refuse here.
-  const recordedRepos = [...new Set(results.map((r) => r.repoDir).filter((q): q is string => typeof q === "string"))]
-  // R4-011 (round 4): missing recorded repo metadata refuses -- absence
-  // is not a pass.
-  if (recordedRepos.length === 0) {
-    io.writeError("results record no repository; refusing integration (results predate repo recording)\n")
+  // R4-011 (round 5): EVERY result must record a repository -- a mixed
+  // set discards nothing; any missing or foreign value refuses.
+  if (results.some((r) => typeof r.repoDir !== "string" || r.repoDir.length === 0)) {
+    io.writeError("results include records with no repository; refusing integration (incomplete metadata)\n")
     return 1
   }
+  const recordedRepos = [...new Set(results.map((r) => r.repoDir).filter((q): q is string => typeof q === "string"))]
   if (recordedRepos.length > 0) {
     const canonRepo = (() => {
       try {
@@ -1324,6 +1366,19 @@ async function handleTeamIntegrate(
     io.write("preview only — nothing merged. Re-run with --approve <childId> per child to apply.\n")
     return anyDrift ? 1 : 0
   }
+  // R4-011 (round 5): unknown or non-succeeded approved ids refuse --
+  // they must never silently disappear from the selection.
+  {
+    const badApproved = [...approved].filter(
+      (id) => !results.some((r) => r.envelope.id === id && r.status === "succeeded"),
+    )
+    if (badApproved.length > 0) {
+      io.writeError(
+        `approved ids do not name succeeded children: [${badApproved.join(", ")}] (refusing incomplete selection)\n`,
+      )
+      return 1
+    }
+  }
   const mergeable = results.filter(
     (r) =>
       r.status === "succeeded" &&
@@ -1364,6 +1419,12 @@ async function handleTeamIntegrate(
     integratedTreeDigest = observedTreeDigestOf(integration.worktree, base)
   } catch {
     integratedTreeDigest = null
+  }
+  // R4-011 (round 5): an unavailable integrated-tree digest forces
+  // failure -- integrated identity is never optional.
+  if (integratedTreeDigest === null) {
+    io.writeError("integrated tree digest unavailable; refusing to record a successful integration\n")
+    return 1
   }
   const stateDir = phase4Dir(ctx.dataDir, runId)
   writeJsonFile(path.join(stateDir, "integration.json"), {

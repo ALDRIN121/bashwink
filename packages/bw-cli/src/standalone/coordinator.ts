@@ -1340,18 +1340,69 @@ export function integrateChildren(input: {
     // worktree is gone, only an unchanged branch tip whose diff
     // reproduces the recorded patch (verifyChildPatch enforced that at
     // the CLI layer) may merge, by branch name.
-    let mergeTarget = child.branch
+    // R4-011 (round 5): FREEZE OR REFUSE. The verified content is the
+    // child's WORKTREE (uncommitted output included -- branch-diff
+    // identity checks refuse genuine uncommitted writers before this
+    // point, so verification at the CLI layer compares worktree
+    // content). Freeze commits that exact content; ANY failure refuses
+    // the child outright -- silent fallback to the mutable branch is
+    // deleted. A child with no surviving worktree merges only when the
+    // CLI layer proved the branch diff reproduces the recorded patch.
+    const artifact = child.artifact
+    let mergeTarget: string
     if (child.worktree !== undefined && existsSync(child.worktree)) {
-      const frozen = git(["add", "-A"], child.worktree)
-      if (frozen.status === 0) {
-        const committed = git(
-          ["commit", "-q", "--allow-empty", "-m", `bashwink-freeze:${child.envelope.id}`],
-          child.worktree,
-        )
-        const head = git(["rev-parse", "HEAD"], child.worktree)
-        if (committed.status === 0 && head.status === 0 && head.stdout.trim().length > 0)
-          mergeTarget = head.stdout.trim()
+      const staged = git(["add", "-A"], child.worktree)
+      if (staged.status !== 0) {
+        conflicts.push({
+          childId: child.envelope.id,
+          reason: `freeze staging failed: ${(staged.stderr || staged.stdout).trim().slice(0, 300)} (refusing unverified content)`,
+        })
+        continue
       }
+      const committed = git(
+        ["commit", "-q", "--allow-empty", "-m", `bashwink-freeze:${child.envelope.id}`],
+        child.worktree,
+      )
+      if (committed.status !== 0) {
+        conflicts.push({
+          childId: child.envelope.id,
+          reason: `freeze commit failed: ${(committed.stderr || committed.stdout).trim().slice(0, 300)} (refusing unverified content)`,
+        })
+        continue
+      }
+      const head = git(["rev-parse", "HEAD"], child.worktree)
+      if (head.status !== 0 || head.stdout.trim().length === 0) {
+        conflicts.push({
+          childId: child.envelope.id,
+          reason: "freeze produced no commit (refusing unverified content)",
+        })
+        continue
+      }
+      mergeTarget = head.stdout.trim()
+      // Verify the frozen tree reproduces the reviewed artifact: diff the
+      // frozen commit against the base and compare paths to the claim.
+      const frozenDiff = git(
+        ["diff", "--name-only", `${input.baseCommit}..${mergeTarget}`],
+        input.repoDir,
+      )
+      if (frozenDiff.status !== 0) {
+        conflicts.push({
+          childId: child.envelope.id,
+          reason: `frozen tree verification failed: ${(frozenDiff.stderr || frozenDiff.stdout).trim().slice(0, 300)}`,
+        })
+        continue
+      }
+      const frozenPaths = frozenDiff.stdout.split("\n").map((l) => l.trim()).filter(Boolean).sort()
+      const claimed = [...(artifact?.changedPaths ?? [])].sort()
+      if (JSON.stringify(frozenPaths) !== JSON.stringify(claimed)) {
+        conflicts.push({
+          childId: child.envelope.id,
+          reason: `frozen tree paths [${frozenPaths.join(", ")}] != reviewed artifact paths [${claimed.join(", ")}] (refusing drifted content)`,
+        })
+        continue
+      }
+    } else {
+      mergeTarget = child.branch
     }
     const applied = git(["merge", "--no-ff", "--no-edit", mergeTarget], worktree)
     if (applied.status !== 0) {

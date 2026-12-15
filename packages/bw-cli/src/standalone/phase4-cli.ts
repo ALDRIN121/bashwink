@@ -1121,16 +1121,20 @@ function verifyChildPatch(
       problems.push(`re-observation failed: ${error instanceof Error ? error.message : String(error)}`)
     }
   } else if (worktree !== undefined) {
-    // Worktree gone: fall back to branch diff bytes (committed content only).
-    try {
-      const branchDiff = gitOut(repoDir, ["diff", recordedBase, result.branch])
-      if (branchDiff.status === 0 && artifact.patchId !== null && artifact.patchId !== undefined) {
-        const branchDigest = patchDigest(branchDiff.stdout)
-        if (artifact.patchId !== branchDigest)
-          problems.push("patch identity mismatch vs branch diff (content drifted since the run)")
-      }
-    } catch {
-      /* branch-diff fallback is best-effort only when the worktree is gone */
+    // R4-011 (round 3): worktree gone. The recorded patchId was taken over
+    // worktree bytes (including uncommitted/untracked content), which a
+    // branch diff CANNOT reproduce -- comparing different representations
+    // proved nothing. Refuse unless the branch diff (same --binary form)
+    // reproduces the recorded digest exactly (fully committed content).
+    const branchDiff = gitOut(repoDir, ["diff", "--binary", "--no-color", recordedBase, result.branch])
+    if (branchDiff.status !== 0) {
+      problems.push("worktree gone and branch diff unavailable (cannot reproduce recorded patch identity)")
+    } else if (artifact.patchId !== null && artifact.patchId !== undefined) {
+      const branchDigest = patchDigest(branchDiff.stdout)
+      if (artifact.patchId !== branchDigest)
+        problems.push(
+          "patch identity not reproducible from branch (worktree content was uncommitted or drifted; refusing unverifiable integration)",
+        )
     }
   }
   return { ok: problems.length === 0, problems }
@@ -1160,6 +1164,33 @@ async function handleTeamIntegrate(
   // R4-011: the run's recorded pinned base is authoritative. A
   // caller-supplied --base must match it exactly; otherwise the whole
   // integration refuses (stale selections never merge).
+  // R4-011 (round 3): the recorded repository is part of the binding --
+  // results recorded against a DIFFERENT repo refuse here.
+  const recordedRepos = [...new Set(results.map((r) => r.repoDir).filter((q): q is string => typeof q === "string"))]
+  if (recordedRepos.length > 0) {
+    const canonRepo = (() => {
+      try {
+        return realpathSync(repoDir)
+      } catch {
+        return path.resolve(repoDir)
+      }
+    })()
+    for (const rec of recordedRepos) {
+      const canonRec = (() => {
+        try {
+          return realpathSync(rec)
+        } catch {
+          return path.resolve(rec)
+        }
+      })()
+      if (canonRec !== canonRepo) {
+        io.writeError(
+          `results were recorded against repo '${rec}', not '${repoDir}' (foreign-run integration refused)\n`,
+        )
+        return 1
+      }
+    }
+  }
   const recordedBases = [...new Set(results.map((r) => r.baseCommit).filter((b): b is string => typeof b === "string"))]
   if (recordedBases.length === 0) {
     io.writeError("results record no pinned base; refusing integration (results predate pinned-base recording)\n")

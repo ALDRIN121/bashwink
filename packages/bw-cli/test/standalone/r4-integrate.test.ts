@@ -8,7 +8,7 @@
  */
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, lstatSync as fsLstat, mkdirSync, mkdtempSync, readFileSync, readlinkSync as fsReadlink, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import test from "node:test"
@@ -69,10 +69,22 @@ function fixture() {
   // R4-011: recorded content identity exactly as production derives it --
   // patchId over observedDiffText (diff vs base + untracked section), tree
   // digest over HEAD + that same text.
+  // R4-011 (round 3): derive exactly as production observedDiffText does
+  // (--binary tracked diff + untracked bytes/mode/symlink section).
   const observedDiffText = (wt: string) => {
-    const committed = git(["diff", base], wt)
-    const untracked = git(["ls-files", "--others", "--exclude-standard"], wt)
-    return `${committed}\n--untracked--\n${untracked}`
+    const committed = git(["diff", "--binary", "--no-color", base], wt)
+    const untracked = git(["ls-files", "--others", "--exclude-standard", "-z"], wt)
+    const chunks: string[] = [committed]
+    for (const rel of untracked.split("\0").filter(Boolean).sort()) {
+      const abs = path.join(wt, rel)
+      const st = fsLstat(abs)
+      if (st.isSymbolicLink()) chunks.push(`U ${rel} symlink -> ${fsReadlink(abs)}`)
+      else if (st.isFile()) {
+        const bytes = readFileSync(abs)
+        chunks.push(`U ${rel} mode=${(st.mode & 0o777).toString(8)} bytes=${bytes.length} sha=${patchDigest(bytes.toString("latin1"))}`)
+      } else chunks.push(`U ${rel} non-file mode=${(st.mode & 0o777).toString(8)}`)
+    }
+    return chunks.join("\n")
   }
   const recordedDiffText = observedDiffText(a.worktree)
   const recordedPatchId = patchDigest(recordedDiffText)

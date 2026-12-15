@@ -1841,6 +1841,11 @@ async function handleTeamDelegate(
   const wantsRun = runId !== undefined
   try {
     if (!wantsRun) {
+      // R4-015: preview uses the SAME plan execution will use -- including
+      // the run ledger's current usage when one exists for --run-less
+      // previews keyed by an existing run dir is not applicable, so fall
+      // back to parent-budget feasibility against envelope ceilings
+      // (budgetFeasibleChildren consults the parent when no ledger).
       const plan = planDelegation({ parent, children: spec.children })
       for (const b of plan.briefs) {
         io.write(

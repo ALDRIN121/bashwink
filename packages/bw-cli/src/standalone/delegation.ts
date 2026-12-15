@@ -239,12 +239,45 @@ export async function runDelegated(input: {
  * when a ledger is wired by the caller).
  */
 function budgetFeasibleChildren(
-  _parent: ParentGrant,
+  parent: ParentGrant,
   valid: readonly ChildEnvelope[],
   ledger: RunLedger | undefined,
   rejections: DelegationPlan["rejections"][number][],
 ): ChildEnvelope[] {
-  if (ledger === undefined) return [...valid]
+  if (ledger === undefined) {
+    // R4-015: without a ledger, plan-time feasibility still applies the
+    // parent grant's ceilings sequentially (same admission policy the
+    // ledger path uses) -- preview and execution agree.
+    let requests = 0
+    let tokens = 0
+    let costUsd = 0
+    const feasible: ChildEnvelope[] = []
+    for (const child of valid) {
+      const exhausted: string[] = []
+      if (requests + child.budget.maxRequests > parent.budget.maxRequests)
+        exhausted.push(`requests (${requests}+${child.budget.maxRequests} > ${parent.budget.maxRequests})`)
+      if (tokens + child.budget.maxTokens > parent.budget.maxTokens)
+        exhausted.push(`tokens (${tokens}+${child.budget.maxTokens} > ${parent.budget.maxTokens})`)
+      const childCost = child.budget.maxCostUsd ?? 0
+      if (
+        parent.budget.maxCostUsd !== undefined &&
+        costUsd + childCost > parent.budget.maxCostUsd
+      )
+        exhausted.push(`costUsd (${costUsd}+${childCost} > ${parent.budget.maxCostUsd})`)
+      if (exhausted.length > 0) {
+        rejections.push({
+          childId: child.id,
+          reasons: [`insufficient parent budget at plan time: ${exhausted.join(", ")}`],
+        })
+        continue
+      }
+      requests += child.budget.maxRequests
+      tokens += child.budget.maxTokens
+      costUsd += childCost
+      feasible.push(child)
+    }
+    return feasible
+  }
   const limits = ledger.snapshot().limits
   const used = ledger.usage()
   let requests = used.requests

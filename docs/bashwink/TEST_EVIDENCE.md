@@ -2789,3 +2789,11 @@ Full standalone gate recaptured at `e49c10c`: **551/552** (sole failure:
 BW-032 descendant-retirement control, timing-sensitive under full-suite
 load; isolated r4-native descendant controls pass). Phase 4 gate remains
 OPEN pending Codex round-2 re-review.
+
+## 2026-12-15 — Phase 4 round-2 remediation gate
+
+Full standalone suite at `e86493c`: **552/552 passed** (first fully green
+run; the BW-032 descendant-retirement control now passes deterministically
+via exact-pid + start-time-verified retirement). Docs audit PASS after
+status-vocabulary repair and manifest regeneration. Installed-binary
+proof + freeze for round 3 follow at this HEAD.

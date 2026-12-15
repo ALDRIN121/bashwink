@@ -85,3 +85,28 @@ BW-033/034/035/036/072/073; the CSV register is the canonical count
 - No Phase 4 ticket may be marked Done in the CSV until its acceptance evidence exists;
   CSV/status/manifest reconciliation happens at phase close (or per-ticket in a docs commit
   when a ticket genuinely completes).
+
+## Round-2 review remediation (2026-12-15, `7da0a86`..HEAD)
+
+Batched Codex round 2 (`CHANGES_REQUIRED`, 24 tasks R4-001…R4-024) remediated
+in commit batches on this branch: canonicalDir walk repair + create-only
+ancestor grants + declared-scope reads (R4-001), exact-pid descendant
+retirement (R4-007), scheduler signal propagation + claim-after-allocation
+(R4-013/R4-022), recoverable ledger open + full schema + atomic lock
+recovery (R4-002/R4-003), mandatory session links + full-effect digests
+(R4-004), run-bound mandatory broker ledger + prepared approvals +
+remaining-token bounds (R4-008), registry qualification cache (R4-009),
+untracked-bytes identity + read verifier (R4-010), repo-bound integration
+(R4-011), concurrent step reservation (R4-005), durable verified
+allocations (R4-012), worker board identity (R4-014), brief env survival
+(R4-015), skills trust-subject binding + resolving evaluation + exact-
+version promotion + corroborated retention (R4-016/017/018), triggering-
+hypothesis diagnosis gate + recorded observations (R4-019), comparator
+assertion diagnostics + skip stability (R4-020), register vocabulary +
+manifest regeneration (R4-021), guest-channel framing/setup/finally-drain
+(R4-023), canonical run/actor ID safety (R4-024).
+
+Full standalone gate at `e86493c`: **552/552**. Phase 4 gate remains OPEN
+pending round-3 re-review; BW-031/032/074 clean-host qualification
+evidence is still outstanding. CSV register: 19 P4 rows, 0 Done (all
+`In progress`); docs audit PASS.

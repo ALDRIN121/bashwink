@@ -725,6 +725,15 @@ export class RunLedger {
     )
   }
 
+  /** R4-003 (round 4): every record whose effect outcome is uncertain --
+   * dispatched-unsettled AND already-marked uncertain holds. Reconcile
+   * exposes ALL of them; none is silently omitted. */
+  uncertainHolds(): readonly ReservationRecord[] {
+    return Object.values(this.index.reservations).filter(
+      (r) => r.state === "uncertain" || (r.state === "pending" && r.dispatchedAt !== undefined),
+    )
+  }
+
   dispatchedUnsettled(): readonly ReservationRecord[] {
     return Object.values(this.index.reservations).filter(
       (r) => r.state === "pending" && r.dispatchedAt !== undefined,

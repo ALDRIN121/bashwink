@@ -814,8 +814,10 @@ export async function scheduleChildren(
         // children mid-command. Wakeups are now targeted waits
         // (MessageBoard.waitForMention) that executors opt into; the
         // child signal is reserved for timeout + operator cancel.
+        let timeoutFired = false
         const timed = new Promise<never>((_resolve, reject) => {
           timer = setTimeout(() => {
+            timeoutFired = true
             controller.abort()
             reject(new Error(`child '${envelope.id}' exceeded its timeout budget`))
           }, envelope.budget.timeoutMs)
@@ -852,20 +854,52 @@ export async function scheduleChildren(
               `first-dispatch claim refused: ${claim.reason ?? "unknown"} -- reconcile, re-dispatch refused`,
             )
         }
-        const artifact = await Promise.race([
-          options.executor({
-            envelope,
-            worktree,
-            branch,
-            signal: controller.signal,
-            reservationCallId,
-            brief: options.briefs?.get(envelope.id) ?? null,
-            board: options.board ?? null,
-          }),
-          timed,
-        ]).finally(() => {
-          if (timer !== undefined) clearTimeout(timer)
+        // R4-013 (round 4): DRAIN, don't race. The timeout timer aborts
+        // the controller (the executor receives the signal and retires
+        // its workload); the scheduler awaits the executor's actual
+        // settlement before releasing the slot or finalizing -- the old
+        // Promise.race finalized while a detached executor kept running.
+        const executorPromise = options.executor({
+          envelope,
+          worktree,
+          branch,
+          signal: controller.signal,
+          reservationCallId,
+          brief: options.briefs?.get(envelope.id) ?? null,
+          board: options.board ?? null,
         })
+        executorPromise.catch(() => {})
+        let artifact: ChildArtifact
+        try {
+          // Timeout classification: the timer's rejection is the budget
+          // verdict (status failed) even though the executor is drained.
+          const timedOut = (): boolean => timeoutFired
+          if (timedOut()) throw new Error(`child '${envelope.id}' exceeded its timeout budget`)
+          if (controller.signal.aborted) {
+            // Bounded drain: a well-behaved executor retires promptly
+            // after abort; if it does not settle within the grace, the
+            // catch path below finalizes as uncertain (hold retained)
+            // rather than hanging the scheduler. The late settlement is
+            // detached with a catch, never an unhandled rejection.
+            const raced = await Promise.race([
+              executorPromise.then((a) => ({ kind: "settled" as const, artifact: a })),
+              new Promise<{ kind: "grace" }>((resolve) => {
+                const g = setTimeout(() => resolve({ kind: "grace" }), 10_000)
+                g.unref?.()
+              }),
+            ])
+            if (raced.kind === "grace")
+              throw new Error(
+                `child '${envelope.id}' executor did not retire within the drain grace after abort (finalizing as uncertain)`,
+              )
+            artifact = raced.artifact
+          } else {
+            artifact = await executorPromise
+          }
+        } finally {
+          if (timer !== undefined) clearTimeout(timer)
+        }
+        void timed
         // BW-097: settle from the artifact's measured usage. Settlement is
         // idempotent in the ledger, so a retried settle cannot double-count.
         // R4-003: a refused settlement (e.g. overrun) is surfaced in the
@@ -920,7 +954,20 @@ export async function scheduleChildren(
           ...(pinnedBase !== undefined ? { baseCommit: pinnedBase } : {}),
           ...(options.repoDir !== undefined ? { repoDir: path.resolve(options.repoDir) } : {}),
         }
-        if (controller.signal.aborted) {
+        if (timeoutFired) {
+          // Budget timeout (the child's own ceiling fired) is FAILED,
+          // distinct from operator cancellation below.
+          results.set(envelope.id, {
+            envelope,
+            status: "failed",
+            ...located,
+            artifact,
+            reasons: [
+              `child '${envelope.id}' exceeded its timeout budget`,
+              ...problems,
+            ],
+          })
+        } else if (controller.signal.aborted) {
           // R4-013: checked first -- an aborted child is cancelled even
           // when settlement was withheld (problems non-empty).
           results.set(envelope.id, {

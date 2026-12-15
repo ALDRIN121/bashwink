@@ -2303,11 +2303,11 @@ async function handleTeamBudget(
         return 1
       }
       const reconcileLedger = RunLedger.open({ dir: dir2 })
-      const uncertain = reconcileLedger.dispatchedUnsettled()
+      const uncertain = reconcileLedger.uncertainHolds()
       const pending = reconcileLedger.undispatched()
-      io.write(`dispatched-unsettled (reconcile before resuming): ${uncertain.length}\n`)
+      io.write(`uncertain holds (reconcile before resuming): ${uncertain.length}\n`)
       for (const r of uncertain)
-        io.write(`  ${r.callId} actor=${r.actorId} reserved=${JSON.stringify(r.reserved)} dispatchedAt=${r.dispatchedAt ?? "?"}\n`)
+        io.write(`  ${r.callId} actor=${r.actorId} state=${r.state} reserved=${JSON.stringify(r.reserved)} dispatchedAt=${r.dispatchedAt ?? "?"}\n`)
       io.write(`pending undispatched (safe to release with confirmation): ${pending.length}\n`)
       for (const r of pending)
         io.write(`  ${r.callId} actor=${r.actorId} reserved=${JSON.stringify(r.reserved)}\n`)

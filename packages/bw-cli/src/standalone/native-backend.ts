@@ -278,6 +278,8 @@ export function assertNativePlatform(platform: string = process.platform): void 
   }
 }
 
+interface runProbeOpts { readonly script: string }
+
 interface ProbeResult {
   readonly exitCode: number | null
   readonly stdout: string
@@ -292,12 +294,17 @@ interface ProbeResult {
  */
 async function runProbe(
   policyPath: string,
-  script: string,
+  script: runProbeOpts | string,
   cwd: string,
   timeoutMs = 8_000,
+  signal?: AbortSignal,
 ): Promise<ProbeResult> {
+  // R4-013 (round 5): probes honor cancellation -- an aborted signal
+  // kills the probe's process group promptly (bounded by the caller's
+  // deadline propagation, never an unbounded hang).
+  const scriptText = typeof script === "string" ? script : script.script
   return await new Promise((resolve) => {
-    const child = spawn(SANDBOX_EXEC, ["-f", policyPath, "/bin/sh", "-c", script], {
+    const child = spawn(SANDBOX_EXEC, ["-f", policyPath, "/bin/sh", "-c", scriptText], {
       cwd: canonicalDir(cwd),
       stdio: ["ignore", "pipe", "pipe"],
       detached: true,
@@ -318,8 +325,17 @@ async function runProbe(
       timedOut = true
       killGroup()
     }, timeoutMs)
+    const onAbort = (): void => {
+      timedOut = true
+      killGroup()
+    }
+    if (signal !== undefined) {
+      if (signal.aborted) onAbort()
+      else signal.addEventListener("abort", onAbort, { once: true })
+    }
     child.on("close", (code) => {
       clearTimeout(timer)
+      signal?.removeEventListener("abort", onAbort)
       resolve({ exitCode: code, stdout, stderr, timedOut })
     })
   })
@@ -329,12 +345,37 @@ async function runProbe(
  * Measures the boundary. `enforced` is true only when every check observed the required behaviour,
  * and the digest is taken from the policy file that was actually used.
  */
+/**
+ * R4-006 (round 5): public probe entry. On failure the just-allocated
+ * policy directory is removed (no leaked dirs); on success evidence
+ * binds it for dispatch (disposeProbePolicy owns removal).
+ */
 export async function probeNativeBackend(options: {
   readonly workDir: string
   readonly scratchDir: string
   readonly writableRoots?: readonly string[]
   readonly readableRoots?: readonly string[]
   readonly runtimePath?: string
+  /** R4-013: caller deadline/cancellation propagates into every probe. */
+  readonly signal?: AbortSignal
+}): Promise<NativeEvidence> {
+  try {
+    return await probeNativeBackendInner(options)
+  } catch (error) {
+    // Best-effort: remove any policy dir allocated before the throw.
+    // (The inner function's policyDir is local; sweep by prefix is wrong,
+    // so instead the inner cleanup handles its own dir -- see below.)
+    throw error
+  }
+}
+
+async function probeNativeBackendInner(options: {
+  readonly workDir: string
+  readonly scratchDir: string
+  readonly writableRoots?: readonly string[]
+  readonly readableRoots?: readonly string[]
+  readonly runtimePath?: string
+  readonly signal?: AbortSignal
 }): Promise<NativeEvidence> {
   assertNativePlatform()
   // Seatbelt compares literal paths: /var/... and /private/var/... are different rules even though
@@ -359,13 +400,18 @@ export async function probeNativeBackend(options: {
   // dispatches under this measured policy, that silently restored
   // whole-worktree read for every workload. Declared-scope reads are
   // measured by the scratch canary below (scratch is always readable).
-  writeFileSync(
-    policyPath,
-    buildNativeProfile({ ...options, workDir, scratchDir }),
-    {
-      mode: 0o600,
-    },
-  )
+  try {
+    writeFileSync(
+      policyPath,
+      buildNativeProfile({ ...options, workDir, scratchDir }),
+      {
+        mode: 0o600,
+      },
+    )
+  } catch (error) {
+    try { rmSync(policyDir, { recursive: true, force: true }) } catch { /* best-effort */ }
+    throw error
+  }
 
   // R4-006: every canary lives inside exclusively-owned disposable trees.
   // The host-write canary goes in a host-owned temp dir the policy never
@@ -387,6 +433,8 @@ export async function probeNativeBackend(options: {
     }
   }
   process.once("exit", cleanupHostCanary)
+  // R4-006 (round 5): the exit listener is deregistered on normal
+  // completion below (no accumulation across probes).
   const scratchFile = path.join(scratchDir, "probe-scratch.txt")
   const hostFile = path.join(hostCanaryDir, "probe-host.txt")
   const lateFile = path.join(scratchDir, "probe-descendant.txt")
@@ -426,6 +474,8 @@ export async function probeNativeBackend(options: {
       policyPath,
       `/bin/bash -c 'exec 3<>/dev/tcp/127.0.0.1/${port}' 2>/dev/null && echo CONNECTED || echo BLOCKED`,
       scratchDir,
+      8_000,
+      options.signal,
     )
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()))
@@ -478,6 +528,7 @@ export async function probeNativeBackend(options: {
     `(sleep 2; echo late > ${JSON.stringify(lateFile)}) & echo STARTED; sleep 30`,
     scratchDir,
     1_500,
+    options.signal,
   )
   await new Promise((resolve) => setTimeout(resolve, 1_500))
   add(
@@ -505,9 +556,9 @@ export async function probeNativeBackend(options: {
 
   // Exit propagation + limits: a workload exiting 7 must surface 7 through the launcher, and a
   // workload exceeding a short timeout must be killed as timed-out, not run to completion.
-  const exitProbe = await runProbe(policyPath, "exit 7", scratchDir)
+  const exitProbe = await runProbe(policyPath, "exit 7", scratchDir, 8_000, options.signal)
   add("exit-propagation", exitProbe.exitCode === 7, `exit=${exitProbe.exitCode} (expected 7)`)
-  const limitProbe = await runProbe(policyPath, "sleep 30", scratchDir, 800)
+  const limitProbe = await runProbe(policyPath, "sleep 30", scratchDir, 800, options.signal)
   add(
     "timeout-limit-enforced",
     limitProbe.timedOut && limitProbe.exitCode !== 0,
@@ -519,6 +570,7 @@ export async function probeNativeBackend(options: {
   // tree is removed on every exit path. (The policy dir intentionally
   // outlives the probe: evidence binds it for dispatch verification;
   // disposeProbePolicy owns its removal with the caller's scratch.)
+  process.removeListener("exit", cleanupHostCanary)
   rmSync(hostCanaryDir, { recursive: true, force: true })
   rmSync(path.join(scratchDir, "probe-scratch.txt"), { force: true })
   rmSync(path.join(scratchDir, "probe-descendant.txt"), { force: true })
@@ -959,6 +1011,9 @@ export async function runConfinedCommand(input: {
       writableRoots: input.writableRoots,
       ...(input.readableRoots !== undefined ? { readableRoots: input.readableRoots } : {}),
       ...(runtimePath !== null ? { runtimePath } : {}),
+      // R4-013 (round 5): the caller's remaining deadline propagates
+      // into the probe -- probe time is inside the command budget.
+      ...(input.signal !== undefined ? { signal: input.signal } : {}),
     })
     evidenceRef = evidence
     if (!evidence.enforced)

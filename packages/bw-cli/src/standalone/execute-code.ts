@@ -172,6 +172,7 @@ export async function executeCodeIsolated(input: ExecuteCodeInput): Promise<Prog
       scratchDir,
       ...(input.readableRoots !== undefined ? { readableRoots: input.readableRoots } : {}),
       runtimePath: input.runtimePath,
+      ...(input.signal !== undefined ? { signal: input.signal } : {}),
     })
     evidenceRef = evidence
     // R4-009: refine the registry qualification cache from the observed

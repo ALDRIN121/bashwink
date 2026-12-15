@@ -203,6 +203,28 @@ export class ProgramBroker {
     // durable shared reservations bound to the parent run.
     if (deps.ledger === undefined || (typeof deps.ledger !== "object" || deps.ledger === null))
       throw new Error("ProgramBroker requires a durable run ledger (refusing ledger-less guest dispatch)")
+    // R4-008 (round 5): the ledger must be a real RunLedger-shaped object
+    // bound to THIS grant's run -- duck-typed impostors and foreign-run
+    // ledgers refuse at construction, before any dispatch.
+    const ledgerAny = deps.ledger as unknown as {
+      runId?: unknown
+      reserve?: unknown
+      settle?: unknown
+      claimDispatch?: unknown
+      snapshot?: unknown
+    }
+    if (
+      typeof ledgerAny.runId !== "string" ||
+      typeof ledgerAny.reserve !== "function" ||
+      typeof ledgerAny.settle !== "function" ||
+      typeof ledgerAny.claimDispatch !== "function" ||
+      typeof ledgerAny.snapshot !== "function"
+    )
+      throw new Error("ProgramBroker requires a real RunLedger (reserve/settle/claimDispatch/snapshot + runId; refusing impostor ledgers)")
+    if (ledgerAny.runId !== grant.runId)
+      throw new Error(
+        `ProgramBroker ledger run mismatch: grant run '${grant.runId}' != ledger run '${String(ledgerAny.runId)}' (foreign-run ledger refused)`,
+      )
     this.grant = grant
     this.deps = deps
   }
@@ -288,15 +310,31 @@ export class ProgramBroker {
     // ceiling for this call (bounded tool outputs), capped by what remains.
     const remainingTokens =
       this.grant.maxTokens >= 0 ? this.grant.maxTokens - this.usedTokens : Number.POSITIVE_INFINITY
+    // R4-008 (round 5): reserve the ACTUAL remaining ceiling, never a
+    // floor above what remains -- a 3-token grant admits one reference
+    // byte of output, charged exactly, with no free marker bytes.
     const tokenCharge = Math.min(
       this.grant.tokensPerRequest ?? 8192,
       remainingTokens,
     )
     if (remainingTokens < 1)
       return refuse("guest token budget exhausted (remaining < 1 token)", assessment.decision)
-    // Ledger upper bound: bounded tool outputs (read ≤32KiB, list ≤200
-    // entries, command ≤32KiB) → reserve a safe ceiling, settle measured.
-    const ledgerTokenReserve = Math.max(tokenCharge, 8192)
+    // R4-008 (round 5): reserve the FULL remaining ceiling upper bound
+    // (bounded by the grant), so measured settlement -- output plus
+    // proposal bytes -- can never overrun its own reservation.
+    // R4-008 (round 5): the reserve fits BOTH ceilings -- the grant's
+    // remaining and the ledger's remaining. A reserve above the ledger
+    // cap would refuse every call; below the measured output it would
+    // overrun settlement. Measured output is itself bounded by the
+    // grant bound above, so the min() is the honest upper bound.
+    const ledgerRemaining = Math.max(
+      0,
+      this.deps.ledger.snapshot().limits.maxTokens - this.deps.ledger.usage().tokens,
+    )
+    const ledgerTokenReserve =
+      this.grant.maxTokens >= 0
+        ? Math.min(remainingTokens, ledgerRemaining)
+        : Math.min(tokenCharge, ledgerRemaining)
     // R4-008: usedRequests already counts in-flight claims (incremented
     // synchronously below at claim time) -- adding inFlight.size again
     // double-counted every in-flight request and halved the grant.
@@ -311,16 +349,32 @@ export class ProgramBroker {
     this.usedTokens += tokenCharge
 
     const ledger = this.deps.ledger
+    // R4-008 (round 5): bind reservation + claim to the exact prepared
+    // action digest -- a replay under a different effect refuses.
+    const brokerActionDigest = createHash("sha256")
+      .update(
+        JSON.stringify([
+          this.grant.runId,
+          this.grant.programId,
+          tool,
+          action.target ?? "",
+          action.executable ?? "",
+          action.argv ?? [],
+          action.contentHash,
+        ]),
+      )
+      .digest("hex")
     const reserved =
       ledger !== undefined
         ? ledger.reserve({
             actorId: this.grant.actorId,
             callId,
+            actionDigest: brokerActionDigest,
             amount: { requests: 1, tokens: ledgerTokenReserve, costUsd: 0 },
           })
         : undefined
     if (reserved !== undefined && reserved.ok) {
-      const claim = ledger!.claimDispatch(callId)
+      const claim = ledger!.claimDispatch(callId, brokerActionDigest)
       if (!claim.ok) {
         this.inFlight.delete(callId)
         this.usedRequests -= 1
@@ -350,18 +404,45 @@ export class ProgramBroker {
       // Bound by REMAINING grant tokens (post-claim), floored at 0 -- a
       // tiny grant yields a tiny (possibly empty) first response, never a
       // free 1024-byte allowance.
-      const remainingNow =
-        this.grant.maxTokens >= 0 ? this.grant.maxTokens - this.usedTokens : Number.POSITIVE_INFINITY
-      const maxOutputBytes = remainingNow === Number.POSITIVE_INFINITY
-        ? 32 * 1024
-        : Math.max(0, remainingNow * 4)
+      // R4-008 (round 5): the bound is THIS call's claimed allowance
+      // (tokenCharge, already added to usedTokens at claim time) -- the
+      // earlier `maxTokens - usedTokens` read zero after its own claim and
+      // starved every tiny-grant first response. 4 bytes per token.
+      const maxOutputBytes =
+        this.grant.maxTokens >= 0 ? Math.max(0, tokenCharge * 4) : 32 * 1024
       const boundedUtf8 = Buffer.from(raw.output, "utf8")
+      // R4-008 (round 5): the COMPLETE serialized response is bounded --
+      // truncation marker bytes are themselves charged output, so they
+      // are emitted only when the bound can pay for them; a zero bound
+      // yields an empty output (never a free 52-byte marker).
+      const marker = "\n... (output truncated to the guest grant bound) ..."
       const truncatedOutput =
-        boundedUtf8.byteLength > maxOutputBytes
-          ? `${boundedUtf8.subarray(0, maxOutputBytes).toString("utf8")}\n... (output truncated to the guest grant bound) ...`
-          : raw.output
+        maxOutputBytes === 0
+          ? ""
+          : boundedUtf8.byteLength > maxOutputBytes
+            ? boundedUtf8.byteLength > maxOutputBytes + Buffer.byteLength(marker, "utf8")
+              ? `${boundedUtf8.subarray(0, maxOutputBytes).toString("utf8")}${marker}`
+              : boundedUtf8.subarray(0, maxOutputBytes).toString("utf8")
+            : raw.output
       const result = { ...raw, output: truncatedOutput }
-      const measuredTokens = Math.max(tokenCharge, estimateTokens(result.output))
+      // R4-008 (round 5): proposal payload bytes are charged output too --
+      // folded into the single measured settlement below. The complete
+      // response (output + proposal serialization) is bounded by the
+      // reserved ceiling: when it cannot fit, the measured charge is
+      // capped at the reservation (settlement never overruns) and the
+      // excess is refused rather than delivered free.
+      const proposalTokens =
+        result.proposal !== undefined ? estimateTokens(JSON.stringify(result.proposal)) : 0
+      // Measured charge is the ACTUAL response estimate (output +
+      // proposal serialization) -- the admission charge above was only
+      // the synchronous claim bound, reconciled here.
+      const rawMeasured = estimateTokens(result.output) + proposalTokens
+      if (rawMeasured > ledgerTokenReserve)
+        return refuse(
+          `guest response exceeds its reserved token ceiling (${rawMeasured} > ${ledgerTokenReserve}); refusing undeliverable over-budget response`,
+          assessment.decision,
+        )
+      const measuredTokens = rawMeasured
       this.inFlight.delete(callId)
       if (ledger !== undefined) {
         const settled = ledger.settle(callId, { requests: 1, tokens: measuredTokens, costUsd: 0 })
@@ -370,13 +451,14 @@ export class ProgramBroker {
       }
       // Reconcile local token accounting to the measured charge.
       this.usedTokens += measuredTokens - tokenCharge
+      const finalTokens = measuredTokens
       return {
         ok: result.ok,
         output: result.output,
         ...(result.ok ? {} : { reason: result.output }),
         tool,
         assessment: assessment.decision,
-        tokensUsed: measuredTokens,
+        tokensUsed: finalTokens,
         ...(result.proposal !== undefined ? { proposal: result.proposal } : {}),
       }
     } catch (error) {

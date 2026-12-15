@@ -3103,6 +3103,9 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
               // R4-008 (round 4): live context per nested request -- trust
               // and mode are re-read from the CURRENT boundary, and budget
               // exhaustion reflects the parent run's cumulative spend.
+              // R4-008 (round 5): FULL live context -- plan scope,
+              // cumulative paths, maxFiles and budget exhaustion are
+              // re-read per nested request, identical to assessPrepared.
               policyContext: () => ({
                 workspace: boundary.workspace,
                 trusted: boundary.trusted,
@@ -3110,6 +3113,10 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
                 budgetExhausted:
                   (budgets.maxRequests !== undefined && requests >= budgets.maxRequests) ||
                   (budgets.maxTotalTokens !== undefined && totalTokens >= budgets.maxTotalTokens),
+                ...(planScope ? { planScope, ...(approvedPlan?.id !== undefined ? { planId: approvedPlan.id } : {}) } : {}),
+                ...(boundary.maxFiles !== undefined
+                  ? { maxFiles: boundary.maxFiles, cumulativePaths: [...changedFilesSet] }
+                  : {}),
               }),
               // R4-008: real nested approvals. ask/review decisions route
               // through authorizeAction (same Guardian + prompt + token
@@ -3128,12 +3135,25 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
                     throw new Error(
                       `guest ${nestedTool} approval refused: broker supplied no prepared effect`,
                     )
+                  // R4-008 (round 5): authorize the COMPLETE prepared
+                  // effect -- real executable + argv for commands.
+                  const nestedPrepared = req.prepared as
+                    | PreparedEdit
+                    | import("./tools.ts").PreparedCommand
+                  const nestedArgv =
+                    nestedTool === "run_command" && "args" in nestedPrepared
+                      ? [...(nestedPrepared as import("./tools.ts").PreparedCommand).args]
+                      : []
+                  const nestedExec =
+                    nestedTool === "run_command" && "resolvedExecutable" in nestedPrepared
+                      ? (nestedPrepared as import("./tools.ts").PreparedCommand).resolvedExecutable
+                      : nestedTool
                   const nestedAuth = await authorizeAction(
                     nestedTool,
                     `${call.id}:guest:${nestedTool}`,
                     `${nestedTool}:${req.contentHash}`,
-                    req.target ?? nestedTool,
-                    [],
+                    nestedExec,
+                    nestedArgv,
                     `guest ${nestedTool} via program ${programId}`,
                     (meta) =>
                       nestedTool === "edit_file"

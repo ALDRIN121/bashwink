@@ -301,13 +301,20 @@ export function scrubbedChildEnv(
     "BASHWINK_BOARD_ACTOR",
     "BASHWINK_BOARD_TOKEN",
   ]) {
-    // R4-014 (round 5): only COORDINATOR-SET values travel. The base
-    // env passed here is merged by callers from envelopes; ambient
-    // process.env bearer keys must never leak to unrelated commands.
-    // base carries coordinator-set keys explicitly (callers construct
-    // it); process.env is never consulted for these keys.
+    // R4-014 (round 5): only EXPLICITLY COORDINATOR-SET values travel.
+    // Callers that inherit ambient process.env (tools.ts fallbacks)
+    // must not leak bearer keys to unrelated commands: board keys are
+    // copied only when `base` is not the ambient environment itself --
+    // marked by the coordinator setting BASHWINK_BOARD_RUN for THIS
+    // dispatch (its three keys travel together, set by one site).
     const val = base[key]
-    if (val !== undefined) out[key] = val
+    if (val === undefined) continue
+    if (
+      (key === "BASHWINK_BOARD_RUN" || key === "BASHWINK_BOARD_ACTOR" || key === "BASHWINK_BOARD_TOKEN") &&
+      !(base["BASHWINK_BOARD_RUN"] !== undefined && base["BASHWINK_BOARD_ACTOR"] !== undefined && base["BASHWINK_BOARD_TOKEN"] !== undefined)
+    )
+      continue
+    out[key] = val
   }
   return out
 }

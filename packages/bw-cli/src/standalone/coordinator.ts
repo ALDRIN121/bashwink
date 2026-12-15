@@ -1475,6 +1475,8 @@ export interface PersistedBoard {
   readonly runId: string
   readonly members: readonly string[]
   readonly posts: readonly BoardPost[]
+  /** R4-014 (round 5): recipient acknowledgement progress (post ids per actor). */
+  readonly acks?: Readonly<Record<string, readonly string[]>>
 }
 
 export function boardPostEqual(a: BoardPost, b: BoardPost): boolean {
@@ -1577,6 +1579,42 @@ export class MessageBoard {
     const listeners = Array.from(this.waiters)
     for (const listener of listeners) listener(post)
     return post
+  }
+
+  /**
+   * R4-014 (round 5): acknowledgement tracking. A recipient ACKs a post id
+   * (its own ack post, sender-bound, mentioning nobody) and the board
+   * records progress: unackedFor() lists mentions awaiting ack, so stall
+   * recovery can name exactly who has not progressed.
+   */
+  private readonly ackedBy = new Map<string, Set<string>>()
+
+  ack(recipient: string, postId: string): void {
+    if (!this.members.has(recipient))
+      throw new Error(`unknown ack sender '${recipient}' (forged authority rejected)`)
+    const post = this.byId.get(postId)
+    if (post === undefined) throw new Error(`cannot ack unknown board post '${postId}'`)
+    if (!post.mentions.includes(recipient))
+      throw new Error(`'${recipient}' was not mentioned by post '${postId}' (cannot ack another's mention)`)
+    let set = this.ackedBy.get(recipient)
+    if (set === undefined) {
+      set = new Set()
+      this.ackedBy.set(recipient, set)
+    }
+    set.add(postId)
+  }
+
+  /** Mentions for `recipient` not yet acked (stall-recovery view). */
+  unackedFor(recipient: string): readonly BoardPost[] {
+    const done = this.ackedBy.get(recipient) ?? new Set<string>()
+    return this.posts.filter((p) => p.mentions.includes(recipient) && !done.has(p.id))
+  }
+
+  /** All acked post ids per recipient (persisted progress shape). */
+  ackSnapshot(): Readonly<Record<string, readonly string[]>> {
+    const out: Record<string, string[]> = {}
+    for (const [who, ids] of this.ackedBy) out[who] = [...ids].sort()
+    return out
   }
 
   /** Posts mentioning `recipient` after `afterSeq` — the targeted wakeup source. */

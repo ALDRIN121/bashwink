@@ -828,7 +828,7 @@ async function handleTeamRun(
         ...(r.branch !== undefined ? { branch: r.branch } : {}),
       })
   }
-  writeJsonFile(path.join(stateDir, "results.json"), results)
+  writeResultsPreservingPrior(stateDir, results)
   writeJsonFile(path.join(stateDir, "evidence-chain.json"), chain.all())
   for (const r of results) {
     io.write(
@@ -880,6 +880,46 @@ function recordChildEvent(
  * results.json was never persisted -- a failed run vanished entirely.
  * These events are authored by the coordinator, never by the child.
  */
+/**
+ * R4-003 (round 5): resume merges prior results instead of overwriting --
+ * completed outcomes from a crashed/interrupted attempt survive a second
+ * invocation; the new attempt's records win only for children it actually
+ * re-ran (fresh status this invocation).
+ */
+function writeResultsPreservingPrior(
+  stateDir: string,
+  results: readonly ChildResult[],
+): void {
+  const file = path.join(stateDir, "results.json")
+  let merged = [...results]
+  if (existsSync(file)) {
+    try {
+      const prior = readJsonFile(file) as ChildResult[]
+      const priorById = new Map(prior.map((r) => [r.envelope.id, r]))
+      merged = results.map((r) => {
+        const prev = priorById.get(r.envelope.id)
+        // Prior SUCCEEDED outcomes are terminal evidence -- a resume that
+        // re-ran nothing for this child (still blocked/rejected shape)
+        // keeps the prior success + artifact.
+        if (
+          prev !== undefined &&
+          prev.status === "succeeded" &&
+          r.status !== "succeeded"
+        )
+          return prev
+        return r
+      })
+      // Prior children absent from this attempt are preserved (run resume
+      // with a subset spec never erases recorded outcomes).
+      for (const prev of prior)
+        if (!merged.some((r) => r.envelope.id === prev.envelope.id)) merged.push(prev)
+    } catch {
+      // Unreadable prior results: the fresh records stand (never crash a run).
+    }
+  }
+  writeJsonFile(file, merged)
+}
+
 function recordUndispatchedOutcomes(
   ledger: RunLedger,
   results: readonly ChildResult[],
@@ -1096,6 +1136,16 @@ function scrubbedChildEnv(envelope: ChildEnvelope): Record<string, string> {
     if (value !== undefined) env[key] = value
   }
   for (const cred of envelope.credentials) {
+    // R4-014 (round 5): board bearer keys are NEVER ambient-copied --
+    // they travel only as explicit coordinator-set env entries merged
+    // by the dispatch sites below. Any other credential name rides
+    // only when the envelope itself declares it.
+    if (
+      cred === "BASHWINK_BOARD_RUN" ||
+      cred === "BASHWINK_BOARD_ACTOR" ||
+      cred === "BASHWINK_BOARD_TOKEN"
+    )
+      continue
     const value = process.env[cred]
     if (value !== undefined) env[cred] = value
   }
@@ -1677,10 +1727,14 @@ function saveBoard(
     const byId = new Map<string, BoardPost>()
     for (const p of disk?.posts ?? []) byId.set(p.id, p)
     for (const p of board.all()) {
+      // R4-014 (round 5): canonicalize (redact) BEFORE comparison -- the
+      // persisted copy is redacted, so comparing raw against it would
+      // false-conflict on every secret-bearing replay.
+      const canonical = { ...p, text: sanitizeSecretText(p.text) }
       const existing = byId.get(p.id)
-      if (existing !== undefined && !boardPostEqual(existing, p))
+      if (existing !== undefined && !boardPostEqual(existing, canonical))
         throw new Error(`board post '${p.id}' conflicts with the persisted copy (refusing to overwrite)`)
-      byId.set(p.id, p)
+      byId.set(p.id, canonical)
     }
     const merged = [...byId.values()].sort((a, b) => a.seq - b.seq)
     for (let i = 0; i < merged.length; i += 1)
@@ -1714,20 +1768,44 @@ function ensureBoardTokens(
   members: readonly string[],
 ): Map<string, string> {
   const file = boardTokensFile(ctx, runId)
-  if (existsSync(file)) {
-    const data = readJsonFile(file) as { tokens: Record<string, string> }
-    return new Map(Object.entries(data.tokens))
+  // R4-014 (round 5): ONE locked transaction -- board membership and
+  // credentials provision atomically. Concurrent creators serialize on
+  // the board lock; the loser re-reads and reuses the winner's set
+  // (never a second competing write). A later call naming MORE members
+  // than provisioned extends under the same lock (new actors get fresh
+  // tokens; existing tokens never rotate), so a first-list with a
+  // partial set can never strand later workers with empty tokens.
+  const lockToken = acquireBoardLock(file)
+  try {
+    if (existsSync(file)) {
+      const data = readJsonFile(file) as { tokens: Record<string, string> }
+      const tokens = new Map(Object.entries(data.tokens))
+      let extended = false
+      for (const m of members) {
+        if (!tokens.has(m)) {
+          tokens.set(m, `tok-${randomBytes(24).toString("hex")}`)
+          extended = true
+        }
+      }
+      if (extended) {
+        mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
+        writeFileSync(file, `${JSON.stringify({ tokens: Object.fromEntries(tokens) }, null, 2)}\n`, {
+          mode: 0o600,
+        })
+      }
+      return tokens
+    }
+    const tokens = new Map<string, string>()
+    for (const m of members)
+      tokens.set(m, `tok-${randomBytes(24).toString("hex")}`)
+    mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
+    writeFileSync(file, `${JSON.stringify({ tokens: Object.fromEntries(tokens) }, null, 2)}\n`, {
+      mode: 0o600,
+    })
+    return tokens
+  } finally {
+    releaseBoardLock(file, lockToken)
   }
-  const tokens = new Map<string, string>()
-  for (const m of members)
-    // R4-014: isolated random bearer token per actor+run (never derived
-    // from guessable timestamp/identity material).
-    tokens.set(m, `tok-${randomBytes(24).toString("hex")}`)
-  mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
-  writeFileSync(file, `${JSON.stringify({ tokens: Object.fromEntries(tokens) }, null, 2)}\n`, {
-    mode: 0o600,
-  })
-  return tokens
 }
 
 function boardTokenFor(ctx: Phase4CliContext, runId: string, actor: string): string | undefined {
@@ -2246,7 +2324,7 @@ async function handleTeamDelegate(
     if (!actorCheck.ok)
       throw new Error(`actor evidence verification failed: ${actorCheck.reason ?? "unknown"}`)
     const stateDir = phase4Dir(ctx.dataDir, runId)
-    writeJsonFile(path.join(stateDir, "results.json"), results)
+    writeResultsPreservingPrior(stateDir, results)
     for (const r of results) {
       io.write(
         `${r.envelope.id}: ${r.status}${r.reasons.length > 0 ? ` (${r.reasons.join("; ")})` : ""}\n`,
@@ -2456,15 +2534,21 @@ async function handleHandoff(
     try {
       const repoFlag = readFlag(args, "--repo")
       const repoDir = repoFlag !== undefined ? path.resolve(ctx.cwd, repoFlag) : ctx.cwd
-      let repoBase: string | undefined
+      // R4-003 (round 5): a baton without a pinned base refuses -- the
+      // write resolves the repo base or fails, never persists unbound.
+      let repoBase: string
       try {
         repoBase = baseCommitOf(repoDir)
-      } catch {
-        repoBase = undefined
+      } catch (error) {
+        io.writeError(
+          `cannot pin repository base in '${repoDir}': ${error instanceof Error ? error.message : String(error)} (refusing to write an unbound baton)\n`,
+        )
+        return 1
       }
       const baton: HandoffBaton = createHandoff({
         runId,
-        ...(repoBase !== undefined ? { repoDir: path.resolve(repoDir), baseCommit: repoBase } : {}),
+        repoDir: path.resolve(repoDir),
+        baseCommit: repoBase,
         phase,
         goal,
         contractState: contract,

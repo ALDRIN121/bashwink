@@ -245,6 +245,7 @@ export function consumeHandoff(
   expected: {
     readonly runId: string
     readonly repoDir?: string
+    readonly baseCommit?: string
     readonly evidenceHead?: string | null
   },
 ): {
@@ -257,14 +258,24 @@ export function consumeHandoff(
     throw new Error(
       `handoff baton belongs to run '${baton.runId}', not '${expected.runId}' (foreign baton refused)`,
     )
-  if (
-    baton.repoDir !== undefined &&
-    expected.repoDir !== undefined &&
-    baton.repoDir !== expected.repoDir
-  )
+  // R4-003 (round 5): missing bindings refuse -- a baton without a repo
+  // binding, or a consume without an expected repo, never passes.
+  if (baton.repoDir === undefined)
+    throw new Error("handoff baton carries no repository binding (unbound baton refused)")
+  if (expected.repoDir === undefined)
+    throw new Error("handoff consume requires an expected repository (missing binding refused)")
+  if (baton.repoDir !== expected.repoDir)
     throw new Error(
       `handoff baton is bound to repo '${baton.repoDir}', not '${expected.repoDir}' (repository mismatch refused)`,
     )
+  if (expected.baseCommit !== undefined) {
+    if (baton.baseCommit === undefined)
+      throw new Error("handoff baton carries no base commit but the run pinned one (unbound baton refused)")
+    if (baton.baseCommit !== expected.baseCommit)
+      throw new Error(
+        `handoff baton base ${baton.baseCommit.slice(0, 12)} != run base ${expected.baseCommit.slice(0, 12)} (stale baton refused)`,
+      )
+  }
   if (
     expected.evidenceHead !== undefined &&
     baton.evidenceHead !== null &&

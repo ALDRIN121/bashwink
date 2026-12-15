@@ -210,6 +210,20 @@ export class HypothesisLedger {
     return updated
   }
 
+  /**
+   * R4-019 (round 3): the operator names the distinguishing test for the
+   * hypothesis the loop opened (the auto-opened record carries none).
+   * Empty tests refuse.
+   */
+  setDistinguishingTest(id: string, test: string): Hypothesis {
+    const existing = this.byId.get(id)
+    if (existing === undefined) throw new Error(`unknown hypothesis '${id}'`)
+    if (test.trim().length === 0) throw new Error("distinguishing test must be non-empty")
+    const updated: Hypothesis = { ...existing, distinguishingTest: test }
+    this.byId.set(id, updated)
+    return updated
+  }
+
   confirm(id: string): Hypothesis {
     const existing = this.byId.get(id)
     if (existing === undefined) throw new Error(`unknown hypothesis '${id}'`)
@@ -307,8 +321,14 @@ export class PersistentDebugLedger extends HypothesisLedger {
     this.load()
   }
 
-  /** Record an observation produced by this run's own probe execution. */
+  /**
+   * Record an observation produced by this run's own probe execution.
+   * Empty/whitespace details refuse -- stored presence alone is not
+   * evidence (R4-019 round 3).
+   */
   recordObservation(pointer: string, detail: string): void {
+    if (typeof detail !== "string" || detail.trim().length === 0)
+      throw new Error(`refusing to record empty probe observation for '${pointer}'`)
     this.observations.set(pointer, detail)
     this.persist()
   }
@@ -316,7 +336,8 @@ export class PersistentDebugLedger extends HypothesisLedger {
   /** Evidence qualifies only if it resolves to a recorded observation. */
   probeQualifies(pointer: string): boolean {
     if (!pointer.startsWith("probe:")) return false
-    if (this.observations.has(pointer)) return true
+    const recorded = this.observations.get(pointer)
+    if (recorded !== undefined) return recorded.trim().length > 0
     if (this.resolveProbe === undefined) return false
     const resolved = this.resolveProbe(pointer)
     // R4-019: only a non-empty observation string qualifies -- null,
@@ -339,6 +360,12 @@ export class PersistentDebugLedger extends HypothesisLedger {
 
   override attachEvidence(id: string, pointer: string): Hypothesis {
     const h = super.attachEvidence(id, pointer)
+    this.persist()
+    return h
+  }
+
+  override setDistinguishingTest(id: string, test: string): Hypothesis {
+    const h = super.setDistinguishingTest(id, test)
     this.persist()
     return h
   }

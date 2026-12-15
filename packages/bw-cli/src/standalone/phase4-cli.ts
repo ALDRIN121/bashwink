@@ -2930,6 +2930,21 @@ async function handleDebug(
         io.writeError("usage: bashwink debug ledger evidence --id <id> --pointer <ref>\n")
         return 2
       }
+      // R4-019 (round 3): attaching a probe: pointer RECORDS the
+      // observation (the operator ran the probe or cites its recorded
+      // output -- detail required, nonempty). Confirmation later
+      // resolves against these records, never bare strings.
+      const detail = readFlag(args, "--detail")
+      const working = ledger
+      if (pointer.startsWith("probe:") && working instanceof PersistentDebugLedger) {
+        if (detail === undefined || detail.trim().length === 0) {
+          io.writeError(
+            "usage: bashwink debug ledger evidence --id <id> --pointer probe:<ref> --detail <observed result>\n",
+          )
+          return 2
+        }
+        working.recordObservation(pointer, detail)
+      }
       ledger.attachEvidence(id, pointer)
       saveLedger(ctx, ledger, runIdFlag)
       io.write(`evidence attached to ${id}\n`)

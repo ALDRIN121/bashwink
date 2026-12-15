@@ -1740,8 +1740,10 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
       .all()
       .filter((h) => h.runId === runId && h.workspace === boundary.workspace)
     const target = inScope.find((h) => h.id === openHypothesisId)
-    const confirmedTarget =
-      target?.status === "confirmed" ? target : inScope.find((h) => h.status === "confirmed")
+    // R4-019 (round 3): the AUTHORIZING hypothesis is the one opened for
+    // THIS failure -- another confirmed hypothesis in scope never
+    // substitutes for it.
+    const confirmedTarget = target?.status === "confirmed" ? target : undefined
     if (confirmedTarget === undefined)
       return {
         permitted: false,

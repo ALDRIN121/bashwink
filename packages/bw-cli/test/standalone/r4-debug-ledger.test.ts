@@ -10,7 +10,7 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import test from "node:test"
 import { paths } from "../../src/paths.ts"
-import { HypothesisLedger } from "../../src/standalone/phase4-audit.ts"
+import { HypothesisLedger, PersistentDebugLedger } from "../../src/standalone/phase4-audit.ts"
 import { grantWorkspaceTrust } from "../../src/standalone/security.ts"
 import { runTask } from "../../src/standalone/task-loop.ts"
 import type { StandaloneConfig, TaskEvent } from "../../src/standalone/types.ts"
@@ -95,7 +95,11 @@ test("R4-019: repeated failure without diagnosis stops for diagnosis and records
 test("R4-019: confirmed hypothesis with probe evidence and refuted rivals permits exactly one revised retry", async () => {
   const f = fixture()
   try {
-    const ledger = new HypothesisLedger()
+    // R4-019 (round 3): production shape -- persistent ledger, recorded
+    // probe observation, and the TRIGGERING hypothesis itself confirmed.
+    const ledger = new PersistentDebugLedger({
+      file: path.join(f.root, "debug-ledger.json"),
+    })
     let calls = 0
     let diagnosed = false
     let seenRunId = ""
@@ -141,22 +145,15 @@ test("R4-019: confirmed hypothesis with probe evidence and refuted rivals permit
               runId: seenRunId,
               workspace: f.workspace,
             })
+            ledger.recordObservation(
+              "probe:ls-shows-file-absent-since-start",
+              "ls output: a.txt present, missing.txt absent since start",
+            )
             ledger.attachEvidence(e.hypothesisId, "probe:ls-shows-file-absent-since-start")
             ledger.attachEvidence("h-rival", "probe:git-status-clean")
             ledger.refute("h-rival", "probe shows the path never existed in this workspace")
-            ledger.add({
-              id: `${e.hypothesisId}-test`,
-              claim: "distinguishing test: ls the workspace root",
-              distinguishingTest: "ls workspace root",
-              runId: seenRunId,
-              workspace: f.workspace,
-              alternativeId: "h-rival",
-            })
-            ledger.attachEvidence(
-              `${e.hypothesisId}-test`,
-              "probe:ls-shows-file-absent-since-start",
-            )
-            ledger.confirm(`${e.hypothesisId}-test`)
+            ledger.setDistinguishingTest(e.hypothesisId, "ls the workspace root")
+            ledger.confirm(e.hypothesisId)
           }
         },
       },

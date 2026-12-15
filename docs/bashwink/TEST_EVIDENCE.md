@@ -2767,3 +2767,25 @@ r4-native post-baseline sentinel (6/6), broker slices (11/11 + 9/9).
 
 Phase 4 gate remains OPEN pending Codex round-2 re-review; this register
 entry is evidence of local remediation, not gate passage.
+
+### Installed-binary proof (2026-12-15, source `e49c10c`)
+
+`bun run install:local` rebuilt the global binary; `STANDALONE_MANIFEST.json`
+records `sourceGitCommit e49c10c57688f484071e0ef55d733d0cf5cff7f1`. Against a
+disposable `BASHWINK_HOME`/repo through the installed `bashwink`:
+
+- `team board`: unauthenticated post refused (`authentication failed`);
+  tokens minted; two authenticated posts (`#1 coordinator`, `#2 kid-1`)
+  persisted with gapless seqs and reload correctly. Note: `--members` on
+  the token-minting call registers tokens, but the persisted member set is
+  fixed by the first authenticated post — a UX roughness, not a bypass.
+- `skills`: propose → load refused (not promoted) → accept → evaluate →
+  promote → load refused (never approved) → `skills approve` → load
+  succeeds with rendered content. An adversarial task with
+  `outcome: failure` quarantines (never counts as blocked).
+- `sandbox suite`: exit 0, `enforced: true` on darwin/seatbelt.
+
+Full standalone gate recaptured at `e49c10c`: **551/552** (sole failure:
+BW-032 descendant-retirement control, timing-sensitive under full-suite
+load; isolated r4-native descendant controls pass). Phase 4 gate remains
+OPEN pending Codex round-2 re-review.

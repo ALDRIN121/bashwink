@@ -11,6 +11,7 @@ import path from "node:path"
 import test from "node:test"
 import { executeCodeIsolated, nodeBinaryPath } from "../../src/standalone/execute-code.ts"
 import { ProgramBroker } from "../../src/standalone/program-broker.ts"
+import { RunLedger } from "../../src/standalone/run-ledger.ts"
 import { paths } from "../../src/paths.ts"
 import { createBoundaryContext, grantWorkspaceTrust } from "../../src/standalone/security.ts"
 import type { StandaloneConfig } from "../../src/standalone/types.ts"
@@ -33,6 +34,11 @@ function fixture() {
   const dirs = paths({ BASHWINK_HOME: profile })
   grantWorkspaceTrust(dirs.config, workspace, "fixture")
   const boundary = createBoundaryContext(workspace, dirs, config)
+  const ledger = RunLedger.create({
+    dir: path.join(root, "ledger"),
+    runId: "r4-023-run",
+    limits: { maxRequests: 1000, maxTokens: 10_000_000, maxCostUsd: -1 },
+  })
   const broker = new ProgramBroker(
     {
       programId: "prog-1",
@@ -45,6 +51,7 @@ function fixture() {
     {
       boundary,
       config,
+      ledger,
       policyContext: { workspace: boundary.workspace, trusted: true, mode: "manual" },
       confirm: async () => true,
       timeoutMs: 10_000,

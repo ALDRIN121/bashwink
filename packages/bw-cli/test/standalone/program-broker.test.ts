@@ -106,6 +106,7 @@ test("BW-098 broker: a tool outside the program grant refuses without dispatch",
       {
         boundary: (f.broker as unknown as { deps: { boundary: never } }).deps.boundary,
         config,
+        ledger: (f.broker as unknown as { deps: { ledger: RunLedger } }).deps.ledger,
         policyContext: { workspace: f.workspace, trusted: true, mode: "manual" },
         confirm: async () => true,
       },

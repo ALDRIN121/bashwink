@@ -24,6 +24,7 @@ import path from "node:path"
 import type { Paths } from "../paths.ts"
 import { LimitConfigError, parseLimits } from "../usage-guard.ts"
 import { captureWorkspaceBaseline, collectProtectedFileHashesBounded } from "./baseline.ts"
+import { RunLedger } from "./run-ledger.ts"
 import { resolveCredentialSecret } from "./config.ts"
 import { evaluateContractGate } from "./contract-store.ts"
 import {
@@ -796,6 +797,32 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
     env,
     input.contract,
   )
+  // R4-008 (round 3): run-bound durable broker ledger. Supplied by the
+  // caller for shared runs, else created for THIS runId under the data
+  // dir. Broker dispatch requires it (see ProgramBroker construction).
+  const brokerLedger: RunLedger | undefined =
+    deps.brokerLedger ??
+    (() => {
+      try {
+        return RunLedger.create({
+          dir: path.join(deps.paths.data, "phase4", runId),
+          runId,
+          limits: {
+            maxRequests: budgets.maxToolCalls ?? 10_000,
+            maxTokens: budgets.maxTotalTokens ?? 10_000_000,
+            maxCostUsd: -1,
+          },
+        })
+      } catch (error) {
+        // R4-008: creation failure is fatal for guest dispatch (the
+        // execute_code handler refuses when brokerLedger is undefined)
+        // -- recorded here, never a silent local-only fallback. The
+        // recorder does not exist yet at this point, so the refusal at
+        // dispatch time carries the diagnostic.
+        void error
+        return undefined
+      }
+    })()
   const baseline = captureWorkspaceBaseline(boundary.workspace)
   let currentProtectedHashes = baseline.protectedTestHashes
   const testIntegrityFindings: TestIntegrityFinding[] = []
@@ -3051,6 +3078,10 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
           // decision path (authorizeAction) as a direct tool call.
           const nestedTools: string[] = ["list_files", "read_file"]
           if (remainingToolCalls > 0) nestedTools.push("edit_file", "run_command")
+          if (brokerLedger === undefined)
+            throw new Error(
+              "guest execute_code refused: durable broker ledger unavailable for this run (creation failed; refusing ledger-less nested dispatch)",
+            )
           const guestBroker = new ProgramBroker(
             {
               programId,
@@ -3066,7 +3097,7 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
             {
               boundary,
               config: input.config,
-              ...(deps.brokerLedger !== undefined ? { ledger: deps.brokerLedger } : {}),
+              ledger: brokerLedger,
               policyContext: {
                 workspace: boundary.workspace,
                 trusted: boundary.trusted,
@@ -3083,6 +3114,12 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
                       ? "run_command"
                       : null
                 if (nestedTool !== null) {
+                  // R4-008: approval renders the REAL prepared effect. A
+                  // missing prepared payload refuses -- never fabricate one.
+                  if (req.prepared === null)
+                    throw new Error(
+                      `guest ${nestedTool} approval refused: broker supplied no prepared effect`,
+                    )
                   const nestedAuth = await authorizeAction(
                     nestedTool,
                     `${call.id}:guest:${nestedTool}`,
@@ -3095,13 +3132,13 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
                         ? {
                             kind: "edit_file" as const,
                             callId: `${call.id}:guest:${nestedTool}`,
-                            prepared: undefined as never,
+                            prepared: req.prepared as PreparedEdit,
                             ...meta,
                           }
                         : {
                             kind: "run_command" as const,
                             callId: `${call.id}:guest:${nestedTool}`,
-                            prepared: undefined as never,
+                            prepared: req.prepared as import("./tools.ts").PreparedCommand,
                             hostAccessWarning:
                               "Guest program command (confined backend when wired).",
                             ...meta,

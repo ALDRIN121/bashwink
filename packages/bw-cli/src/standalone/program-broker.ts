@@ -107,7 +107,12 @@ export interface BrokerResult {
 export interface BrokerDeps {
   readonly boundary: BoundaryContext
   readonly config: StandaloneConfig
-  readonly ledger?: RunLedger
+  /**
+   * R4-008 (round 3): the durable ledger is MANDATORY. Nested spend
+   * reserves/settles against the run's shared ledger; a broker without
+   * one would account locally and lose budget across programs/crashes.
+   */
+  readonly ledger: RunLedger
   /**
    * R4-008: backend for nested run_command effects. When supplied, nested
    * commands dispatch through it (confined when the caller supplies the
@@ -128,6 +133,16 @@ export interface BrokerDeps {
     readonly input: Record<string, unknown>
     readonly target?: string
     readonly contentHash: string
+    /**
+     * R4-008 (round 3): the FULLY PREPARED effect behind this decision --
+     * the approval UI renders the exact edit/command being authorized.
+     * Never a placeholder: task-loop types require a real PreparedEdit /
+     * PreparedCommand, and this is where they come from.
+     */
+    readonly prepared:
+      | import("./tools.ts").PreparedEdit
+      | import("./tools.ts").PreparedCommand
+      | null
   }) => Promise<boolean>
   readonly timeoutMs?: number
   readonly signal?: AbortSignal
@@ -178,6 +193,10 @@ export class ProgramBroker {
   private readonly inFlight = new Set<string>()
 
   constructor(grant: BrokerGrant, deps: BrokerDeps) {
+    // R4-008: refuse ledger-less construction -- guest dispatch requires
+    // durable shared reservations bound to the parent run.
+    if (deps.ledger === undefined || (typeof deps.ledger !== "object" || deps.ledger === null))
+      throw new Error("ProgramBroker requires a durable run ledger (refusing ledger-less guest dispatch)")
     this.grant = grant
     this.deps = deps
   }
@@ -223,6 +242,12 @@ export class ProgramBroker {
         input,
         ...(action.target !== undefined ? { target: action.target } : {}),
         contentHash: action.contentHash,
+        prepared:
+          prepared0.effect.kind === "edit"
+            ? prepared0.effect.prepared
+            : prepared0.effect.kind === "command"
+              ? prepared0.effect.prepared
+              : null,
       })
       if (!approved) return refuse(`guest ${tool} declined by operator`, assessment.decision)
       if (this.deps.signal?.aborted)
@@ -246,7 +271,18 @@ export class ProgramBroker {
     // --- 4. Claim scoped quota SYNCHRONOUSLY (before any further await). ---
     // Token accounting uses a conservative per-request charge reserved NOW;
     // measured output tokens are reconciled at settle.
-    const tokenCharge = this.grant.tokensPerRequest ?? 1
+    // R4-008 (round 3): admission charges the SAME bound the output is
+    // limited to -- remaining tokens, never a flat 1-token fiction while
+    // output allows >=1024 bytes. The charge is the estimated output
+    // ceiling for this call (bounded tool outputs), capped by what remains.
+    const remainingTokens =
+      this.grant.maxTokens >= 0 ? this.grant.maxTokens - this.usedTokens : Number.POSITIVE_INFINITY
+    const tokenCharge = Math.min(
+      this.grant.tokensPerRequest ?? 8192,
+      remainingTokens,
+    )
+    if (remainingTokens < 1)
+      return refuse("guest token budget exhausted (remaining < 1 token)", assessment.decision)
     // Ledger upper bound: bounded tool outputs (read ≤32KiB, list ≤200
     // entries, command ≤32KiB) → reserve a safe ceiling, settle measured.
     const ledgerTokenReserve = Math.max(tokenCharge, 8192)
@@ -300,7 +336,14 @@ export class ProgramBroker {
       // R4-008: output is bounded BEFORE delivery -- a guest can never
       // receive more than the grant's token budget allows, even when the
       // underlying tool produced more.
-      const maxOutputBytes = Math.max(1024, this.grant.maxTokens * 4)
+      // Bound by REMAINING grant tokens (post-claim), floored at 0 -- a
+      // tiny grant yields a tiny (possibly empty) first response, never a
+      // free 1024-byte allowance.
+      const remainingNow =
+        this.grant.maxTokens >= 0 ? this.grant.maxTokens - this.usedTokens : Number.POSITIVE_INFINITY
+      const maxOutputBytes = remainingNow === Number.POSITIVE_INFINITY
+        ? 32 * 1024
+        : Math.max(0, remainingNow * 4)
       const boundedUtf8 = Buffer.from(raw.output, "utf8")
       const truncatedOutput =
         boundedUtf8.byteLength > maxOutputBytes

@@ -4801,22 +4801,12 @@ export async function runStandalone(
                   // loop-recorded opens share one scope.
                   // R4-008: durable per-run ledger so nested broker spend
                   // is reserved/settled across programs and crashes.
-                  brokerLedger: (() => {
-                    try {
-                      const RUN_ID = `task-${Date.now()}`
-                      return RunLedger.create({
-                        dir: path.join(resolved.data, "phase4", RUN_ID),
-                        runId: RUN_ID,
-                        limits: {
-                          maxRequests: parsedRunOpts.cliBudgets.maxToolCalls ?? 10_000,
-                          maxTokens: parsedRunOpts.cliBudgets.maxTotalTokens ?? 10_000_000,
-                          maxCostUsd: -1,
-                        },
-                      })
-                    } catch {
-                      return undefined
-                    }
-                  })(),
+                  // R4-008 (round 3): runTask creates the run-bound durable
+                  // broker ledger itself (keyed by its own runId); the
+                  // terminal no longer invents an unrelated timestamp
+                  // ledger whose creation failure silently disabled
+                  // durable nested accounting. deps.brokerLedger remains
+                  // available to shared-run callers/tests.
                   debugLedger: new PersistentDebugLedger({
                     file: path.join(
                       resolved.data,

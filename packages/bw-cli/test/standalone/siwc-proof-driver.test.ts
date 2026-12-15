@@ -56,7 +56,8 @@ function runDriver(
     BW_FIXTURE_SCENARIO: scenario,
   }
   const child = spawn(
-    process.execPath,
+    // The full CLI suite runs under Bun, but the proof driver's loader needs Node.
+    process.versions.bun ? "node" : process.execPath,
     [
       "--disable-warning=ExperimentalWarning",
       "--experimental-strip-types",

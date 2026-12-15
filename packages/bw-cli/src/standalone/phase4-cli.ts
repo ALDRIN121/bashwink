@@ -81,6 +81,7 @@ import {
 } from "./phase4-audit.ts"
 import {
   EvidenceChain,
+  consumeHandoff,
   createHandoff,
   readHandoff,
   runSandboxNetworkCredentialSuite,
@@ -1767,10 +1768,10 @@ async function handleTeamBudget(
 ): Promise<number> {
   const runId = readFlag(args, "--run")
   if (!runId) {
-    io.writeError("usage: bashwink team budget --run <id> reserve|settle|release|show ...\n")
+    io.writeError("usage: bashwink team budget --run <id> reserve|settle|release|show|reconcile ...\n")
     return 2
   }
-  const sub = args.find((a) => ["reserve", "settle", "release", "show"].includes(a))
+  const sub = args.find((a) => ["reserve", "settle", "release", "show", "reconcile"].includes(a))
   const num = (flag: string): number => {
     const v = readFlag(args, flag)
     const n = v === undefined ? NaN : Number(v)
@@ -1879,7 +1880,34 @@ async function handleTeamBudget(
       io.write(`released ${id}\n`)
       return 0
     }
-    if (sub === "show") {
+      if (sub === "reconcile") {
+    // R4-003: recovery view. Dispatched-but-unsettled holds are the
+    // crash-after-effect set: they keep their holds until reconciled
+    // (settle with measured usage or markUncertain) and are NEVER
+    // silently freed or re-dispatched. Undispatched pending holds are
+    // safe to release with a confirmation.
+    try {
+      const dir2 = phase4Dir(ctx.dataDir, runId)
+      if (!RunLedger.exists(dir2)) {
+        io.writeError(`no ledger for run '${runId}'\n`)
+        return 1
+      }
+      const reconcileLedger = RunLedger.open({ dir: dir2 })
+      const uncertain = reconcileLedger.dispatchedUnsettled()
+      const pending = reconcileLedger.undispatched()
+      io.write(`dispatched-unsettled (reconcile before resuming): ${uncertain.length}\n`)
+      for (const r of uncertain)
+        io.write(`  ${r.callId} actor=${r.actorId} reserved=${JSON.stringify(r.reserved)} dispatchedAt=${r.dispatchedAt ?? "?"}\n`)
+      io.write(`pending undispatched (safe to release with confirmation): ${pending.length}\n`)
+      for (const r of pending)
+        io.write(`  ${r.callId} actor=${r.actorId} reserved=${JSON.stringify(r.reserved)}\n`)
+      return 0
+    } catch (error) {
+      io.writeError(`${error instanceof Error ? error.message : String(error)}\n`)
+      return 1
+    }
+  }
+if (sub === "show") {
       const reservations = ledger.reservations().map((r) => ({
         id: r.callId,
         childId: r.actorId,
@@ -1921,13 +1949,22 @@ async function handleHandoff(
     const contract = readFlag(args, "--contract")
     if (!runId || !phase || !goal || !contract) {
       io.writeError(
-        "usage: bashwink handoff write --run <id> --phase <p> --goal <g> --contract <state> [--out <file>] [--evidence-head <digest>] [--done <item>]... [--pending <item>]... [--next <item>]... [--risk <item>]...\n",
+        "usage: bashwink handoff write --run <id> --phase <p> --goal <g> --contract <state> [--repo <dir>] [--out <file>] [--evidence-head <digest>] [--done <item>]... [--pending <item>]... [--next <item>]... [--risk <item>]...\n",
       )
       return 2
     }
     try {
+      const repoFlag = readFlag(args, "--repo")
+      const repoDir = repoFlag !== undefined ? path.resolve(ctx.cwd, repoFlag) : ctx.cwd
+      let repoBase: string | undefined
+      try {
+        repoBase = baseCommitOf(repoDir)
+      } catch {
+        repoBase = undefined
+      }
       const baton: HandoffBaton = createHandoff({
         runId,
+        ...(repoBase !== undefined ? { repoDir: path.resolve(repoDir), baseCommit: repoBase } : {}),
         phase,
         goal,
         contractState: contract,
@@ -1970,7 +2007,45 @@ async function handleHandoff(
       return 1
     }
   }
-  io.writeError("usage: bashwink handoff write|show ...\n")
+  if (sub === "consume") {
+    // R4-003: recovery consumes the baton -- validates run/repo/evidence
+    // binding and prints the pending work the resumed run must do.
+    const runId = readFlag(args, "--run")
+    const file = readFlag(args, "--file")
+    const repoFlag = readFlag(args, "--repo")
+    const target =
+      file !== undefined
+        ? path.resolve(ctx.cwd, file)
+        : runId !== undefined
+          ? path.join(ctx.dataDir, "phase4", runId.replace(/[^A-Za-z0-9_-]/g, "_"), "handoff.json")
+          : undefined
+    if (target === undefined || runId === undefined) {
+      io.writeError("usage: bashwink handoff consume --run <id> [--file <baton.json>] [--repo <dir>]\n")
+      return 2
+    }
+    try {
+      const baton = readHandoff(target)
+      let currentHead: string | null = undefined as unknown as string | null
+      const ledgerDir = phase4Dir(ctx.dataDir, runId)
+      if (RunLedger.exists(ledgerDir)) {
+        const ledger = RunLedger.open({ dir: ledgerDir })
+        const actors = ledger.snapshot().actors
+        const heads = Object.values(actors).map((a) => a.head)
+        currentHead = heads.length > 0 ? heads.sort().join(",") : null
+      }
+      const consumed = consumeHandoff(baton, {
+        runId,
+        ...(repoFlag !== undefined ? { repoDir: path.resolve(ctx.cwd, repoFlag) } : {}),
+        ...(currentHead !== undefined ? { evidenceHead: currentHead } : {}),
+      })
+      io.write(`${JSON.stringify(consumed, null, 2)}\n`)
+      return 0
+    } catch (error) {
+      io.writeError(`${error instanceof Error ? error.message : String(error)}\n`)
+      return 1
+    }
+  }
+  io.writeError("usage: bashwink handoff write|show|consume ...\n")
   return 2
 }
 

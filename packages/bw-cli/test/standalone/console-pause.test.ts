@@ -118,7 +118,10 @@ test("BW-101: cancel propagates to in-flight children (executor observes abort)"
     teamConsole.control("cancel")
     const results = await promise
     assert.equal(observedAbort, true, "cancel must reach the running child's signal")
-    assert.equal(results[0]?.status, "succeeded")
+    // R4-013: cancel has terminal precedence -- even though this executor
+    // returns a 'done' artifact after observing the abort, the child is
+    // reconciled cancelled, never succeeded.
+    assert.equal(results[0]?.status, "cancelled")
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

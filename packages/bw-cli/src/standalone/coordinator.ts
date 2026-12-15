@@ -760,7 +760,18 @@ export async function scheduleChildren(
         // R4-003: a refused settlement (e.g. overrun) is surfaced in the
         // result, never silently booked or dropped.
         const settlementProblems: string[] = []
-        if (options.ledger !== undefined && reservationCallId !== null) {
+        // R4-013: cancellation/timeout abort has terminal precedence over
+        // settlement too -- an aborted child's effect outcome is uncertain,
+        // never booked as a clean settle on its say-so.
+        if (controller.signal.aborted && options.ledger !== undefined && reservationCallId !== null) {
+          const rec = options.ledger.reservations().find((r) => r.callId === reservationCallId)
+          if (rec?.dispatchedAt !== undefined && rec.state === "pending")
+            options.ledger.markUncertain(
+              reservationCallId,
+              "child aborted while running; effect outcome reconciled as uncertain (R4-013)",
+            )
+          settlementProblems.push("settlement withheld: child aborted (reservation uncertain)")
+        } else if (options.ledger !== undefined && reservationCallId !== null) {
           // R4-005: absent cost is unpriced work, never a zero booking.
           // Under a hard cost cap it marks the reservation uncertain
           // (hold retained) instead of settling at a manufactured 0.
@@ -798,7 +809,20 @@ export async function scheduleChildren(
           ...(pinnedBase !== undefined ? { baseCommit: pinnedBase } : {}),
           ...(options.repoDir !== undefined ? { repoDir: path.resolve(options.repoDir) } : {}),
         }
-        if (problems.length > 0) {
+        if (controller.signal.aborted) {
+          // R4-013: checked first -- an aborted child is cancelled even
+          // when settlement was withheld (problems non-empty).
+          results.set(envelope.id, {
+            envelope,
+            status: "cancelled",
+            ...located,
+            artifact,
+            reasons: [
+              "cancelled while running; executor signal abort took precedence over its claim",
+              ...problems,
+            ],
+          })
+        } else if (problems.length > 0) {
           results.set(envelope.id, {
             envelope,
             status: "failed",
@@ -980,7 +1004,31 @@ export async function scheduleChildren(
         }
         break
       }
-      await Promise.race(inFlight.values())
+      // R4-013: while work is in flight, an external (file-backed) control
+      // watcher refreshes cross-process pause/cancel so a pause issued
+      // during a long command is honored at the NEXT dispatch gate and an
+      // external cancel aborts in-flight children promptly -- not only
+      // when the first child happens to finish. In-process consoles are
+      // already current; refresh() is a no-op for them.
+      const watchRace = (async (): Promise<void> => {
+        while (inFlight.size > 0) {
+          await new Promise((r) => setTimeout(r, 50))
+          options.console?.refresh?.()
+          if (options.console?.snapshot({
+            results: [],
+            evidenceHead: null,
+            boardPosts: 0,
+            budgetUsed: { requests: 0, tokens: 0, costUsd: 0 },
+          }).cancelled) {
+            // Cancel takes terminal precedence: abort everything in flight.
+            // (onControl normally fires this synchronously; the watcher is
+            // the cross-process backstop.)
+            for (const controller of inFlightControllers.values()) controller.abort()
+            return
+          }
+        }
+      })()
+      await Promise.race([...inFlight.values(), watchRace])
       // BW-101 cancel propagation is event-driven (onControl subscription
       // above); the completion path needs no polling check.
     }

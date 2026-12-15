@@ -120,6 +120,13 @@ export const HANDOFF_VERSION = 1
 export interface HandoffBaton {
   readonly version: typeof HANDOFF_VERSION
   readonly runId: string
+  /**
+   * R4-003: repository the baton is bound to (canonical path). Recovery
+   * refuses a baton presented for a different repository.
+   */
+  readonly repoDir?: string
+  /** R4-003: repository HEAD the baton was sealed against. */
+  readonly baseCommit?: string
   readonly createdAt: string
   readonly phase: string
   readonly goal: string
@@ -136,6 +143,10 @@ export interface HandoffBaton {
 
 export interface HandoffInput {
   readonly runId: string
+  /** R4-003: canonical repo binding (recovery refuses mismatches). */
+  readonly repoDir?: string
+  /** R4-003: repo HEAD at seal time. */
+  readonly baseCommit?: string
   readonly phase: string
   readonly goal: string
   readonly contractState: string
@@ -160,6 +171,8 @@ export function createHandoff(input: HandoffInput): HandoffBaton {
   const payload: Omit<HandoffBaton, "digest"> = {
     version: HANDOFF_VERSION,
     runId: input.runId,
+    ...(input.repoDir !== undefined ? { repoDir: input.repoDir } : {}),
+    ...(input.baseCommit !== undefined ? { baseCommit: input.baseCommit } : {}),
     createdAt: input.createdAt ?? new Date().toISOString(),
     phase: input.phase,
     goal: input.goal,
@@ -197,6 +210,8 @@ export function parseHandoff(jsonText: string): HandoffBaton {
   const baton: HandoffBaton = {
     version: HANDOFF_VERSION,
     runId: String(record.runId ?? ""),
+    ...(typeof record.repoDir === "string" ? { repoDir: record.repoDir } : {}),
+    ...(typeof record.baseCommit === "string" ? { baseCommit: record.baseCommit } : {}),
     createdAt: String(record.createdAt ?? ""),
     phase: String(record.phase ?? ""),
     goal: String(record.goal ?? ""),
@@ -215,6 +230,57 @@ export function parseHandoff(jsonText: string): HandoffBaton {
   if (digest.length === 0 || digest !== handoffDigest(payload))
     throw new Error("handoff digest mismatch — baton was edited after sealing")
   return baton
+}
+
+
+/**
+ * R4-003: consume a handoff baton during recovery. The baton must belong
+ * to this run, be bound to this repository (when bound), and its evidence
+ * head must match the ledger's current actor evidence (when supplied).
+ * Returns the work the resumed run must still do -- pending items and
+ * next actions -- never a silent fresh start.
+ */
+export function consumeHandoff(
+  baton: HandoffBaton,
+  expected: {
+    readonly runId: string
+    readonly repoDir?: string
+    readonly evidenceHead?: string | null
+  },
+): {
+  readonly pending: readonly string[]
+  readonly nextActions: readonly string[]
+  readonly openRisks: readonly string[]
+  readonly completed: readonly string[]
+} {
+  if (baton.runId !== expected.runId)
+    throw new Error(
+      `handoff baton belongs to run '${baton.runId}', not '${expected.runId}' (foreign baton refused)`,
+    )
+  if (
+    baton.repoDir !== undefined &&
+    expected.repoDir !== undefined &&
+    baton.repoDir !== expected.repoDir
+  )
+    throw new Error(
+      `handoff baton is bound to repo '${baton.repoDir}', not '${expected.repoDir}' (repository mismatch refused)`,
+    )
+  if (
+    expected.evidenceHead !== undefined &&
+    baton.evidenceHead !== null &&
+    expected.evidenceHead !== baton.evidenceHead
+  )
+    throw new Error(
+      `handoff evidence head mismatch: baton=${baton.evidenceHead.slice(0, 12)} current=${String(expected.evidenceHead).slice(0, 12)} (stale baton refused)`,
+    )
+  if (expected.evidenceHead !== undefined && baton.evidenceHead === null)
+    throw new Error("handoff baton carries no evidence head but this run has evidence (unbound baton refused)")
+  return {
+    pending: baton.pending,
+    nextActions: baton.nextActions,
+    openRisks: baton.openRisks,
+    completed: baton.completed,
+  }
 }
 
 export function writeHandoff(filePath: string, baton: HandoffBaton): void {

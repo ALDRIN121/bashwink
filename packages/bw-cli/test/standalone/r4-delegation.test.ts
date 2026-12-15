@@ -3,7 +3,8 @@
  * planning rejects before dispatch, mode reflects ownership, writer cap holds.
  */
 import assert from "node:assert/strict"
-import { mkdtempSync, rmSync } from "node:fs"
+import { execFileSync } from "node:child_process"
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import test from "node:test"
@@ -40,10 +41,29 @@ function envelope(id: string, overrides: Partial<ChildEnvelope> = {}): ChildEnve
   }
 }
 
-const artifact = (id: string) => ({
+/**
+ * R4-022: writer fixtures run against a REAL disposable git repository.
+ * The earlier fixture omitted repoDir (scheduler threw synchronously in
+ * the child body) and claimed src/x.cjs outside every declared scope
+ * (artifact gate rejected) — it could never have succeeded. Scope-aware
+ * artifacts place the change inside the child's own writablePaths.
+ */
+function makeRepo(): string {
+  const dir = mkdtempSync(path.join(tmpdir(), "bw-r4-015-repo-"))
+  mkdirSync(path.join(dir, "src"), { recursive: true })
+  writeFileSync(path.join(dir, "seed.txt"), "seed\n")
+  execFileSync("git", ["init", "-q"], { cwd: dir })
+  execFileSync("git", ["config", "user.email", "t@example.com"], { cwd: dir })
+  execFileSync("git", ["config", "user.name", "Tester"], { cwd: dir })
+  execFileSync("git", ["add", "."], { cwd: dir })
+  execFileSync("git", ["commit", "-qm", "seed"], { cwd: dir })
+  return dir
+}
+
+const artifact = (id: string, changedPaths: readonly string[] = ["src/x.cjs"]) => ({
   childId: id,
-  changedPaths: ["src/x.cjs"],
-  patchId: "patch-x",
+  changedPaths: [...changedPaths],
+  patchId: `patch-${id}`,
   commitId: null,
   testExitCode: 0,
   knownRisks: [],
@@ -54,26 +74,40 @@ const artifact = (id: string) => ({
   costUsd: 0,
 })
 
+const inScopePath = (env: ChildEnvelope): string =>
+  env.writablePaths.length > 0 ? `${env.writablePaths[0]}/out.cjs` : "src/out.cjs"
+
 test("R4-015: each executor receives only its own brief (no sibling leakage)", async () => {
   const received = new Map<string, string>()
-  const { results } = await runDelegated({
-    parent,
-    children: [
-      envelope("kid-a", { writablePaths: ["src/a"] }),
-      envelope("kid-b", { writablePaths: ["src/b"] }),
-      envelope("kid-verify", { mode: "read", writablePaths: [], tools: ["read_file"] }),
-    ],
-    executor: async (input) => {
-      assert.ok(
-        input.brief !== null && input.brief.length > 0,
-        `no brief delivered for ${input.envelope.id}`,
-      )
-      received.set(input.envelope.id, input.brief!)
-      return input.envelope.mode === "read"
-        ? { ...artifact(input.envelope.id), changedPaths: [] }
-        : artifact(input.envelope.id)
-    },
-  })
+  const repoDir = makeRepo()
+  let results: readonly import("../../src/standalone/coordinator.ts").ChildResult[] = []
+  try {
+    ;({ results } = await runDelegated({
+      parent,
+      repoDir,
+      children: [
+        envelope("kid-a", { writablePaths: ["src/a"] }),
+        envelope("kid-b", { writablePaths: ["src/b"] }),
+        envelope("kid-verify", { mode: "read", writablePaths: [], tools: ["read_file"] }),
+      ],
+      executor: async (input) => {
+        assert.ok(
+          input.brief !== null && input.brief.length > 0,
+          `no brief delivered for ${input.envelope.id}`,
+        )
+        received.set(input.envelope.id, input.brief!)
+        assert.ok(
+          input.envelope.mode !== "write" || input.worktree !== null,
+          `writer ${input.envelope.id} dispatched without a worktree`,
+        )
+        return input.envelope.mode === "read"
+          ? { ...artifact(input.envelope.id, []), changedPaths: [] }
+          : artifact(input.envelope.id, [inScopePath(input.envelope)])
+      },
+    }))
+  } finally {
+    rmSync(repoDir, { recursive: true, force: true })
+  }
   assert.equal(
     results.every((r) => r.status === "succeeded"),
     true,
@@ -96,15 +130,24 @@ test("R4-015: insufficient shared budget rejects at plan time with zero dispatch
       limits: { maxRequests: 25, maxTokens: 1_000_000, maxCostUsd: 100 },
     })
     let dispatched = 0
-    const { plan, results } = await runDelegated({
-      parent,
-      children: [envelope("kid-a"), envelope("kid-b")],
-      ledger,
-      executor: async (input) => {
-        dispatched += 1
-        return artifact(input.envelope.id)
-      },
-    })
+    const repoDir = makeRepo()
+    let plan: ReturnType<typeof planDelegation> | undefined
+    let results: readonly import("../../src/standalone/coordinator.ts").ChildResult[] = []
+    try {
+      ;({ plan, results } = await runDelegated({
+        parent,
+        repoDir,
+        children: [envelope("kid-a"), envelope("kid-b")],
+        ledger,
+        executor: async (input) => {
+          dispatched += 1
+          return artifact(input.envelope.id, [inScopePath(input.envelope)])
+        },
+      }))
+    } finally {
+      rmSync(repoDir, { recursive: true, force: true })
+    }
+    plan = plan!
     // Each child needs 20 requests; pool holds 25 → exactly one fits.
     assert.equal(dispatched, 1)
     assert.equal(plan.briefs.length, 1)
@@ -139,26 +182,49 @@ test("R4-015: mode reflects ownership — overlapping writers are single, disjoi
 test("R4-015: concurrent writers never exceed the two-writer ceiling", async () => {
   let active = 0
   let peak = 0
-  const { results } = await runDelegated({
-    parent,
-    children: [
-      envelope("w1", { writablePaths: ["src/1"] }),
-      envelope("w2", { writablePaths: ["src/2"] }),
-      envelope("w3", { writablePaths: ["src/3"] }),
-      envelope("w4", { writablePaths: ["src/4"] }),
-    ],
-    executor: async (input) => {
-      active += 1
-      peak = Math.max(peak, active)
-      await new Promise((r) => setTimeout(r, 25))
-      active -= 1
-      return artifact(input.envelope.id)
-    },
-  })
+  const repoDir = makeRepo()
+  let results: readonly import("../../src/standalone/coordinator.ts").ChildResult[] = []
+  try {
+    ;({ results } = await runDelegated({
+      parent,
+      repoDir,
+      children: [
+        envelope("w1", { writablePaths: ["src/1"] }),
+        envelope("w2", { writablePaths: ["src/2"] }),
+        envelope("w3", { writablePaths: ["src/3"] }),
+        envelope("w4", { writablePaths: ["src/4"] }),
+      ],
+      executor: async (input) => {
+        assert.ok(input.worktree !== null, `writer ${input.envelope.id} needs a worktree`)
+        assert.ok(existsSync(input.worktree), `worktree missing for ${input.envelope.id}`)
+        active += 1
+        peak = Math.max(peak, active)
+        await new Promise((r) => setTimeout(r, 25))
+        active -= 1
+        return artifact(input.envelope.id, [inScopePath(input.envelope)])
+      },
+    }))
+  } finally {
+    rmSync(repoDir, { recursive: true, force: true })
+  }
   assert.equal(
     results.every((r) => r.status === "succeeded"),
     true,
   )
   assert.ok(peak >= 2, `expected real concurrency, peak=${peak}`)
   assert.ok(peak <= 2, `writer ceiling violated, peak=${peak}`)
+})
+
+test("R4-022: synchronous allocation failure terminates (no leaked in-flight slot)", async () => {
+  // Writer without repoDir: allocateWorktree path throws synchronously
+  // inside the child body. Before the deferred-slot fix this stored an
+  // already-settled promise forever and the scheduler never drained.
+  const { results } = await runDelegated({
+    parent,
+    children: [envelope("orphan-writer", { writablePaths: ["src"] })],
+    executor: async () => artifact("orphan-writer"),
+  })
+  assert.equal(results.length, 1)
+  assert.equal(results[0]!.status, "failed")
+  assert.match(results[0]!.reasons.join(" "), /repoDir/)
 })

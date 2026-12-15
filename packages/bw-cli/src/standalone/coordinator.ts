@@ -542,7 +542,19 @@ export async function scheduleChildren(
       reservationCallId = callId
     }
     running.add(envelope.id)
-    const promise = (async () => {
+    // R4-022: claim the in-flight slot BEFORE the async body runs. An IIFE
+    // executes synchronously to its first await, so a synchronous throw
+    // (e.g. missing repoDir, failed worktree allocation) ran the finally
+    // `inFlight.delete` BEFORE the registration on the next line — the
+    // already-settled promise was then stored forever, the drain loop
+    // raced it forever, and `inFlight.size === 0` never became true.
+    // A deferred slot guarantees cleanup-after-registration always holds.
+    let settleSlot!: () => void
+    const promise = new Promise<void>((resolve) => {
+      settleSlot = resolve
+    })
+    inFlight.set(envelope.id, promise)
+    void (async () => {
       let worktree: string | null = null
       let branch: string | null = null
       try {
@@ -652,9 +664,9 @@ export async function scheduleChildren(
         inFlightControllers.delete(envelope.id)
         running.delete(envelope.id)
         inFlight.delete(envelope.id)
+        settleSlot()
       }
     })()
-    inFlight.set(envelope.id, promise)
   }
 
   const maxWriters = options.maxWriters ?? MAX_WRITERS

@@ -2750,7 +2750,20 @@ async function handleSkillStore(
     }
     if (sub === "evaluate") {
       const tasks = readSkillJsonFlag(args, "--tasks") as readonly EvalTask[]
-      const report = store.evaluate(id, tasks)
+      // R4-017: production evaluation resolves every evidence pointer to
+      // a recorded run under this profile's phase4 state (a run dir with
+      // results or a ledger index). Unresolvable pointers refuse before
+      // any outcome is booked.
+      const resolveSkillEvidence = (pointer: string): boolean => {
+        const m = /^run:([A-Za-z0-9][A-Za-z0-9_-]{0,127})$/.exec(pointer.trim())
+        if (m === null) return false
+        const runDir = path.join(ctx.dataDir, "phase4", m[1]!)
+        return (
+          existsSync(path.join(runDir, "results.json")) ||
+          existsSync(path.join(runDir, "ledger-index.json"))
+        )
+      }
+      const report = store.evaluate(id, tasks, resolveSkillEvidence)
       io.write(`${JSON.stringify(report, null, 2)}\n`)
       return report.decision === "promote-candidate" ? 0 : 1
     }

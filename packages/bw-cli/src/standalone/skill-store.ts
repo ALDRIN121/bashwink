@@ -203,7 +203,11 @@ export class SkillCandidateStore {
    * immediately revokes it (unloadable) — the separately approved
    * predecessor (a different promoted record) is never touched.
    */
-  evaluate(id: string, tasks: readonly EvalTask[]): SkillEvaluationReport {
+  evaluate(
+    id: string,
+    tasks: readonly EvalTask[],
+    resolveEvidence?: (pointer: string) => boolean,
+  ): SkillEvaluationReport {
     const record = this.get(id)
     if (record === undefined) throw new Error(`unknown skill candidate '${id}'`)
     if (record.state === "revoked" || record.state === "deleted")
@@ -224,6 +228,13 @@ export class SkillCandidateStore {
       if (t.observedEvidence === undefined || t.observedEvidence.trim() === "")
         throw new Error(
           `skill candidate '${id}' evaluation refused: task '${t.id}' lacks observed evidence (simulated outcomes are not evaluation)`,
+        )
+      // R4-017 (round 3): observed evidence must RESOLVE to an independent
+      // record when a resolver is supplied (production supplies one backed
+      // by recorded run evidence). Fabricated pointers refuse.
+      if (resolveEvidence !== undefined && !resolveEvidence(t.observedEvidence))
+        throw new Error(
+          `skill candidate '${id}' evaluation refused: task '${t.id}' evidence '${t.observedEvidence}' does not resolve to a recorded run (fabricated evidence refused)`,
         )
     }
     const report = evaluateSkillCandidate(record.proposal, tasks, record.contentDigest)
@@ -263,10 +274,13 @@ export class SkillCandidateStore {
       )
     if (record.state !== "accepted" && record.state !== "proposed")
       throw new Error(`skill candidate '${id}' is '${record.state}'; promotion refused`)
-    if (
-      record.evaluation.contentDigest !== undefined &&
-      record.evaluation.contentDigest !== record.contentDigest
-    )
+    // R4-017 (round 3): promotion requires an evaluation bound to the
+    // EXACT current version -- a missing digest is not a pass.
+    if (record.evaluation.contentDigest === undefined)
+      throw new Error(
+        `skill candidate '${id}' evaluation carries no content digest; promotion requires a version-bound evaluation`,
+      )
+    if (record.evaluation.contentDigest !== record.contentDigest)
       throw new Error(
         `skill candidate '${id}' evaluation is bound to a different version (digest mismatch); re-evaluate this version`,
       )

@@ -571,6 +571,13 @@ test("BW-035: team run drives two writers through real worktrees to persisted su
 test("BW-026/027/077/102: skill candidate lifecycle through the real CLI (propose→accept→evaluate→promote→load→revoke)", async () => {
   const f = fixture()
   try {
+    // R4-017: evaluation evidence must resolve to recorded runs -- seed
+    // the held-out run records the evaluation below cites.
+    for (const run of ["heldout-g1", "heldout-adv-1"]) {
+      const runDir = path.join(f.home, "data", "phase4", run)
+      mkdirSync(runDir, { recursive: true })
+      writeFileSync(path.join(runDir, "results.json"), "[]\n")
+    }
     const proposed = await runCli(f, [
       "skills",
       "propose",

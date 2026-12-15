@@ -22,6 +22,7 @@ import {
   lstatSync,
   mkdirSync,
   readFileSync,
+  readlinkSync,
   readdirSync,
   realpathSync,
   renameSync,
@@ -91,10 +92,15 @@ export function fingerprintToolDir(input: {
     const abs = path.join(canonicalDir, rel)
     const lst = lstatSync(abs)
     if (lst.isSymbolicLink()) {
-      const target = readFileSync(abs, "utf8")
-      return `${rel}:symlink:${target}`
+      // R4-016 (round 4): bind the LINK ITSELF (its target path + mode),
+      // never the target's contents -- retargeting a link to same-bytes
+      // content elsewhere must change the fingerprint.
+      const linkTarget = readlinkSync(abs)
+      return `${rel}:symlink:${linkTarget}:${(lst.mode & 0o777).toString(8)}`
     }
     const size = statSync(abs).size
+    // Unreadable entries REFUSE the fingerprint rather than vanishing
+    // from it (a skipped file would silently shrink the approved set).
     const hash = createHash("sha256").update(readFileSync(abs)).digest("hex")
     return `${rel}:${size}:${hash}`
   })

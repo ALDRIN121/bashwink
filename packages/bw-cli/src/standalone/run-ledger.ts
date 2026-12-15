@@ -97,6 +97,12 @@ export interface RunLedgerIndex {
   readonly boardSeq: number
   readonly createdAt: string
   readonly updatedAt: string
+  /**
+   * R4-004: immutable expected actor identities, persisted at creation.
+   * Reopen/export/integration verify against THIS set -- a caller-supplied
+   * list or the linked set alone can never define membership.
+   */
+  readonly expectedActors?: readonly string[]
 }
 
 export interface ReserveResult {
@@ -184,6 +190,8 @@ export class RunLedger {
     readonly runId: string
     readonly limits: SharedBudgetLimits
     readonly now?: () => Date
+    /** R4-004: immutable expected actor identities for this run. */
+    readonly expectedActors?: readonly string[]
   }): RunLedger {
     if (!idSafe.test(input.runId)) throw new Error(`invalid run id '${input.runId}'`)
     mkdirSync(input.dir, { recursive: true, mode: 0o700 })
@@ -196,6 +204,9 @@ export class RunLedger {
         reservations: {},
         actors: {},
         boardSeq: 0,
+        ...(input.expectedActors !== undefined
+          ? { expectedActors: [...input.expectedActors].sort() }
+          : {}),
         createdAt: (input.now ?? (() => new Date()))().toISOString(),
         updatedAt: (input.now ?? (() => new Date()))().toISOString(),
       },
@@ -217,6 +228,28 @@ export class RunLedger {
   }
 
   /** Resume a ledger from disk, verifying every linked actor chain first. */
+  /** R4-004: the immutable expected actor set recorded at creation. */
+  expectedActors(): readonly string[] {
+    return this.index.expectedActors ?? []
+  }
+
+  /**
+   * R4-004: record the expected actor set (creation-time or first
+   * coordinator declaration). Idempotent for the same set; a DIFFERENT
+   * set refuses -- membership can never be rewritten after the fact.
+   */
+  declareExpectedActors(actorIds: readonly string[]): void {
+    this.mutate((index) => {
+      const want = [...actorIds].sort()
+      const have = [...(index.expectedActors ?? [])].sort()
+      if (have.length > 0 && JSON.stringify(have) !== JSON.stringify(want))
+        throw new Error(
+          `expected actors already fixed at [${have.join(", ")}] -- cannot redeclare to [${want.join(", ")}] (R4-004)`,
+        )
+      return { ...index, expectedActors: want }
+    })
+  }
+
   static open(input: { readonly dir: string; readonly now?: () => Date }): RunLedger {
     const file = RunLedger.indexPath(input.dir)
     if (!existsSync(file)) throw new Error(`run ledger not found: ${file}`)
@@ -701,18 +734,41 @@ export class RunLedger {
     readonly checked: number
     readonly reason?: string
   } {
-    // R4-004: when the caller knows the run's actor set (production runs do),
-    // every expected actor must have a link — zero links is not "verified".
-    if (expectedActorIds !== undefined) {
-      for (const actorId of expectedActorIds) {
-        if (this.index.actors[actorId] === undefined)
-          throw new Error(
-            `actor '${actorId}' has no linked evidence (expected actor set incomplete)`,
-          )
-      }
+    // R4-004: the PERSISTED expected set governs membership. A caller may
+    // pass the same set (production does), but a caller list that differs
+    // from the persisted set refuses -- membership is never caller-defined.
+    const persisted = this.index.expectedActors ?? []
+    const expected =
+      expectedActorIds !== undefined
+        ? [...expectedActorIds].sort()
+        : [...persisted].sort()
+    if (
+      persisted.length > 0 &&
+      JSON.stringify(expected) !== JSON.stringify([...persisted].sort())
+    )
+      throw new Error(
+        `expected actor set mismatch: caller [${expected.join(", ")}] != persisted [${[...persisted].sort().join(", ")}] (R4-004)`,
+      )
+    for (const actorId of expected) {
+      if (this.index.actors[actorId] === undefined)
+        throw new Error(
+          `actor '${actorId}' has no linked evidence (expected actor set incomplete)`,
+        )
     }
     let checked = 0
-    for (const link of Object.values(this.index.actors)) {
+    for (const [key, link] of Object.entries(this.index.actors)) {
+      // R4-004: index key and link identity must agree exactly -- a link
+      // stored under a foreign key is substitution, not evidence.
+      if (key !== link.actorId)
+        throw new Error(
+          `actor link under key '${key}' claims actor '${link.actorId}' (key/link mismatch refused)`,
+        )
+      if (expected.length > 0 && !expected.includes(key))
+        throw new Error(
+          `linked actor '${key}' is not in the run's expected actor set (foreign link refused)`,
+        )
+      if (link.seq <= 0)
+        throw new Error(`actor '${link.actorId}' links an empty chain (seq=${link.seq}; nonempty evidence required)`)
       checked += 1
       // R4-004: each actor's evidence must live at its canonical exclusive
       // path. A same-run sibling's file (valid chain, valid head/seq when
@@ -739,10 +795,20 @@ export class RunLedger {
           } catch {
             throw new Error(`actor '${link.actorId}' evidence chain invalid: unparsable entry`)
           }
-          const sessionID = (entry as { call?: { sessionID?: unknown } }).call?.sessionID
+          const call = (entry as { call?: { sessionID?: unknown; id?: unknown } }).call
+          const sessionID = call?.sessionID
           if (sessionID !== link.sessionID)
             throw new Error(
               `actor '${link.actorId}' evidence chain belongs to session '${String(sessionID)}', not bound session '${link.sessionID}' (substituted chain refused)`,
+            )
+          // R4-004: every entry must be actor-addressed. Production events use
+          // ids `${actorId}:...`; a sibling's chain copied over this actor's
+          // canonical file carries the SIBLING's prefix and refuses here --
+          // same-session substitution is no longer acceptable.
+          const callId = typeof call?.id === "string" ? call.id : ""
+          if (!callId.startsWith(`${link.actorId}:`))
+            throw new Error(
+              `actor '${link.actorId}' evidence entry '${callId}' is not addressed to this actor (sibling substitution refused)`,
             )
         }
       }

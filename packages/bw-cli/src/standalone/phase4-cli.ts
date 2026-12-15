@@ -498,7 +498,7 @@ async function handleTeamRun(
   // `team budget` reads the same file. A resumed run reopens it (pending
   // holds survive; nothing is double-spent).
   const runId = readFlag(args, "--run") ?? `team-${Date.now()}`
-  const ledger = openRunLedger(ctx, runId, parent)
+  const ledger = openRunLedger(ctx, runId, parent, spec.children.map((c) => c.id))
   // BW-100: persisted board with the coordinator + child ids as members.
   const boardMembers = ["coordinator", "parent", ...spec.children.map((c) => c.id)]
   const board = loadBoard(ctx, runId, boardMembers)
@@ -740,6 +740,9 @@ function recordChildEvent(
   const file = path.join(ledger.dir, `evidence-${childId}.jsonl`)
   recorder.recordTool("after", { id: `${childId}:${tool}`, tool, sessionID: ledger.runId }, payload)
   ledger.linkActorHead(childId, file, recorder.head, recorder.length)
+  // R4-004: bind the actor's session on first link (idempotent thereafter;
+  // a conflicting rebind refuses inside bindActorSession).
+  ledger.bindActorSession(childId, ledger.runId)
 }
 
 
@@ -1480,10 +1483,17 @@ function limitsFromParent(parent: ParentGrant): SharedBudget {
  * creation the limits are fixed from the parent grant (R4-005) and can never
  * be silently widened afterward — a mismatched parent on reopen refuses.
  */
-function openRunLedger(ctx: Phase4CliContext, runId: string, parent?: ParentGrant): RunLedger {
+function openRunLedger(
+  ctx: Phase4CliContext,
+  runId: string,
+  parent?: ParentGrant,
+  expectedActors?: readonly string[],
+): RunLedger {
   const dir = phase4Dir(ctx.dataDir, runId)
   if (RunLedger.exists(dir)) {
     const existing = RunLedger.open({ dir })
+    // R4-004: declare the run's actor set once (refuses if it differs).
+    if (expectedActors !== undefined) existing.declareExpectedActors(expectedActors)
     if (parent !== undefined) {
       const want = limitsFromParent(parent)
       const have = existing.snapshot().limits
@@ -1502,7 +1512,12 @@ function openRunLedger(ctx: Phase4CliContext, runId: string, parent?: ParentGran
     throw new Error(
       `no ledger exists for run '${runId}' and no parent grant was supplied to fix its limits (refusing to invent a budget)`,
     )
-  return RunLedger.create({ dir, runId, limits: limitsFromParent(parent) })
+  return RunLedger.create({
+    dir,
+    runId,
+    limits: limitsFromParent(parent),
+    ...(expectedActors !== undefined ? { expectedActors: [...expectedActors] } : {}),
+  })
 }
 
 /**
@@ -1608,7 +1623,7 @@ async function handleTeamDelegate(
       }
       return plan.rejections.length > 0 ? 1 : 0
     }
-    const ledger = openRunLedger(ctx, runId, parent)
+    const ledger = openRunLedger(ctx, runId, parent, spec.children.map((c) => c.id))
     const boardMembers = ["coordinator", "parent", ...spec.children.map((c) => c.id)]
     const board = loadBoard(ctx, runId, boardMembers)
     const repoDir = path.resolve(ctx.cwd, readFlag(args, "--repo") ?? ".")

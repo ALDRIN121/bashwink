@@ -119,10 +119,11 @@ test("BW-097 T097-02: per-actor chains verify even interleaved; substituted chai
     const recA = ledger.actorRecorder("kid-1")
     const recB = ledger.actorRecorder("kid-2")
     const ref = (id: string) => ({ id, tool: "fixture", sessionID: "run-2" })
-    recA.recordTool("before", ref("a1"), { input: "first" })
-    recB.recordTool("before", ref("b1"), { input: "first" })
-    recA.recordTool("after", ref("a1"), { status: "completed" })
-    recB.recordTool("after", ref("b1"), { status: "completed" })
+    // R4-004: entries are actor-addressed, as production records them.
+    recA.recordTool("before", ref("kid-1:a1"), { input: "first" })
+    recB.recordTool("before", ref("kid-2:b1"), { input: "first" })
+    recA.recordTool("after", ref("kid-1:a1"), { status: "completed" })
+    recB.recordTool("after", ref("kid-2:b1"), { status: "completed" })
 
     for (const actor of ["kid-1", "kid-2"]) {
       const file = path.join(dir, `evidence-${actor}.jsonl`)
@@ -193,6 +194,53 @@ test("BW-097 T097-02: per-actor chains verify even interleaved; substituted chai
     const lines = readFileSync(file, "utf8").trim().split("\n")
     writeFileSync(file, `${lines.slice(0, 1).join("\n")}\n`, "utf8")
     assert.throws(() => ledger.verifyActors(), /head mismatch|evidence chain invalid/)
+
+    // R4-004 same-path substitution control: sibling bytes copied OVER the
+    // expected canonical filename (with the sibling's head/seq copied into
+    // the index) must still refuse -- the session binding + head of the
+    // ORIGINAL chain do not match the substituted bytes.
+    const samePathDir = mkdtempSync(path.join(tmpdir(), "bw-ledger-samepath-"))
+    try {
+      const sp = RunLedger.create({
+        dir: samePathDir,
+        runId: "run-sp",
+        limits: { maxRequests: 100, maxTokens: 100_000, maxCostUsd: 100 },
+        expectedActors: ["kid-1", "kid-2"],
+      })
+      assert.deepEqual([...sp.expectedActors()], ["kid-1", "kid-2"])
+      const link = (actor: string, text: string) => {
+        const f = path.join(samePathDir, `evidence-${actor}.jsonl`)
+        const rec = sp.actorRecorder(actor)
+        rec.recordTool("after", { id: `${actor}:t`, tool: "fixture", sessionID: "run-sp" }, { input: text })
+        const v = verifyEvidenceFile(f)
+        assert.equal(v.ok, true)
+        if (v.ok) sp.linkActorHead(actor, f, v.head, v.entries)
+        sp.bindActorSession(actor, "run-sp")
+        return v
+      }
+      link("kid-1", "kid-1 original work")
+      const kid2 = link("kid-2", "kid-2 original work")
+      assert.equal(sp.verifyActors(["kid-1", "kid-2"]).checked, 2)
+      // Copy kid-2's bytes over kid-1's canonical file and its head/seq
+      // into kid-1's link -- same session, internally valid chain.
+      const kid1File = path.join(samePathDir, "evidence-kid-1.jsonl")
+      const kid2File = path.join(samePathDir, "evidence-kid-2.jsonl")
+      writeFileSync(kid1File, readFileSync(kid2File, "utf8"), "utf8")
+      if (kid2.ok) sp.linkActorHead("kid-1", kid1File, kid2.head, kid2.entries)
+      assert.throws(
+        () => sp.verifyActors(),
+        /head mismatch|belongs to session|invalid|canonical|not addressed to this actor/,
+        "same-path sibling substitution must refuse verification",
+      )
+      // Reopening must refuse too (open verifies expected actors).
+      assert.throws(() => RunLedger.open({ dir: samePathDir }), /head mismatch|belongs to session|invalid|canonical|not addressed to this actor/)
+      // Caller-supplied expected set differing from the persisted set refuses.
+      assert.throws(() => sp.verifyActors(["kid-1"]), /expected actor set mismatch/)
+      // Redeclaring a different expected set refuses.
+      assert.throws(() => sp.declareExpectedActors(["kid-9"]), /cannot redeclare/)
+    } finally {
+      rmSync(samePathDir, { recursive: true, force: true })
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

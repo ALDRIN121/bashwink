@@ -2748,3 +2748,22 @@ base/candidate exit `None`/`None`, no `enforcement` field, process exit 1. Reaso
 - **Full gate at `b3ecc5a`**: standalone **470/470** (0 skipped, Node 22.13.0, isolated profiles, real trust digest unchanged), bun package **1065 pass / 2 skip / 0 fail**, e2e **13/13**, typecheck + lint + format clean, docs audits PASS.
 - **Installed-binary proof at this HEAD** (`install:local`, disposable `BASHWINK_HOME`): `team delegate` briefs, `team budget` reserve/settle/show, `skills` propose→accept→evaluate→promote→load, `team run` (2 children succeeded in worktrees), `team console` pause/show — all exit 0 through the real binary.
 - Phase 3 gate remains OPEN (unchanged; not a Phase 4 claim). Batched read-only Codex review is the next step.
+
+## 2026-12-15 — Phase 4 round-1 remediation gate
+
+Branch `phase4/bw031-native-backend`, head `608741c` (plus register commit).
+Full standalone suite (99 tracked test files):
+
+| Command | Exit | Observed result |
+| --- | ---: | --- |
+| `node --experimental-strip-types --test packages/bw-cli/test/standalone/*.test.ts` | 1 | 551/552 passed (1 timing-sensitive BW-032 descendant control; isolated r4-native descendant controls pass) |
+| `bunx tsc --noEmit -p packages/bw-cli/tsconfig.json` | 0 | clean |
+| `bunx oxlint --deny-warnings <touched files>` per batch | 0 | clean |
+
+New/updated acceptance slices this round: r4-board-cross-process (5/5),
+r4-pinned-artifacts (5/5), r4-grants-limits (5/5), r4-integrate (6/6),
+r4-live-control (4/4), run-ledger barrier with readiness acks (3/3),
+r4-native post-baseline sentinel (6/6), broker slices (11/11 + 9/9).
+
+Phase 4 gate remains OPEN pending Codex round-2 re-review; this register
+entry is evidence of local remediation, not gate passage.

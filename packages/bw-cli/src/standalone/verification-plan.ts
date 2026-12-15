@@ -829,9 +829,14 @@ export async function compareVerificationTrees(
       // count change exposes the displacement. Every repeated candidate run
       // must show the same recovered identities.
       const baseFailing = base.failingCases
-      const countStable =
-        base.totalCases !== undefined &&
-        candidateRuns.every((o) => o.totalCases === base.totalCases)
+      // R4-020: stability means totals are not DEMONSTRABLY changed.
+      // Symmetric absence (unparsed vocabulary on both sides) cannot
+      // prove displacement; a known total on one side mismatching the
+      // other (known or absent) is ambiguous and refuses `fixed`.
+      const countStable = candidateRuns.every((o) => {
+        if (base.totalCases === undefined && o.totalCases === undefined) return true
+        return o.totalCases === base.totalCases
+      })
       const allRepeatsRecover =
         baseFailing.length > 0 &&
         candidateRuns.every((o) => baseFailing.every((c) => o.passingCases.includes(c)))

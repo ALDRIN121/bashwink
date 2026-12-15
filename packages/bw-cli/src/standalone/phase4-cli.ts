@@ -1314,11 +1314,30 @@ function boardLockPath(file: string): string {
   return `${file}.lock`
 }
 
+/**
+ * R4-002 (round 3): board lock uses the SAME ownership-safe protocol as
+ * the run ledger -- ESRCH-only death classification and atomic
+ * rename-claim recovery (exactly one recoverer wins; a live successor
+ * is never removed). An incompletely initialized lock (empty/garbled
+ * token) is NOT dead by default.
+ */
+function boardLockOwnerDead(tokenText: string): boolean {
+  const pid = Number(tokenText.trim().split(":")[0])
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return false
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ESRCH"
+  }
+}
+
 function acquireBoardLock(file: string): string {
   const lock = boardLockPath(file)
   mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
   const deadline = Date.now() + 10_000
   const token = `${process.pid}:${Date.now()}:${randomBytes(9).toString("hex")}`
+  const claimPath = `${lock}.claim-${process.pid}-${Date.now()}-${randomBytes(4).toString("hex")}`
   for (;;) {
     try {
       const fd = openSync(lock, fsConstants2.O_CREAT | fsConstants2.O_EXCL | fsConstants2.O_WRONLY, 0o600)
@@ -1331,38 +1350,36 @@ function acquireBoardLock(file: string): string {
       return token
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error
-      let ownerDead = false
+      let observed: string | null = null
       try {
-        const owner = readFileSync(lock, "utf8").trim().split(":")[0]
-        const pid = Number(owner)
-        if (Number.isSafeInteger(pid) && pid > 0) {
-          try {
-            process.kill(pid, 0)
-          } catch {
-            ownerDead = true
-          }
-        } else {
-          ownerDead = true
-        }
+        observed = readFileSync(lock, "utf8")
       } catch {
-        ownerDead = true
-      }
-      if (ownerDead) {
-        try {
-          const still = readFileSync(lock, "utf8").trim()
-          const pid2 = Number(still.split(":")[0])
-          let dead2 = false
-          try {
-            process.kill(pid2, 0)
-          } catch {
-            dead2 = true
-          }
-          if (!Number.isSafeInteger(pid2) || pid2 <= 0) dead2 = true
-          if (dead2) rmSync(lock, { force: true })
-        } catch {
-          /* vanished; loop retries create */
-        }
         continue
+      }
+      if (observed !== null && boardLockOwnerDead(observed)) {
+        let claimed = false
+        try {
+          renameSync(lock, claimPath)
+          claimed = true
+        } catch {
+          /* competing recoverer won; retry */
+        }
+        if (claimed) {
+          try {
+            const claimedText = readFileSync(claimPath, "utf8")
+            if (boardLockOwnerDead(claimedText)) rmSync(claimPath, { force: true })
+            else {
+              try {
+                renameSync(claimPath, lock)
+              } catch {
+                /* slot taken */
+              }
+            }
+          } catch {
+            /* claim vanished */
+          }
+          continue
+        }
       }
       if (Date.now() > deadline) throw new Error(`board lock timeout: ${lock}`)
       const end = Date.now() + 5

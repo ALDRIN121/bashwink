@@ -232,8 +232,12 @@ test("BW-097 T097-02: per-actor chains verify even interleaved; substituted chai
         /head mismatch|belongs to session|invalid|canonical|not addressed to this actor/,
         "same-path sibling substitution must refuse verification",
       )
-      // Reopening must refuse too (open verifies expected actors).
-      assert.throws(() => RunLedger.open({ dir: samePathDir }), /head mismatch|belongs to session|invalid|canonical|not addressed to this actor/)
+      // R4-003 (round 3): open is recovery (schema-valid), NOT finalization --
+      // it must succeed so budget reconciliation can run, while
+      // verifyActors (the finalize/export gate) still refuses the
+      // substituted chain.
+      const reopened = RunLedger.open({ dir: samePathDir })
+      assert.throws(() => reopened.verifyActors(), /head mismatch|belongs to session|invalid|canonical|not addressed to this actor/)
       // Caller-supplied expected set differing from the persisted set refuses.
       assert.throws(() => sp.verifyActors(["kid-1"]), /expected actor set mismatch/)
       // Redeclaring a different expected set refuses.

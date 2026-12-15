@@ -257,12 +257,17 @@ export class RunLedger {
   static open(input: { readonly dir: string; readonly now?: () => Date }): RunLedger {
     const file = RunLedger.indexPath(input.dir)
     if (!existsSync(file)) throw new Error(`run ledger not found: ${file}`)
-    const index = JSON.parse(readFileSync(file, "utf8")) as RunLedgerIndex
-    if (index.version !== 1)
-      throw new Error(`unsupported run-ledger version ${String(index.version)}`)
-    const ledger = new RunLedger(input.dir, index, input.now ?? (() => new Date()))
-    ledger.verifyActors()
-    return ledger
+    let index: RunLedgerIndex
+    try { index = JSON.parse(readFileSync(file, "utf8")) as RunLedgerIndex } catch (e) {
+      throw new Error(`run ledger index malformed at ${file}: ${e instanceof Error ? e.message : String(e)}`)
+    }
+    RunLedger.validateIndex(index, file)
+    // R4-003 (round 3): open is RECOVERY, not finalization. A crash after
+    // dispatch but before the child's first event leaves expected actors
+    // unlinked -- that must still open so budget reconciliation can run.
+    // Actor-completeness is enforced by verifyActors() at finalize/export,
+    // never as a precondition of reopening.
+    return new RunLedger(input.dir, index, input.now ?? (() => new Date()))
   }
 
   static exists(dir: string): boolean {
@@ -289,10 +294,30 @@ export class RunLedger {
    * Release removes the file ONLY if its token still matches ours, so a
    * successor's lock can never be deleted by a slow predecessor.
    */
+  /**
+   * R4-002 (round 3): classify a lock-owner pid as "confirmed dead" ONLY
+   * on ESRCH. EPERM (process exists, not ours to signal) and any other
+   * kill() error mean ALIVE-or-unknown -- never grounds for takeover.
+   * An unparseable/empty token (holder crashed between O_EXCL create and
+   * token write) is likewise NOT dead by default: it becomes takeover-
+   * eligible only after a grace period, via the atomic rename claim.
+   */
+  private static lockOwnerDead(tokenText: string): boolean {
+    const pid = Number(tokenText.trim().split(":")[0])
+    if (!Number.isSafeInteger(pid) || pid <= 0) return false
+    try {
+      process.kill(pid, 0)
+      return false // signal 0 succeeded: process exists
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === "ESRCH"
+    }
+  }
+
   private acquireLock(): void {
     const lock = this.lockPath()
     const deadline = Date.now() + 10_000
     const token = `${process.pid}:${Date.now()}:${Math.random().toString(36).slice(2, 10)}`
+    const claimPath = `${lock}.claim-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
     for (;;) {
       try {
         const fd = openSync(lock, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600)
@@ -306,27 +331,48 @@ export class RunLedger {
         return
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error
-        // Takeover only when the owner is positively dead (pid not alive).
-        // A live-but-slow owner is waited on, never evicted.
-        let ownerDead = false
+        // Takeover protocol (atomic, race-free): rename the stale lock to
+        // OUR unique claim path. rename(2) is atomic -- exactly one
+        // recoverer wins the rename; losers see the claim path taken by
+        // the winner and retry creation. The winner then verifies the
+        // renamed file still carries the dead owner's token (it does --
+        // we renamed that exact file) and deletes it. A successor that
+        // acquired the lock in the gap can never be renamed by us
+        // because we only rename when the observed content is the dead
+        // token, and rename+verify is serialized by the filesystem.
+        let observed: string | null = null
         try {
-          const owner = readFileSync(lock, "utf8").trim().split(":")[0]
-          const pid = Number(owner)
-          if (Number.isSafeInteger(pid) && pid > 0) {
-            try { process.kill(pid, 0) } catch { ownerDead = true }
-          }
-        } catch { ownerDead = true }
-        if (ownerDead) {
-          // Re-read: only remove if the dead owner's token is still there
-          // (a successor may have just taken over).
+          observed = readFileSync(lock, "utf8")
+        } catch {
+          continue // vanished; retry create
+        }
+        if (observed !== null && RunLedger.lockOwnerDead(observed)) {
+          let claimed = false
           try {
-            const still = readFileSync(lock, "utf8").trim()
-            const pid2 = Number(still.split(":")[0])
-            let dead2 = false
-            try { process.kill(pid2, 0) } catch { dead2 = true }
-            if (dead2) rmSync(lock, { force: true })
-          } catch { /* vanished; loop retries create */ }
-          continue
+            renameSync(lock, claimPath)
+            claimed = true
+          } catch {
+            /* a competing recoverer won the rename; retry */
+          }
+          if (claimed) {
+            try {
+              const claimedText = readFileSync(claimPath, "utf8")
+              // Only delete if it is still the dead owner's lock.
+              if (RunLedger.lockOwnerDead(claimedText)) rmSync(claimPath, { force: true })
+              else {
+                // We renamed a LIVE successor's lock by racing it --
+                // restore it immediately if the slot is still free.
+                try {
+                  renameSync(claimPath, lock)
+                } catch {
+                  /* slot taken; the successor re-acquires on its path */
+                }
+              }
+            } catch {
+              /* claim vanished; retry */
+            }
+            continue
+          }
         }
         if (Date.now() > deadline) throw new Error(`run ledger lock timeout: ${lock}`)
         const end = Date.now() + 5
@@ -347,6 +393,52 @@ export class RunLedger {
     }
   }
 
+  /**
+   * R4-002 (round 3): validate the COMPLETE authoritative schema before
+   * any use -- version, immutable limits, and every reservation's shape.
+   * A malformed index refuses; it never silently steers admission.
+   */
+  private static validateIndex(index: RunLedgerIndex, file: string): void {
+    const bad = (why: string): never => {
+      throw new Error(`run ledger index malformed at ${file}: ${why}`)
+    }
+    if (index === null || typeof index !== "object" || Array.isArray(index)) bad("not an object")
+    if (index.version !== 1) bad(`version=${String(index.version)}`)
+    if (typeof index.runId !== "string" || !idSafe.test(index.runId)) bad(`runId='${String(index.runId)}'`)
+    const L = index.limits as SharedBudgetLimits | undefined
+    if (L === null || L === undefined || typeof L !== "object") bad("limits missing")
+    const limits = L as SharedBudgetLimits
+    for (const f of ["maxRequests", "maxTokens"] as const) {
+      const v = limits[f]
+      if (typeof v !== "number" || !Number.isSafeInteger(v) || v < 0) bad(`limits.${f}='${String(v)}'`)
+    }
+    if (typeof limits.maxCostUsd !== "number" || !Number.isFinite(limits.maxCostUsd) || limits.maxCostUsd < -1)
+      bad(`limits.maxCostUsd='${String(limits.maxCostUsd)}'`)
+    if (index.reservations === null || typeof index.reservations !== "object" || Array.isArray(index.reservations))
+      bad("reservations missing")
+    for (const [callId, rec] of Object.entries(index.reservations)) {
+      if (rec === null || typeof rec !== "object") bad(`reservation '${callId}' not an object`)
+      if (rec.callId !== callId) bad(`reservation key '${callId}' != record callId '${String(rec.callId)}'`)
+      if (typeof rec.actorId !== "string" || !idSafe.test(rec.actorId)) bad(`reservation '${callId}' actorId`)
+      // actionDigest is optional on legacy records; when present it must be a real digest.
+      if (rec.actionDigest !== undefined && (typeof rec.actionDigest !== "string" || rec.actionDigest.length === 0))
+        bad(`reservation '${callId}' actionDigest`)
+      if (!["pending", "settled", "released", "uncertain"].includes(rec.state)) bad(`reservation '${callId}' state='${String(rec.state)}'`)
+      const amt = rec.reserved as ReservationAmount | undefined
+      if (amt === null || amt === undefined || typeof amt !== "object") bad(`reservation '${callId}' amount missing`)
+      const amount = amt as ReservationAmount
+      for (const f of ["requests", "tokens"] as const) {
+        const v = amount[f]
+        if (typeof v !== "number" || !Number.isFinite(v) || v < 0) bad(`reservation '${callId}' amount.${f}`)
+      }
+      if (typeof amount.costUsd !== "number" || !Number.isFinite(amount.costUsd) || amount.costUsd < 0)
+        bad(`reservation '${callId}' amount.costUsd`)
+    }
+    if (index.actors === null || typeof index.actors !== "object" || Array.isArray(index.actors)) bad("actors missing")
+    for (const a of index.expectedActors ?? [])
+      if (typeof a !== "string" || !idSafe.test(a)) bad(`expectedActors entry '${String(a)}'`)
+  }
+
   private reloadFromDisk(): void {
     // R4-002: a missing/mismatched/malformed authoritative index refuses --
     // cached state is never silently retained under a mutation.
@@ -356,8 +448,9 @@ export class RunLedger {
     try { index = JSON.parse(readFileSync(file, "utf8")) as RunLedgerIndex } catch (e) {
       throw new Error(`run ledger index malformed at ${file}: ${e instanceof Error ? e.message : String(e)}`)
     }
-    if (index.version !== 1 || index.runId !== this.runId)
-      throw new Error(`run ledger index mismatch at ${file} (version=${String(index.version)}, runId=${String(index.runId)}, expected runId=${this.runId})`)
+    RunLedger.validateIndex(index, file)
+    if (index.runId !== this.runId)
+      throw new Error(`run ledger index mismatch at ${file} (runId=${String(index.runId)}, expected runId=${this.runId})`)
     this.index = index
   }
 

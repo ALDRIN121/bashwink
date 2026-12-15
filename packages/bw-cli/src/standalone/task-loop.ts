@@ -242,6 +242,13 @@ export interface TaskLoopDeps {
    * observation, permits one revised retry instead of a safe stop.
    */
   readonly debugLedger?: HypothesisLedger
+  /**
+   * R4-008: run-scoped durable ledger for guest broker reservations.
+   * When supplied, nested usage reserves/settles durably (a crashed run
+   * reconciles holds instead of regaining budget); when absent, broker
+   * accounting is grant-local only.
+   */
+  readonly brokerLedger?: import("./run-ledger.ts").RunLedger | undefined
 }
 
 function newRunId(): string {
@@ -3059,6 +3066,7 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
             {
               boundary,
               config: input.config,
+              ...(deps.brokerLedger !== undefined ? { ledger: deps.brokerLedger } : {}),
               policyContext: {
                 workspace: boundary.workspace,
                 trusted: boundary.trusted,

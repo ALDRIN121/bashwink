@@ -66,8 +66,30 @@ export function selectToolDefinitions(capabilities: {
     : BUILTIN_TOOL_DEFINITIONS.filter((d) => d.name !== "execute_code")
 }
 
+let executeCodeQualifiedCache: boolean | undefined
+
+/**
+ * R4-009: availability means QUALIFIED, not merely present. The backend
+ * must actually enforce (probe passes) and must not be disabled by the
+ * operator (`BASHWINK_DISABLE_SANDBOX=1`). The probe is synchronous-
+ * unavailable here, so qualification means: darwin + sandbox-exec present
+ * AND not disabled -- dispatch itself re-probes and refuses on failure,
+ * so the registry never advertises a capability dispatch would refuse
+ * for platform/disable reasons. Cached per process.
+ */
 export function executeCodeAvailable(): boolean {
-  return process.platform === "darwin" && existsSync("/usr/bin/sandbox-exec")
+  if (executeCodeQualifiedCache !== undefined) return executeCodeQualifiedCache
+  const disabled =
+    process.env["BASHWINK_DISABLE_SANDBOX"] === "1" ||
+    process.env["BASHWINK_DISABLE_SANDBOX"] === "true"
+  executeCodeQualifiedCache =
+    !disabled && process.platform === "darwin" && existsSync("/usr/bin/sandbox-exec")
+  return executeCodeQualifiedCache
+}
+
+/** Test hook: forget the cached qualification verdict. */
+export function resetExecuteCodeAvailabilityCache(): void {
+  executeCodeQualifiedCache = undefined
 }
 
 export const BUILTIN_TOOL_DEFINITIONS: readonly ToolDefinition[] = [

@@ -93,6 +93,7 @@ import {
 import { runMemoryCommand } from "./memory-cli.ts"
 import { createMemoryEngine } from "./memory-engine.ts"
 import { PHASE4_COMMANDS, runPhase4Command } from "./phase4-cli.ts"
+import { RunLedger } from "./run-ledger.ts"
 import type { ParentGrant } from "./coordinator.ts"
 import {
   appendPromptHistory,
@@ -4798,6 +4799,24 @@ export async function runStandalone(
                   // hypotheses with its runId + canonical workspace; the
                   // file is keyed by workspace hash so CLI diagnosis and
                   // loop-recorded opens share one scope.
+                  // R4-008: durable per-run ledger so nested broker spend
+                  // is reserved/settled across programs and crashes.
+                  brokerLedger: (() => {
+                    try {
+                      const RUN_ID = `task-${Date.now()}`
+                      return RunLedger.create({
+                        dir: path.join(resolved.data, "phase4", RUN_ID),
+                        runId: RUN_ID,
+                        limits: {
+                          maxRequests: parsedRunOpts.cliBudgets.maxToolCalls ?? 10_000,
+                          maxTokens: parsedRunOpts.cliBudgets.maxTotalTokens ?? 10_000_000,
+                          maxCostUsd: -1,
+                        },
+                      })
+                    } catch {
+                      return undefined
+                    }
+                  })(),
                   debugLedger: new PersistentDebugLedger({
                     file: path.join(
                       resolved.data,

@@ -39,7 +39,6 @@ import type { BoundaryContext } from "./security.ts"
 import {
   applyPreparedEdit,
   executeListFiles,
-  executePreparedCommand,
   executeReadFile,
   prepareEditFile,
   prepareRunCommand,
@@ -476,10 +475,15 @@ export class ProgramBroker {
             ok: false,
             output: `command cwd '${effect.prepared.cwd}' escapes the workspace (confinement refused)`,
           }
-        // R4-008: confined nested commands. When a command backend is
-        // wired, the prepared command runs through it (the qualified
-        // native backend in production); the host executor is used only
-        // when no backend was supplied (explicit local/deterministic use).
+        // R4-008: nested commands are confined or refused. Without a
+        // wired backend the broker refuses BEFORE any spawn -- a guest
+        // command must never fall through to unconfined host execution
+        // just because a caller forgot the backend.
+        if (this.deps.commandBackend === undefined)
+          return {
+            ok: false,
+            output: "nested run_command refused: no confined command backend wired (host fallback forbidden)",
+          }
         if (this.deps.commandBackend !== undefined) {
           const { runWithBackend } = await import("./execution-backend.ts")
           const backendResult = await runWithBackend(this.deps.commandBackend, effect.prepared, {
@@ -494,12 +498,10 @@ export class ProgramBroker {
             }
           return { ok: backendResult.value.exitCode === 0, output: scrub(backendResult.value.output) }
         }
-        const result = await executePreparedCommand(effect.prepared, this.deps.config, {
-          timeoutMs: this.deps.timeoutMs ?? 30_000,
-          ...(this.deps.signal !== undefined ? { signal: this.deps.signal } : {}),
-          ...(this.deps.activeSecret !== undefined ? { activeSecret: this.deps.activeSecret } : {}),
-        })
-        return { ok: result.exitCode === 0, output: scrub(result.output) }
+        // Unreachable: the no-backend refusal above returns first. Kept as
+        // a fail-closed guard so a future refactor cannot silently revive
+        // host execution.
+        return { ok: false, output: "nested run_command refused: confined backend missing (fail-closed)" }
       }
     }
     void tool

@@ -593,7 +593,15 @@ function runDeclaredChecks(
     const parts = check.trim().split(/\s+/).filter(Boolean)
     if (parts.length === 0) return { failedCheck: check, exitCode: null }
     const [command, ...args] = parts as [string, ...string[]]
-    const r = spawnSync(command, args, { cwd: worktree, encoding: "utf8", timeout: timeoutMs })
+    const r = spawnSync(command, args, {
+      cwd: worktree,
+      encoding: "utf8",
+      timeout: timeoutMs,
+      // Declared checks run with the scrubbed child env (no inherited
+      // credentials); PATH from the operator env is preserved so the
+      // declared toolchain resolves.
+      env: scrubbedChildEnv(envelope),
+    })
     if (r.status !== 0) return { failedCheck: check, exitCode: r.status }
   }
   return { failedCheck: null, exitCode: 0 }

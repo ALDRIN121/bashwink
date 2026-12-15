@@ -879,7 +879,11 @@ async function runChecksAndReobserve(
   readonly drifted: boolean
   readonly observedTreeDigest: string
 }> {
-  const before = observedTreeDigestOf(worktree, baseCommit)
+  // R4-010 (round 4): drift is re-observed after EVERY check -- a check
+  // that mutates the tree and a later check that restores it must not
+  // evade detection by netting to zero across the whole list.
+  let expectedDigest = observedTreeDigestOf(worktree, baseCommit)
+  let drifted = false
   const records: { check: string; exitCode: number | null }[] = []
   let failedCheck: string | null = null
   let exitCode: number | null = 0
@@ -930,18 +934,22 @@ async function runChecksAndReobserve(
       status = null
     }
     records.push({ check, exitCode: status })
+    {
+      const nowDigest = observedTreeDigestOf(worktree, baseCommit)
+      if (nowDigest !== expectedDigest) drifted = true
+      else expectedDigest = nowDigest
+    }
     if (status !== 0 && failedCheck === null) {
       failedCheck = check
       exitCode = status
     }
   }
-  const after = observedTreeDigestOf(worktree, baseCommit)
   return {
     checkRecords: records,
     failedCheck,
     exitCode: failedCheck === null ? 0 : exitCode,
-    drifted: before !== after,
-    observedTreeDigest: after,
+    drifted,
+    observedTreeDigest: expectedDigest,
   }
 }
 

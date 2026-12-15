@@ -2488,10 +2488,33 @@ function corroborateProgramRun(
   run: import("./execute-code.ts").ProgramRunRecord,
 ): void {
   const stored = loadRunRecord(ctx.dataDir, run.programId)
-  const phase4Run = existsSync(path.join(ctx.dataDir, "phase4", run.programId, "results.json"))
+  // R4-018 (round 4): existence is not corroboration -- parse the stored
+  // team results and require THIS program identity among completed
+  // outcomes. An empty or unrelated results.json refuses.
+  let phase4Run = false
+  try {
+    const resultsFile = path.join(ctx.dataDir, "phase4", run.programId, "results.json")
+    if (existsSync(resultsFile)) {
+      const parsed = JSON.parse(readFileSync(resultsFile, "utf8")) as unknown
+      if (Array.isArray(parsed)) {
+        phase4Run = parsed.some((r) => {
+          if (r === null || typeof r !== "object") return false
+          const rec = r as { status?: unknown; envelope?: { id?: unknown }; artifact?: { childId?: unknown } }
+          const identity =
+            (rec.envelope?.id as string | undefined) ?? (rec.artifact?.childId as string | undefined)
+          return (
+            identity === run.programId &&
+            (rec.status === "succeeded" || rec.status === "failed")
+          )
+        })
+      }
+    }
+  } catch {
+    phase4Run = false
+  }
   if (stored === undefined && !phase4Run)
     throw new Error(
-      `program run '${run.programId}' not found in trusted storage (fabricated run records refused; retain only runs this profile recorded)`,
+      `program run '${run.programId}' not corroborated by stored completed results (fabricated run records refused; retain only runs this profile recorded with this identity)`,
     )
   if (stored !== undefined && stored.outcome !== "completed")
     throw new Error(
@@ -2811,10 +2834,25 @@ async function handleSkillStore(
         const m = /^run:([A-Za-z0-9][A-Za-z0-9_-]{0,127})$/.exec(pointer.trim())
         if (m === null) return false
         const runDir = path.join(ctx.dataDir, "phase4", m[1]!)
-        return (
-          existsSync(path.join(runDir, "results.json")) ||
-          existsSync(path.join(runDir, "ledger-index.json"))
-        )
+        // R4-017 (round 4): existence is not evidence -- the recorded
+        // results must PARSE and contain at least one completed child
+        // outcome for a real actor in this run. An empty [] file (or a
+        // ledger index alone) resolves nothing.
+        try {
+          const resultsFile = path.join(runDir, "results.json")
+          if (!existsSync(resultsFile)) return false
+          const parsed = JSON.parse(readFileSync(resultsFile, "utf8")) as unknown
+          if (!Array.isArray(parsed) || parsed.length === 0) return false
+          return parsed.some(
+            (r) =>
+              r !== null &&
+              typeof r === "object" &&
+              ((r as { status?: unknown }).status === "succeeded" ||
+                (r as { status?: unknown }).status === "failed"),
+          )
+        } catch {
+          return false
+        }
       }
       const report = store.evaluate(id, tasks, resolveSkillEvidence)
       io.write(`${JSON.stringify(report, null, 2)}\n`)

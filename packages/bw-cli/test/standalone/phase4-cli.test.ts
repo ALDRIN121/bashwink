@@ -576,7 +576,17 @@ test("BW-026/027/077/102: skill candidate lifecycle through the real CLI (propos
     for (const run of ["heldout-g1", "heldout-adv-1"]) {
       const runDir = path.join(f.home, "data", "phase4", run)
       mkdirSync(runDir, { recursive: true })
-      writeFileSync(path.join(runDir, "results.json"), "[]\n")
+      // A real completed child outcome (empty results resolve nothing).
+      writeFileSync(
+        path.join(runDir, "results.json"),
+        JSON.stringify([
+          {
+            envelope: { id: "heldout-child", budget: { maxSteps: 1 } },
+            status: "succeeded",
+            reasons: [],
+          },
+        ]) + "\n",
+      )
     }
     const proposed = await runCli(f, [
       "skills",

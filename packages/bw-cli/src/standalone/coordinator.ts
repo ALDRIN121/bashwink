@@ -75,12 +75,33 @@ export interface ChildEnvelope {
   readonly depth: number
 }
 
+/**
+ * R4-010: one declared check's independently observed outcome, recorded at
+ * the moment it ran. A bare aggregate exit code never satisfies the gate:
+ * every declared check must appear here with its own exit code.
+ */
+export interface DeclaredCheckRecord {
+  readonly check: string
+  readonly exitCode: number | null
+}
+
 export interface ChildArtifact {
   readonly childId: string
   readonly changedPaths: readonly string[]
   readonly patchId: string | null
   readonly commitId: string | null
   readonly testExitCode: number | null
+  /**
+   * R4-010: exact per-check exit codes. Required (non-empty) whenever the
+   * envelope declares checks; the gate compares them against the envelope.
+   */
+  readonly checkRecords?: readonly DeclaredCheckRecord[]
+  /**
+   * R4-010/R4-011: digest of the observed worktree tree (HEAD + dirty
+   * state) at artifact time. Integration re-derives it and refuses any
+   * same-path content drift the path list alone cannot see.
+   */
+  readonly observedTreeDigest?: string
   readonly knownRisks: readonly string[]
   /** The child's own claim; never trusted without the rest of the artifact. */
   readonly claim: "done" | "partial" | "failed"
@@ -105,6 +126,14 @@ export interface ChildResult {
   readonly branch?: string
   readonly artifact?: ChildArtifact
   readonly reasons: readonly string[]
+  /**
+   * R4-010: the repository base the run pinned BEFORE allocation, recorded
+   * on the result. Integration binds to this recorded base -- never to a
+   * caller-supplied `--base` recomputed from a moved HEAD.
+   */
+  readonly baseCommit?: string
+  /** R4-011: canonical repo dir the run executed against. */
+  readonly repoDir?: string
 }
 
 export type ChildExecutor = (input: {
@@ -425,6 +454,18 @@ export function validateChildArtifact(envelope: ChildEnvelope, artifact: ChildAr
       problems.push("a 'done' claim requires a recorded test exit code")
     else if (artifact.testExitCode !== 0)
       problems.push(`a 'done' claim with failing tests (exit ${artifact.testExitCode}) is rejected`)
+    // R4-010: every declared check must carry its own recorded exit code.
+    // A missing record (or a bare aggregate exit) never satisfies the gate.
+    const records = artifact.checkRecords ?? []
+    for (const check of envelope.testChecks) {
+      const rec = records.find((r) => r.check === check)
+      if (rec === undefined)
+        problems.push(`declared check '${check}' has no recorded exit code (required for a 'done' claim)`)
+      else if (rec.exitCode !== 0)
+        problems.push(`declared check '${check}' recorded exit ${String(rec.exitCode)} (required for a 'done' claim)`)
+    }
+    if (records.length === 0 && envelope.testChecks.length > 0)
+      problems.push("a 'done' claim requires per-check exit records (aggregate exit alone never suffices)")
     if (envelope.mode === "write") {
       // R4-010: a writer's done claim needs BOTH observed changes and an
       // exact patch/commit identity. Paths alone (a driftable claim) or a
@@ -504,6 +545,19 @@ export async function scheduleChildren(
 ): Promise<ChildResult[]> {
   if (envelopes.length > MAX_CHILDREN_PER_RUN)
     throw new Error(`too many children in one run (${envelopes.length} > ${MAX_CHILDREN_PER_RUN})`)
+  // R4-010: pin the repository base BEFORE any allocation or execution.
+  // If the caller did not supply one, resolve HEAD now and stamp it on
+  // every result -- the base can never be recomputed after execution from
+  // a HEAD that moved while children were running.
+  let pinnedBase = options.baseCommit
+  if (pinnedBase === undefined && options.repoDir !== undefined) {
+    const head = git(["rev-parse", "HEAD"], options.repoDir)
+    if (head.status !== 0 || head.stdout.trim() === "")
+      throw new Error(
+        `cannot pin repository base in ${options.repoDir}: ${(head.stderr || head.stdout).trim().slice(0, 200)}`,
+      )
+    pinnedBase = head.stdout.trim()
+  }
   const byId = new Map(envelopes.map((e) => [e.id, e]))
   const results = new Map<string, ChildResult>()
   const alloc = new Map<string, { worktree: string; branch: string }>()
@@ -640,7 +694,7 @@ export async function scheduleChildren(
           const a = allocateWorktree({
             repoDir: options.repoDir,
             childId: envelope.id,
-            ...(options.baseCommit !== undefined ? { baseCommit: options.baseCommit } : {}),
+            ...(pinnedBase !== undefined ? { baseCommit: pinnedBase } : {}),
           })
           worktree = a.worktree
           branch = a.branch
@@ -684,18 +738,37 @@ export async function scheduleChildren(
         // result, never silently booked or dropped.
         const settlementProblems: string[] = []
         if (options.ledger !== undefined && reservationCallId !== null) {
-          const settled = options.ledger.settle(reservationCallId, {
-            requests: artifact.requestsUsed,
-            tokens: artifact.tokensUsed,
-            costUsd: artifact.costUsd ?? 0,
-          })
-          if (!settled.ok)
-            settlementProblems.push(`settlement refused: ${settled.reason ?? "unknown"}`)
+          // R4-005: absent cost is unpriced work, never a zero booking.
+          // Under a hard cost cap it marks the reservation uncertain
+          // (hold retained) instead of settling at a manufactured 0.
+          // Explicit 0 (measured free) settles normally.
+          const ledgerLimits = options.ledger.snapshot().limits
+          if (artifact.costUsd === undefined && ledgerLimits.maxCostUsd >= 0) {
+            const uncertain = options.ledger.markUncertain(
+              reservationCallId,
+              `child '${envelope.id}' reported no measured cost under a hard cost cap; settlement refused (unknown pricing is not free)`,
+            )
+            settlementProblems.push(
+              uncertain.ok
+                ? "settlement refused: unpriced work under a hard cost cap (reservation marked uncertain, hold retained)"
+                : `settlement refused: ${uncertain.reason ?? "unknown"}`,
+            )
+          } else {
+            const settled = options.ledger.settle(reservationCallId, {
+              requests: artifact.requestsUsed,
+              tokens: artifact.tokensUsed,
+              costUsd: artifact.costUsd ?? 0,
+            })
+            if (!settled.ok)
+              settlementProblems.push(`settlement refused: ${settled.reason ?? "unknown"}`)
+          }
         }
         const problems = [...validateChildArtifact(envelope, artifact), ...settlementProblems]
         const located = {
           ...(worktree !== null ? { worktree } : {}),
           ...(branch !== null ? { branch } : {}),
+          ...(pinnedBase !== undefined ? { baseCommit: pinnedBase } : {}),
+          ...(options.repoDir !== undefined ? { repoDir: path.resolve(options.repoDir) } : {}),
         }
         if (problems.length > 0) {
           results.set(envelope.id, {
@@ -739,6 +812,8 @@ export async function scheduleChildren(
           status: "failed",
           ...(worktree !== null ? { worktree } : {}),
           ...(branch !== null ? { branch } : {}),
+          ...(pinnedBase !== undefined ? { baseCommit: pinnedBase } : {}),
+          ...(options.repoDir !== undefined ? { repoDir: path.resolve(options.repoDir) } : {}),
           reasons: [error instanceof Error ? error.message : String(error)],
         })
       } finally {

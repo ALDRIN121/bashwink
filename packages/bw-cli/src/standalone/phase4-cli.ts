@@ -475,6 +475,9 @@ async function handleTeamRun(
       throw new Error(`envelope '${(c as Partial<ChildEnvelope>).id ?? "?"}' malformed: ${schemaProblems.join("; ")}`)
   }
   const repoDir = path.resolve(ctx.cwd, readFlag(args, "--repo") ?? ctx.cwd)
+  // R4-010: pin the base BEFORE allocation/execution; every observation
+  // below diffs against this recorded commit, never a moved live HEAD.
+  const pinnedBase = baseCommitOf(repoDir)
   const parent = intersectParent(trustedParentFor(ctx), spec.parent)
   const chain = new EvidenceChain()
   // BW-097: the run's durable ledger — scheduler reserves/settles through it,
@@ -516,24 +519,45 @@ async function handleTeamRun(
       // program's own exit is NOT the test result — declared checks run
       // against the resulting tree.
       const changedPaths =
-        worktree !== null ? observedChangedPaths(worktree, baseCommitOf(repoDir)) : []
+        worktree !== null ? observedChangedPaths(worktree, pinnedBase) : []
       const checks =
         worktree !== null
-          ? await runDeclaredChecks(requireConfig(ctx), envelope, worktree, envelope.budget.timeoutMs)
-          : { failedCheck: "(no worktree)", exitCode: null }
-      const checksPassed = checks.failedCheck === null
+          ? await runChecksAndReobserve(
+              requireConfig(ctx),
+              envelope,
+              worktree,
+              pinnedBase,
+              envelope.budget.timeoutMs,
+            )
+          : null
+      const checksPassed = checks !== null && checks.failedCheck === null && !checks.drifted
+      // R4-010: a nonzero program exit NEVER yields 'done', even with
+      // passing checks; the patch identity is over the observed diff.
+      const programOk = record.outcome === "completed" && record.exitCode === 0
+      const measuredOutput = record.output ?? ""
       const artifact: ChildArtifact = {
         childId: envelope.id,
         changedPaths,
-        patchId: patchDigest(programText),
+        patchId:
+          worktree !== null ? patchDigest(observedDiffText(worktree, pinnedBase)) : null,
         commitId: null,
-        testExitCode: checksPassed ? 0 : checks.exitCode,
-        knownRisks: checksPassed ? [] : [`declared check failed: ${checks.failedCheck}`],
-        claim: record.outcome === "completed" && checksPassed ? "done" : "failed",
+        testExitCode:
+          checks === null ? null : checks.failedCheck === null ? 0 : checks.exitCode,
+        ...(checks !== null ? { checkRecords: checks.checkRecords } : {}),
+        ...(checks !== null ? { observedTreeDigest: checks.observedTreeDigest } : {}),
+        knownRisks: [
+          ...(programOk ? [] : [`program exit ${String(record.exitCode)}`]),
+          ...(checksPassed ? [] : [`declared check failed: ${checks?.failedCheck ?? "(no worktree)"}`]),
+          ...(checks?.drifted ? ["declared check modified the tested tree (re-observation drift)"] : []),
+        ],
+        claim: programOk && checksPassed ? "done" : "failed",
+        // R4-005: measured usage -- one request, the program's own output
+        // estimate. Cost is a measurement: absent means unpriced, and the
+        // settlement refuses to book it as free under a hard cap.
         requestsUsed: 1,
-        tokensUsed: 0,
+        tokensUsed: estimateTokens(programText) + estimateTokens(measuredOutput),
         stepsUsed: 1,
-        ...(envelope.budget.maxCostUsd !== undefined ? { costUsd: 0 } : {}),
+        ...(envelope.budget.maxCostUsd === 0 ? { costUsd: 0 } : {}),
       }
       // R4-004: per-actor evidence chain linked into the coordinator index.
       recordChildEvent(ledger, envelope.id, "execute_code", {
@@ -541,6 +565,7 @@ async function handleTeamRun(
         exitCode: record.exitCode,
         changedPaths,
         testExitCode: artifact.testExitCode,
+        checkRecords: artifact.checkRecords ?? [],
       })
       return artifact
     }
@@ -581,34 +606,47 @@ async function handleTeamRun(
         throw new Error(reason)
       }
       const changedPaths =
-        worktree !== null ? observedChangedPaths(worktree, baseCommitOf(repoDir)) : []
+        worktree !== null ? observedChangedPaths(worktree, pinnedBase) : []
       // R4-010: the worker's own exit is work evidence, not the test result.
-      // Declared checks run independently against the resulting tree.
+      // Declared checks run independently against the resulting tree, then
+      // the tree is re-observed -- a check that modified it invalidates
+      // the artifact instead of silently joining the patch.
       const checks =
         worktree !== null
-          ? await runDeclaredChecks(requireConfig(ctx), envelope, worktree, envelope.budget.timeoutMs)
-          : { failedCheck: "(no worktree)", exitCode: null }
-      const checksPassed = checks.failedCheck === null
+          ? await runChecksAndReobserve(
+              requireConfig(ctx),
+              envelope,
+              worktree,
+              pinnedBase,
+              envelope.budget.timeoutMs,
+            )
+          : null
+      const checksPassed = checks !== null && checks.failedCheck === null && !checks.drifted
       const artifact: ChildArtifact = {
         childId: envelope.id,
         changedPaths,
         // R4-010: exact patch identity over the observed diff bytes (paths
         // alone never satisfy the writer gate).
         patchId:
-          worktree !== null ? patchDigest(observedDiffText(worktree, baseCommitOf(repoDir))) : null,
+          worktree !== null ? patchDigest(observedDiffText(worktree, pinnedBase)) : null,
         commitId: null,
-        testExitCode: checksPassed ? 0 : checks.exitCode,
+        testExitCode:
+          checks === null ? null : checks.failedCheck === null ? 0 : checks.exitCode,
+        ...(checks !== null ? { checkRecords: checks.checkRecords } : {}),
+        ...(checks !== null ? { observedTreeDigest: checks.observedTreeDigest } : {}),
         knownRisks: [
-          ...(checksPassed ? [] : [`declared check failed: ${checks.failedCheck}`]),
+          ...(checksPassed ? [] : [`declared check failed: ${checks?.failedCheck ?? "(no worktree)"}`]),
+          ...(checks?.drifted ? ["declared check modified the tested tree (re-observation drift)"] : []),
           ...(r.status === 0
             ? []
             : [`worker exit ${String(r.status)}: ${(r.stdout ?? "").slice(0, 300)}`]),
         ],
         claim: r.status === 0 && checksPassed ? "done" : "failed",
+        // R4-005: measured usage; cost stays absent unless explicitly free.
         requestsUsed: 1,
-        tokensUsed: 0,
+        tokensUsed: estimateTokens(r.stdout ?? ""),
         stepsUsed: 1,
-        ...(envelope.budget.maxCostUsd !== undefined ? { costUsd: 0 } : {}),
+        ...(envelope.budget.maxCostUsd === 0 ? { costUsd: 0 } : {}),
       }
       chain.append(envelope.id, "shell", (r.stdout ?? "") + (r.stderr ?? ""))
       // R4-004: per-actor evidence chain linked into the coordinator index.
@@ -616,6 +654,7 @@ async function handleTeamRun(
         exitCode: r.status,
         changedPaths,
         testExitCode: artifact.testExitCode,
+        checkRecords: artifact.checkRecords ?? [],
       })
       return artifact
     }
@@ -623,6 +662,7 @@ async function handleTeamRun(
   }
   const results = await scheduleChildren(spec.children, parent, {
     repoDir,
+    baseCommit: pinnedBase,
     executor,
     ledger,
     board,
@@ -632,9 +672,10 @@ async function handleTeamRun(
   // BW-100: persist the board after the run so a later CLI invocation sees the
   // exact posts the scheduler delivered.
   saveBoard(ctx, runId, board, boardMembers)
-  // R4-004: results are persisted only after every linked actor chain
-  // verifies against the coordinator index. A verification failure here is
-  // a hard error, not a silent pass.
+  // R4-004/R4-010: undispatched children (blocked/rejected/cancelled)
+  // get coordinator-authored events first -- otherwise verification
+  // throws and a failed run's results are never persisted.
+  recordUndispatchedOutcomes(ledger, results)
   const actorCheck = ledger.verifyActors(spec.children.map((c) => c.id))
   if (!actorCheck.ok)
     throw new Error(`actor evidence verification failed: ${actorCheck.reason ?? "unknown"}`)
@@ -679,6 +720,114 @@ function recordChildEvent(
   const file = path.join(ledger.dir, `evidence-${childId}.jsonl`)
   recorder.recordTool("after", { id: `${childId}:${tool}`, tool, sessionID: ledger.runId }, payload)
   ledger.linkActorHead(childId, file, recorder.head, recorder.length)
+}
+
+
+/**
+ * R4-004/R4-010: coordinator-authored evidence for children that never
+ * dispatched (blocked dependency, rejected envelope, cancelled). Without
+ * a linked event, verifyActors(expected) threw AFTER scheduling and
+ * results.json was never persisted -- a failed run vanished entirely.
+ * These events are authored by the coordinator, never by the child.
+ */
+function recordUndispatchedOutcomes(
+  ledger: RunLedger,
+  results: readonly ChildResult[],
+): void {
+  for (const r of results) {
+    if (r.artifact !== undefined) continue
+    recordChildEvent(ledger, r.envelope.id, `undispatched:${r.status}`, {
+      status: r.status,
+      reasons: [...r.reasons],
+      launches: 0,
+    })
+  }
+}
+
+/** R4-005: same token estimate the broker uses for measured settlement. */
+function estimateTokens(text: string): number {
+  return Math.max(1, Math.ceil(Buffer.byteLength(text, "utf8") / 4))
+}
+
+/**
+ * R4-010/R4-011: digest of the observed tree at a moment in time -- HEAD
+ * commit plus the full dirty diff (committed-into-branch + uncommitted +
+ * untracked names). Integration re-derives this and refuses same-path
+ * content drift that a path list alone cannot see.
+ */
+function observedTreeDigestOf(worktree: string, baseCommit: string): string {
+  const head = gitOut(worktree, ["rev-parse", "HEAD"])
+  const headText = head.status === 0 ? head.stdout.trim() : "(head-unresolved)"
+  return patchDigest(`${headText}\n${observedDiffText(worktree, baseCommit)}`)
+}
+
+/**
+ * R4-010: run declared checks and re-observe the tree. A check that
+ * modifies the tested tree invalidates the artifact (scope drift is
+ * reported, never silently absorbed into the patch identity).
+ */
+async function runChecksAndReobserve(
+  config: StandaloneConfig,
+  envelope: ChildEnvelope,
+  worktree: string,
+  baseCommit: string,
+  timeoutMs: number,
+): Promise<{
+  readonly checkRecords: readonly { readonly check: string; readonly exitCode: number | null }[]
+  readonly failedCheck: string | null
+  readonly exitCode: number | null
+  readonly drifted: boolean
+  readonly observedTreeDigest: string
+}> {
+  const before = observedTreeDigestOf(worktree, baseCommit)
+  const records: { check: string; exitCode: number | null }[] = []
+  let failedCheck: string | null = null
+  let exitCode: number | null = 0
+  for (const check of envelope.testChecks) {
+    if (/[;|&$<>"'`\\]/.test(check)) {
+      records.push({ check, exitCode: null })
+      failedCheck = failedCheck ?? check
+      exitCode = exitCode ?? null
+      continue
+    }
+    const parts = check.trim().split(/\s+/).filter(Boolean)
+    if (parts.length === 0) {
+      records.push({ check, exitCode: null })
+      failedCheck = failedCheck ?? check
+      exitCode = exitCode ?? null
+      continue
+    }
+    const [command, ...args] = parts as [string, ...string[]]
+    let status: number | null
+    try {
+      const confined = await runConfinedCommand({
+        config,
+        workDir: worktree,
+        writableRoots: envelope.writablePaths.map((rel) => path.resolve(worktree, rel)),
+        executable: resolveCommandExecutable(command),
+        args,
+        cwd: worktree,
+        env: scrubbedChildEnv(envelope),
+        timeoutMs,
+      })
+      status = confined.exitCode
+    } catch {
+      status = null
+    }
+    records.push({ check, exitCode: status })
+    if (status !== 0 && failedCheck === null) {
+      failedCheck = check
+      exitCode = status
+    }
+  }
+  const after = observedTreeDigestOf(worktree, baseCommit)
+  return {
+    checkRecords: records,
+    failedCheck,
+    exitCode: failedCheck === null ? 0 : exitCode,
+    drifted: before !== after,
+    observedTreeDigest: after,
+  }
 }
 
 function baseCommitOf(repoDir: string): string {
@@ -772,69 +921,38 @@ function observedChangedPaths(worktree: string, baseCommit: string): string[] {
 }
 
 /**
- * R4-010: run the envelope's declared test checks in the child's worktree.
- * Returns the first failing check (or null). Checks are shell commands run
- * WITHOUT a shell (argv split on whitespace is unsafe for quotes — instead
- * each check string is tokenized conservatively: a check containing shell
- * metacharacters is refused rather than interpreted).
- */
-async function runDeclaredChecks(
-  config: StandaloneConfig,
-  envelope: ChildEnvelope,
-  worktree: string,
-  timeoutMs: number,
-): Promise<{ readonly failedCheck: string | null; readonly exitCode: number | null }> {
-  for (const check of envelope.testChecks) {
-    if (/[;|&$<>"'`\\]/.test(check)) return { failedCheck: check, exitCode: null }
-    const parts = check.trim().split(/\s+/).filter(Boolean)
-    if (parts.length === 0) return { failedCheck: check, exitCode: null }
-    const [command, ...args] = parts as [string, ...string[]]
-    // R4-001: declared checks execute under the same confined backend as
-    // workers -- scrubbed env AND a filesystem/network boundary. A check
-    // that cannot be confined (platform/probe refusal) FAILS the artifact
-    // rather than running unconfined on the host.
-    let status: number | null
-    try {
-      const confined = await runConfinedCommand({
-        config,
-        workDir: worktree,
-        writableRoots: envelope.writablePaths.map((rel) => path.resolve(worktree, rel)),
-        executable: resolveCommandExecutable(command),
-        args,
-        cwd: worktree,
-        env: scrubbedChildEnv(envelope),
-        timeoutMs,
-      })
-      status = confined.exitCode
-    } catch {
-      return { failedCheck: check, exitCode: null }
-    }
-    if (status !== 0) return { failedCheck: check, exitCode: status }
-  }
-  return { failedCheck: null, exitCode: 0 }
-}
-
-/**
- * R4-011: verify a recorded child's branch against the run's pinned base.
- * The branch tip must descend from base, and the observed diff paths must
- * match the artifact's claimed changedPaths — a drifted branch (someone
- * committed since the run) refuses integration for that child.
+ * R4-011: verify a recorded child against the base the RUN pinned.
+ * The branch must descend from the recorded base, the observed diff
+ * paths must match the artifact, the artifact's tree digest must match
+ * the currently observed tree (same-path content drift refuses), and
+ * the recorded patch identity must match the diff bytes.
  */
 function verifyChildPatch(
   repoDir: string,
-  base: string,
+  recordedBase: string,
   result: ChildResult,
 ): { readonly ok: boolean; readonly problems: readonly string[] } {
   const problems: string[] = []
   if (result.status !== "succeeded")
     return { ok: false, problems: [`child status is '${result.status}'`] }
   if (result.branch === undefined) return { ok: false, problems: ["result records no branch"] }
-  const ancestor = gitOut(repoDir, ["merge-base", "--is-ancestor", base, result.branch])
+  if (result.baseCommit === undefined)
+    return {
+      ok: false,
+      problems: ["result records no pinned base (caller-supplied base never trusted)"],
+    }
+  if (result.baseCommit !== recordedBase)
+    problems.push(
+      `recorded base ${result.baseCommit.slice(0, 12)} != run base ${recordedBase.slice(0, 12)} (stale selection refused)`,
+    )
+  const artifact = result.artifact
+  if (artifact === undefined) return { ok: false, problems: [...problems, "result records no artifact"] }
+  const ancestor = gitOut(repoDir, ["merge-base", "--is-ancestor", recordedBase, result.branch])
   if (ancestor.status !== 0)
     problems.push(
-      `branch '${result.branch}' does not descend from base ${base.slice(0, 12)} (drifted or foreign)`,
+      `branch '${result.branch}' does not descend from base ${recordedBase.slice(0, 12)} (drifted or foreign)`,
     )
-  const diff = gitOut(repoDir, ["diff", "--name-only", base, result.branch])
+  const diff = gitOut(repoDir, ["diff", "--name-only", recordedBase, result.branch])
   if (diff.status !== 0) {
     problems.push(
       `cannot diff '${result.branch}' vs base: ${(diff.stderr || diff.stdout).trim().slice(0, 200)}`,
@@ -846,11 +964,42 @@ function verifyChildPatch(
     .map((l) => l.trim())
     .filter(Boolean)
     .sort()
-  const claimed = [...(result.artifact?.changedPaths ?? [])].sort()
+  const claimed = [...(artifact.changedPaths ?? [])].sort()
   if (JSON.stringify(observed) !== JSON.stringify(claimed))
     problems.push(
       `branch drift: observed paths [${observed.join(", ")}] != artifact paths [${claimed.join(", ")}]`,
     )
+  // R4-011: content identity. The recorded patch digest must match the
+  // current branch diff bytes, and the recorded tree digest must match
+  // the currently observed worktree -- changing an already-listed file
+  // (same paths, different bytes) refuses.
+  const worktree = result.worktree
+  if (worktree !== undefined && existsSync(worktree)) {
+    try {
+      const currentDiffDigest = patchDigest(observedDiffText(worktree, recordedBase))
+      if (artifact.patchId !== null && artifact.patchId !== undefined && artifact.patchId !== currentDiffDigest)
+        problems.push("patch identity mismatch: recorded patchId != current observed diff (content drifted since the run)")
+      if (artifact.observedTreeDigest !== undefined) {
+        const currentTreeDigest = observedTreeDigestOf(worktree, recordedBase)
+        if (artifact.observedTreeDigest !== currentTreeDigest)
+          problems.push("tree drift: recorded observedTreeDigest != current tree (content changed since the run)")
+      }
+    } catch (error) {
+      problems.push(`re-observation failed: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  } else if (worktree !== undefined) {
+    // Worktree gone: fall back to branch diff bytes (committed content only).
+    try {
+      const branchDiff = gitOut(repoDir, ["diff", recordedBase, result.branch])
+      if (branchDiff.status === 0 && artifact.patchId !== null && artifact.patchId !== undefined) {
+        const branchDigest = patchDigest(branchDiff.stdout)
+        if (artifact.patchId !== branchDigest)
+          problems.push("patch identity mismatch vs branch diff (content drifted since the run)")
+      }
+    } catch {
+      /* branch-diff fallback is best-effort only when the worktree is gone */
+    }
+  }
   return { ok: problems.length === 0, problems }
 }
 
@@ -861,10 +1010,10 @@ async function handleTeamIntegrate(
 ): Promise<number> {
   const runId = readFlag(args, "--run")
   const repoDir = path.resolve(ctx.cwd, readFlag(args, "--repo") ?? ".")
-  const base = readFlag(args, "--base")
-  if (!runId || !base) {
+  const callerBase = readFlag(args, "--base")
+  if (!runId) {
     io.writeError(
-      "usage: bashwink team integrate --run <id> --base <commit> [--repo <dir>] [--preview] [--approve <childId>]...\n",
+      "usage: bashwink team integrate --run <id> [--repo <dir>] [--preview] [--approve <childId>]...\n",
     )
     return 2
   }
@@ -875,7 +1024,28 @@ async function handleTeamIntegrate(
   }
   const results = readJsonFile(resultsFile) as ChildResult[]
 
-  // R4-011 step 1: verify every succeeded child's exact patch vs base.
+  // R4-011: the run's recorded pinned base is authoritative. A
+  // caller-supplied --base must match it exactly; otherwise the whole
+  // integration refuses (stale selections never merge).
+  const recordedBases = [...new Set(results.map((r) => r.baseCommit).filter((b): b is string => typeof b === "string"))]
+  if (recordedBases.length === 0) {
+    io.writeError("results record no pinned base; refusing integration (results predate pinned-base recording)\n")
+    return 1
+  }
+  if (recordedBases.length > 1) {
+    io.writeError(`results record multiple pinned bases (${recordedBases.join(", ")}); refusing integration\n`)
+    return 1
+  }
+  const base = recordedBases[0]!
+  if (callerBase !== undefined && callerBase !== base) {
+    io.writeError(
+      `supplied --base ${callerBase.slice(0, 12)} does not match the run's recorded base ${base.slice(0, 12)} (stale selection refused)\n`,
+    )
+    return 1
+  }
+
+  // R4-011 step 1: verify every succeeded child's exact patch vs the
+  // recorded base (content digest included).
   const verified = new Map<string, { readonly ok: boolean; readonly problems: readonly string[] }>()
   for (const r of results) {
     if (r.status !== "succeeded") continue
@@ -887,18 +1057,28 @@ async function handleTeamIntegrate(
   }
   const preview = args.includes("--preview")
 
-  io.write(`base ${base.slice(0, 12)} — patch verification:\n`)
+  io.write(`base ${base.slice(0, 12)} (recorded) — patch verification:\n`)
   let anyDrift = false
+  let anyApprovedDrift = false
   for (const r of results) {
     if (r.status !== "succeeded") {
       io.write(`  ${r.envelope.id}: skipped (status ${r.status})\n`)
       continue
     }
     const v = verified.get(r.envelope.id)!
-    if (!v.ok) anyDrift = true
+    if (!v.ok) {
+      anyDrift = true
+      if (approved.has(r.envelope.id)) anyApprovedDrift = true
+    }
     io.write(
       `  ${r.envelope.id}: ${v.ok ? "patch verified" : `REFUSED (${v.problems.join("; ")})`}${approved.has(r.envelope.id) ? " [approved]" : ""}\n`,
     )
+  }
+  // R4-011: a mixed approved set with a drifted member refuses outright
+  // -- never silently merge the remainder and report success.
+  if (anyApprovedDrift) {
+    io.writeError("approved set contains drifted children; refusing to merge a partial set\n")
+    return 1
   }
 
   if (preview) {
@@ -926,17 +1106,25 @@ async function handleTeamIntegrate(
   // R4-011 step 2: run the approved children's declared checks in the
   // integrated tree. A failing check prevents success (tree stays for
   // inspection; nothing is force-applied to the main checkout).
-  const checkFailures: { readonly childId: string; readonly check: string }[] = []
+  const checkFailures: { readonly childId: string; readonly check: string; readonly exitCode: number | null }[] = []
   for (const r of mergeable) {
     if (!integration.merged.includes(r.envelope.id)) continue
-    const checks = await runDeclaredChecks(
+    const checks = await runChecksAndReobserve(
       requireConfig(ctx),
       r.envelope,
       integration.worktree,
+      base,
       r.envelope.budget.timeoutMs,
     )
     if (checks.failedCheck !== null)
-      checkFailures.push({ childId: r.envelope.id, check: checks.failedCheck })
+      checkFailures.push({ childId: r.envelope.id, check: checks.failedCheck, exitCode: checks.exitCode })
+  }
+  // R4-011: capture the integrated tree identity + actual outcomes.
+  let integratedTreeDigest: string | null = null
+  try {
+    integratedTreeDigest = observedTreeDigestOf(integration.worktree, base)
+  } catch {
+    integratedTreeDigest = null
   }
   const stateDir = phase4Dir(ctx.dataDir, runId)
   writeJsonFile(path.join(stateDir, "integration.json"), {
@@ -945,6 +1133,12 @@ async function handleTeamIntegrate(
     conflicts: integration.conflicts,
     checkFailures,
     worktree: integration.worktree,
+    integratedTreeDigest,
+    mergedPatchIds: mergeable.map((r) => ({
+      childId: r.envelope.id,
+      patchId: r.artifact?.patchId ?? null,
+      observedTreeDigest: r.artifact?.observedTreeDigest ?? null,
+    })),
   })
   if (checkFailures.length > 0) {
     for (const f of checkFailures) io.write(`post-merge check failed (${f.childId}): ${f.check}\n`)
@@ -1398,6 +1592,8 @@ async function handleTeamDelegate(
     const boardMembers = ["coordinator", "parent", ...spec.children.map((c) => c.id)]
     const board = loadBoard(ctx, runId, boardMembers)
     const repoDir = path.resolve(ctx.cwd, readFlag(args, "--repo") ?? ".")
+    // R4-010: pin the base before any delegation dispatch.
+    const pinnedBase = baseCommitOf(repoDir)
     const executor = async (input: {
       envelope: ChildEnvelope
       worktree: string | null
@@ -1444,35 +1640,51 @@ async function handleTeamDelegate(
         recordChildEvent(ledger, input.envelope.id, "shell-refused", { reason, launches: 0 })
         throw new Error(reason)
       }
-      // R4-010: observed paths vs pinned base + independently run checks.
+      // R4-010: observed paths vs pinned base + independently run checks,
+      // re-observed after checks (a check that modifies the tree drifts).
       const changedPaths =
-        input.worktree !== null ? observedChangedPaths(input.worktree, baseCommitOf(repoDir)) : []
+        input.worktree !== null ? observedChangedPaths(input.worktree, pinnedBase) : []
       const checks =
         input.worktree !== null
-          ? await runDeclaredChecks(requireConfig(ctx), input.envelope, input.worktree, input.envelope.budget.timeoutMs)
-          : { failedCheck: "(no worktree)", exitCode: null }
-      const checksPassed = checks.failedCheck === null
+          ? await runChecksAndReobserve(
+              requireConfig(ctx),
+              input.envelope,
+              input.worktree,
+              pinnedBase,
+              input.envelope.budget.timeoutMs,
+            )
+          : null
+      const checksPassed = checks !== null && checks.failedCheck === null && !checks.drifted
       const artifact: ChildArtifact = {
         childId: input.envelope.id,
         changedPaths,
         patchId:
-          input.worktree !== null
-            ? patchDigest(observedDiffText(input.worktree, baseCommitOf(repoDir)))
-            : null,
+          input.worktree !== null ? patchDigest(observedDiffText(input.worktree, pinnedBase)) : null,
         commitId: null,
-        testExitCode: checksPassed ? 0 : checks.exitCode,
-        knownRisks: checksPassed ? [] : [`declared check failed: ${checks.failedCheck}`],
+        testExitCode:
+          checks === null ? null : checks.failedCheck === null ? 0 : checks.exitCode,
+        ...(checks !== null ? { checkRecords: checks.checkRecords } : {}),
+        ...(checks !== null ? { observedTreeDigest: checks.observedTreeDigest } : {}),
+        knownRisks: [
+          ...(checksPassed ? [] : [`declared check failed: ${checks?.failedCheck ?? "(no worktree)"}`]),
+          ...(checks?.drifted ? ["declared check modified the tested tree (re-observation drift)"] : []),
+          ...(r.status === 0
+            ? []
+            : [`worker exit ${String(r.status)}: ${(r.stdout ?? "").slice(0, 300)}`]),
+        ],
         claim: r.status === 0 && checksPassed ? "done" : "failed",
+        // R4-005: measured usage; cost absent unless explicitly free.
         requestsUsed: 1,
-        tokensUsed: 0,
+        tokensUsed: estimateTokens(r.stdout ?? ""),
         stepsUsed: 1,
-        ...(input.envelope.budget.maxCostUsd !== undefined ? { costUsd: 0 } : {}),
+        ...(input.envelope.budget.maxCostUsd === 0 ? { costUsd: 0 } : {}),
       }
       // R4-004: per-actor evidence chain linked into the coordinator index.
       recordChildEvent(ledger, input.envelope.id, "shell", {
         exitCode: r.status,
         changedPaths,
         testExitCode: artifact.testExitCode,
+        checkRecords: artifact.checkRecords ?? [],
         briefDigest: patchDigest(briefText),
       })
       return artifact
@@ -1481,13 +1693,16 @@ async function handleTeamDelegate(
       parent,
       children: spec.children,
       repoDir,
+      baseCommit: pinnedBase,
       ledger,
       board,
       executor,
       console: loadTeamConsole(ctx, runId),
     })
     saveBoard(ctx, runId, board, boardMembers)
-    // R4-004: verify actor chains before persisting results.
+    // R4-004/R4-010: undispatched outcomes get coordinator events before
+    // verification, so blocked children never erase the run's results.
+    recordUndispatchedOutcomes(ledger, results)
     const actorCheck = ledger.verifyActors(spec.children.map((c) => c.id))
     if (!actorCheck.ok)
       throw new Error(`actor evidence verification failed: ${actorCheck.reason ?? "unknown"}`)

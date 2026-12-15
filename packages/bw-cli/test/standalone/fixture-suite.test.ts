@@ -20,6 +20,7 @@ import test from "node:test"
 import {
   MessageBoard,
   allocateWorktree,
+  patchDigest,
   integrateChildren,
   releaseWorktree,
   scheduleChildren,
@@ -36,7 +37,7 @@ const parent: ParentGrant = {
   readablePaths: ["."],
   network: false,
   credentials: [],
-  budget: { maxRequests: 1_000, maxTokens: 10_000_000, maxSteps: 200, timeoutMs: 60_000 },
+  budget: { maxRequests: 1_000, maxTokens: 10_000_000, maxSteps: 200, maxCostUsd: 100, timeoutMs: 60_000 },
   model: "test-model",
 }
 
@@ -49,7 +50,7 @@ function envelope(id: string, overrides: Partial<ChildEnvelope> = {}): ChildEnve
     writablePaths: ["src"],
     testChecks: ["node --test"],
     model: "test-model",
-    budget: { maxRequests: 20, maxTokens: 50_000, maxSteps: 50, timeoutMs: 10_000 },
+    budget: { maxRequests: 5, maxTokens: 50_000, maxSteps: 50, maxCostUsd: 0, timeoutMs: 10_000 },
     tools: ["read_file", "edit_file", "run_command"],
     network: false,
     credentials: [],
@@ -102,12 +103,17 @@ function writerExecutor(behaviour: (envelope: ChildEnvelope, worktree: string) =
             .filter(Boolean)
         : []
     const changedPaths = [...new Set([...committedPaths, ...uncommitted])]
+    // R4-010: exact patch identity over the observed diff bytes (committed
+    // + uncommitted vs the worktree HEAD parent seed). Paths alone never gate.
+    const diffRun = spawnSync("git", ["diff", "HEAD~1"], { cwd: worktree, encoding: "utf8" })
+    const diffText = diffRun.status === 0 ? diffRun.stdout : ""
     return {
       childId: input.envelope.id,
       changedPaths,
-      patchId: null,
+      patchId: patchDigest(diffText),
       commitId: null,
       testExitCode: 0,
+      checkRecords: [{ check: "node --test", exitCode: 0 }],
       knownRisks: [],
       claim: "done",
       requestsUsed: 1,
@@ -234,6 +240,7 @@ test("BW-038 S3 provider timeout: over-budget child fails, dependent blocked", a
             patchId: null,
             commitId: null,
             testExitCode: 0,
+            checkRecords: [{ check: "node --test", exitCode: 0 }],
             knownRisks: [],
             claim: "done" as const,
             requestsUsed: 1,
@@ -281,6 +288,7 @@ test("BW-038 S4 budget exhaustion: second child refused by the ledger without di
             patchId: null,
             commitId: null,
             testExitCode: 0,
+            checkRecords: [{ check: "node --test", exitCode: 0 }],
             knownRisks: [],
             claim: "done" as const,
             requestsUsed: 1,
@@ -291,17 +299,17 @@ test("BW-038 S4 budget exhaustion: second child refused by the ledger without di
         },
       },
     )
-    // Each child reserves its full envelope budget (20 requests) up front;
-    // the shared pool (6) admits neither at full size... pin the real
-    // invariant instead: whatever ran, did so only after a successful
-    // reservation, and any refused child was never dispatched.
-    for (const r of results) {
-      if (r.status === "rejected") {
-        assert.ok(!dispatched.includes(r.envelope.id), `${r.envelope.id} refused yet dispatched`)
-        assert.match(r.reasons.join(" "), /reservation refused/)
-      }
-    }
-    assert.ok(ledger.usage().requests <= 6, "settled usage never exceeds the shared cap")
+    // R4-005: exact outcomes. Each child reserves its full envelope budget
+    // (5 requests) up front; the shared pool (6) admits exactly ONE at full
+    // size -- the other is refused BEFORE dispatch (never launched).
+    assert.deepEqual(
+      results.map((r) => r.status),
+      ["succeeded", "rejected"],
+      results.map((r) => `${r.envelope.id}:${r.status} ${r.reasons.join(";")}`).join(" | "),
+    )
+    assert.deepEqual(dispatched, ["kid-1"], "only the admitted child dispatched")
+    assert.match(results[1]!.reasons.join(" "), /reservation refused/)
+    assert.equal(ledger.usage().requests, 1, "only the admitted child's measured spend is booked")
   } finally {
     rmSync(ledgerDir, { recursive: true, force: true })
     f.cleanup()
@@ -347,6 +355,7 @@ test("BW-038 S5 one child failure: failing child fails, dependent blocked, sibli
             patchId: null,
             commitId: null,
             testExitCode: 0,
+            checkRecords: [{ check: "node --test", exitCode: 0 }],
             knownRisks: [],
             claim: "done" as const,
             requestsUsed: 1,

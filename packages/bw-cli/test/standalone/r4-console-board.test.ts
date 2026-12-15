@@ -55,6 +55,7 @@ const okArtifact = (id: string) => ({
   patchId: null,
   commitId: null,
   testExitCode: 0,
+  checkRecords: [{ check: "node --test", exitCode: 0 }],
   knownRisks: [],
   claim: "done" as const,
   requestsUsed: 1,
@@ -180,16 +181,9 @@ test("R4-014: mention wakes only the mentioned waiter; unmentioned child continu
       board,
       executor: async (input) => {
         if (input.envelope.id === "kid-wait") {
-          await new Promise<void>((resolve) => {
-            input.signal.addEventListener(
-              "abort",
-              () => {
-                waitWoke = true
-                resolve()
-              },
-              { once: true },
-            )
-          })
+          // R4-014: targeted wait resolves on the mention without aborting.
+          await input.board!.waitForMention("kid-wait", 0, input.signal)
+          waitWoke = input.signal.aborted === false
         } else {
           // Unmentioned: completes on its own; its signal must NOT abort.
           await new Promise((r) => setTimeout(r, 30))

@@ -66,6 +66,7 @@ const artifact = (id: string, changedPaths: readonly string[] = ["src/x.cjs"]) =
   patchId: `patch-${id}`,
   commitId: null,
   testExitCode: 0,
+  checkRecords: [{ check: "node --test", exitCode: 0 }],
   knownRisks: [],
   claim: "done" as const,
   requestsUsed: 1,

@@ -121,6 +121,7 @@ test("BW-099: runDelegated dispatches accepted children only, with briefs availa
           patchId: null,
           commitId: null,
           testExitCode: 0,
+          checkRecords: [{ check: "node --test", exitCode: 0 }],
           knownRisks: [],
           claim: "done" as const,
           requestsUsed: 1,

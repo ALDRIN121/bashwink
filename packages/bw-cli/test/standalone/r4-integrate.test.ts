@@ -1,6 +1,10 @@
 /**
- * R4-011 acceptance: team integrate verifies exact patches, requires
- * approval, and runs declared checks in the integrated tree.
+ * R4-011 acceptance: team integrate verifies exact patches against the
+ * run's RECORDED pinned base + recorded content digests, requires
+ * approval, and runs declared checks in the integrated tree. The fixture
+ * records results the way a real pinned-base run would (real branch,
+ * real diff digest, real tree digest) -- caller-supplied --base and
+ * same-path content drift both refuse.
  */
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
@@ -8,7 +12,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os"
 import path from "node:path"
 import test from "node:test"
-import { allocateWorktree } from "../../src/standalone/coordinator.ts"
+import { allocateWorktree, patchDigest } from "../../src/standalone/coordinator.ts"
 import { runStandalone } from "../../src/standalone/terminal.ts"
 import type { StandaloneConfig } from "../../src/standalone/types.ts"
 
@@ -62,6 +66,18 @@ function fixture() {
   writeFileSync(path.join(a.worktree, "src", "a", "value.cjs"), "module.exports = 'a'\n")
   git(["add", "."], a.worktree)
   git(["commit", "-qm", "kid-a work"], a.worktree)
+  // R4-011: recorded content identity exactly as production derives it --
+  // patchId over observedDiffText (diff vs base + untracked section), tree
+  // digest over HEAD + that same text.
+  const observedDiffText = (wt: string) => {
+    const committed = git(["diff", base], wt)
+    const untracked = git(["ls-files", "--others", "--exclude-standard"], wt)
+    return `${committed}\n--untracked--\n${untracked}`
+  }
+  const recordedDiffText = observedDiffText(a.worktree)
+  const recordedPatchId = patchDigest(recordedDiffText)
+  const headText = git(["rev-parse", "HEAD"], a.worktree).trim()
+  const recordedTreeDigest = patchDigest(`${headText}\n${recordedDiffText}`)
 
   const runDir = path.join(home, "data", "phase4", "run-011")
   mkdirSync(runDir, { recursive: true })
@@ -88,12 +104,16 @@ function fixture() {
         status: "succeeded",
         worktree: a.worktree,
         branch: a.branch,
+        baseCommit: base,
+        repoDir: repo,
         artifact: {
           childId: "kid-a",
           changedPaths: ["src/a/value.cjs"],
-          patchId: null,
+          patchId: recordedPatchId,
           commitId: null,
           testExitCode: 0,
+          checkRecords: [{ check: "node -e process.exit(0)", exitCode: 0 }],
+          observedTreeDigest: recordedTreeDigest,
           knownRisks: [],
           claim: "done",
           requestsUsed: 1,
@@ -182,6 +202,57 @@ test("R4-011: a branch drifted since the run is refused (observed != claimed pat
     assert.match(preview.out, /REFUSED.*branch drift/)
     const applied = await runIntegrate(f, ["--approve", "kid-a"])
     assert.equal(applied.code, 1)
+    assert.equal(existsSync(path.join(f.repo, ".bashwink-worktrees", "integration")), false)
+  } finally {
+    f.cleanup()
+  }
+})
+
+test("R4-011: same-path content drift (approved file edited since the run) refuses integration", async () => {
+  const f = fixture()
+  try {
+    const wt = path.join(f.repo, ".bashwink-worktrees", "kid-a")
+    writeFileSync(path.join(wt, "src", "a", "value.cjs"), "module.exports = 'tampered'\n")
+    f.git(["add", "."], wt)
+    f.git(["commit", "-qm", "same-path drift"], wt)
+    const preview = await runIntegrate(f, ["--preview", "--approve", "kid-a"])
+    assert.equal(preview.code, 1, preview.out + preview.err)
+    assert.match(preview.out, /REFUSED.*(patch identity mismatch|tree drift)/)
+    const applied = await runIntegrate(f, ["--approve", "kid-a"])
+    assert.equal(applied.code, 1)
+    assert.equal(existsSync(path.join(f.repo, ".bashwink-worktrees", "integration")), false)
+  } finally {
+    f.cleanup()
+  }
+})
+
+test("R4-011: caller-supplied --base mismatching the recorded base refuses (stale selection)", async () => {
+  const f = fixture()
+  try {
+    const io = fakeIo()
+    const code = await runStandalone(
+      ["team", "integrate", "--run", "run-011", "--base", "0".repeat(40), "--repo", f.repo, "--preview"],
+      { cwd: f.repo, env: f.env, io },
+    )
+    assert.equal(code, 1)
+    assert.match(io.err.join("\n"), /does not match the run's recorded base/)
+  } finally {
+    f.cleanup()
+  }
+})
+
+test("R4-011: mixed approved set with a drifted member refuses the whole merge", async () => {
+  const f = fixture()
+  try {
+    // Drift kid-a after the run, then approve it alongside a preview:
+    // integration must refuse outright, never merge a partial set.
+    const wt = path.join(f.repo, ".bashwink-worktrees", "kid-a")
+    writeFileSync(path.join(wt, "src", "a", "value.cjs"), "module.exports = 'tampered'\n")
+    f.git(["add", "."], wt)
+    f.git(["commit", "-qm", "drift"], wt)
+    const applied = await runIntegrate(f, ["--approve", "kid-a"])
+    assert.equal(applied.code, 1)
+    assert.match(applied.err, /refusing to merge a partial set/)
     assert.equal(existsSync(path.join(f.repo, ".bashwink-worktrees", "integration")), false)
   } finally {
     f.cleanup()

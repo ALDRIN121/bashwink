@@ -47,6 +47,7 @@ function artifact(id: string, overrides: Partial<ChildArtifact> = {}): ChildArti
     patchId: null,
     commitId: null,
     testExitCode: 0,
+    checkRecords: [{ check: "node --test", exitCode: 0 }],
     knownRisks: [],
     claim: "done",
     requestsUsed: 2,

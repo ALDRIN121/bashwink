@@ -20,3 +20,20 @@ Tester guidance: use your own key with a spending limit set at the provider. Bas
 5 retries per launch by default, optional token and dollar limits) and prints a usage summary, but the limits are **not a
 hard spending ceiling** and a dollar limit needs a declared price (`auth add --price`). If a provider reports no usage,
 tokens and cost are shown as unknown. The token limit does not count cached tokens (F-26): a live run reported 668 counted input tokens against 43,391 cache reads.
+
+## Standalone capability profile (R06, added 2026-12-17)
+
+The standalone CLI's own request builder has ONE capability profile per wire
+family (`packages/bw-cli/src/standalone/provider-capability-profile.ts`).
+A catalog preset is not a capability claim: `unknown` means "implemented but
+not measured for this endpoint/model" and is never promoted to `supported`
+by a successful text reply.
+
+| Wire family | Transport | Tool round trip | Streaming | Usage trailer in stream | Output-limit field | Context limit | Sampling options | Text-only (no tools) |
+|---|---|---|---|---|---|---|---|---|
+| `openai-chat` (Chat Completions) | chat-completions | supported | supported | unknown (not requested via `stream_options`) | `max_tokens`, except o-series/gpt-5 models → `max_completion_tokens` | unknown per model | `temperature` | separate flag; tool round trip reported unsupported |
+| `anthropic-messages` | anthropic-messages | supported | supported | supported (usage parsed from stream deltas) | `max_tokens` | unknown per model | `temperature` | separate flag; tool round trip reported unsupported |
+
+Measured endpoint rows stay where they are above: only the scripted
+stand-ins and the single recorded CommandCode live session are evidence of
+anything beyond the implemented wire behaviour.

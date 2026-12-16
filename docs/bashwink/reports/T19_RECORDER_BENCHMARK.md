@@ -26,3 +26,30 @@ Observation: append time rises with history length because the current recorder 
 - Measurement item (1) partly covered by this legacy-path probe: cold open, uncontended lock acquire/release, active append and complete verification are measured; contended lock wait, sealing and proof export are not separately profiled yet.
 - Items 2–4 (bounded per-run/per-actor segments, head/descriptor rotation and recovery, integrity constraint) are **not implemented**. Under the plan's integrity constraint the optimized segmented writer stays disabled until equivalent historical-mutation detection is demonstrated or a changed guarantee is explicitly accepted.
 - No ledger format or integrity contract was changed. These numbers are local observations, not service-level guarantees, and cannot be compared directly with the kit's Linux/Node 22.24 numbers.
+
+## R10 decision — five-run host benchmark + deferral (2026-12-17)
+
+Host: `darwin-arm64`, Node v22.13.0, n=10,000 events (13,998,894 bytes ledger).
+Five independent runs of the follow-up kit recorder benchmark:
+
+| Run | open p50 (ms) | append p50 (ms) | append p95 (ms) | verify (ms) | verified entries |
+|---|---|---|---|---|---|
+| 1 | 95.8 | 18.62 | 19.17 | 88.0 | 10,025 |
+| 2 | 96.5 | 18.56 | 19.41 | 104.4 | 10,025 |
+| 3 | 94.0 | 18.21 | 18.99 | 86.7 | 10,025 |
+| 4 | 94.3 | 18.61 | 19.07 | 90.3 | 10,025 |
+| 5 | 96.1 | 18.35 | 19.10 | 89.8 | 10,025 |
+
+Median append p50 **18.56 ms**, median open p50 95.8 ms, median verify 89.8 ms.
+Verify counts are identical in every run (25 / 1,025 / 5,025 / 10,025 as the
+workload grows), which is the integrity invariant the decision below protects.
+
+**Decision: segments-v2 stays deferred; no recorder format change in this
+pass.** The full-hash validation on append and verify is the property that
+detects edits to an already-closed prefix; a rolling-hash segment writer cannot
+provide that without a protected append-only backing store (the constraint
+recorded in T19 status above). The measured cost (≈18.6 ms per append at 10k
+events, ≈90 ms verify) is acceptable for the single-operator alpha; the
+deferral is explicit and revisited only when either (a) a protected backing
+store exists, or (b) the measured append cost exceeds the interactive budget
+on the reference host. Re-run this benchmark before changing the decision.

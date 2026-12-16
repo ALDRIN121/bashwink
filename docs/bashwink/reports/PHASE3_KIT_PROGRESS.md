@@ -74,15 +74,15 @@ install/e2e (13/13 PTY)/independence exit 0, evidence suite 89/89.
 | R00 | done (local) | lint x2 fixed (`stripVTControlCharacters`, spread fallback); synthetic secrets assembled at runtime (no scanner weakening); root `test` = cli+evidence only; `bun fmt` clean; `git diff --check` clean |
 | R01 | done (local) | frozen prompt/contract scope; sealed argv+cases; complete-summary-only TAP; suite rows excluded; caseIds through comparisons; offline re-derivation (C01–C05, C13, C14, C19) |
 | R02 | done (local) | picker/wizard stage drafts; commit only after destination consent; cancel leaves disk byte-identical (C07, C15, C20) |
-| R03 | done (local) | stable check identity (no ordinal retirement); post-rank revalidation; subject+scope cache key; skill fixture re-derivation (C08–C10, C16) |
-| R04 | done (local) | v2 in-file cursor; one effective tool registry for prompt+wire (C06, C18) |
-| R05 | done (local) | stable task messageId pinning; synthetic notices unprotected/evictable (C11) |
-| R06 | done (local) | o-series `max_completion_tokens`; per-attempt reported/estimated/charged ledger; wire-body test |
+| R03 | done (local) | stable check identity (no ordinal retirement); post-rank revalidation; subject+scope cache key; skill fixture re-derivation. Journaled queue+store+audit transaction (`memory-transaction.ts`) with crash replay + torn-audit rewind; stale approvals rejected (`--expect` / expectedRevision); `memory prune` preview then `--apply`; second-session recall test; skill rollback drill PASS on staged + installed build (2026-12-17) |
+| R04 | done (local) | v2 in-file cursor; one effective tool registry for prompt+wire (C06, C18); search cancellation (lossless cursor), binary/attempted-read byte charging, skipped-input reporting; five-mode x trust tool matrix test |
+| R05 | partial | stable task messageId pinning; synthetic notices unprotected/evictable (C11); result assembly extracted (`composeTaskResult`); incremental streaming preview (linear work, bounded tail, no raw key blocks). NOT extracted: context builder, tool dispatcher, terminal commands |
+| R06 | partial | o-series `max_completion_tokens`; `UsageAttemptLedger` (reserve-before-send, settle-once, uncertain charge retained/reconciled, anomaly at component sum, restart reconciliation) wired through dispatch/catch/guardian; explicit `providerCapabilityProfile`; capability matrix in SUPPORTED_PROVIDERS.md. Endpoint capability not measured per host; transport matrix beyond two wire families untested |
 | R07 | done (local) | `resolveDigestPolicy` (explicit > env > fast); refusal explanations; shared scan buffer |
-| R08 | done (darwin-arm64) | successor split selection/refusal/qualification; measured pass on darwin-arm64. Linux/Windows positive controls handed to device owners in #140 |
+| R08 | done (local) | successor split selection/refusal/qualification; measured pass on darwin-arm64; `aggregateReviewRows` (tree-bound rows, stale rejected, dissent preserved, no low→high upgrade); process-tracker no longer retains env-bearing ps output; r4-native 6/6 on this host. Linux/Windows positive controls handed to device owners in #140 |
 | R09 | done (darwin-arm64) | UUID reservation ids (C17); Windows path diagnosis/fixes and runner evidence handed to device owners in #140 |
-| R10 | partial (measured) | recorder benchmark on this host (below); segments deferred — full-hash integrity kept deliberately |
-| R11 | done (local) | exact tuple validation; failure-inclusive efficiency; rates in [0,1] (C12) |
+| R10 | measured + decision | five-run host benchmark (T19 report): median append p50 18.56 ms, open 95.8 ms, verify 89.8 ms, 10,025 verified every run; segments-v2 explicitly deferred with revisit triggers documented |
+| R11 | partial | exact tuple validation; failure-inclusive efficiency; rates in [0,1] (C12); `bootstrapPairedDeltaCI` task-level resampling with recorded seed. No real held-out corpus; two-model corpus test remains |
 | R12 | partial | this ledger + TEST_EVIDENCE addendum; register rows unchanged (see below); clean-commit candidate built (commit f8e86ca, archive sha256 8207bfd9f6e7b41d1b46f058b2f8b4f413b9878dc07a251722d8b046930f4660, macOS verified). Linux/Windows lifecycle qualification delegated to #140 |
 
 Recorder benchmark (dkit script, Node 22.13.0, darwin-arm64, this pass):

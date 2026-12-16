@@ -31,7 +31,8 @@
     "lint:gate": "./scripts/check_lint_gate.sh",
     "format": "bun fmt --check packages",
     "format:fix": "bun fmt packages",
-    "test:standalone:rollback": "node scripts/standalone/test-skill-rollback.mjs"
+    "test:standalone:rollback": "node scripts/standalone/test-skill-rollback.mjs",
+    "test:standalone:notices": "node scripts/standalone/verify-notices.mjs"
   },
   "devDependencies": {
     "@opencode/plugin": "2.3.2",

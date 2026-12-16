@@ -47,7 +47,7 @@ signing-key use or a remote release.
 | Usage accounting | **PASS (local test)** | reserve/settle-once/uncertain/anomaly/restart reconciliation (7/7) + role-level usage tests. |
 | Independent-verifier tree binding | **PASS** | cross-policy comparison refused explicitly; measured enforcement 13/13 on darwin-arm64. |
 | Evidence integrity and T19 ledger scale/integrity | **DECIDED (deferral)** | segments-v2 deferred in T19 report with five-run benchmark (median append 18.56 ms @10k, verify 89.8 ms, 10,025 verified every run). |
-| Security review / red-team pass | **OPEN** | No fresh red-team pass on this candidate. |
+| Security review / red-team pass | **OPEN** | No fresh external red-team pass on this candidate. (Internal hardening this pass: lock-contention handling, tree-bound review rows, governor proof-level acceptance test.) |
 
 ## CI / hosted evidence
 
@@ -59,7 +59,7 @@ signing-key use or a remote release.
 
 | Item | Status | Evidence |
 |---|---|---|
-| THIRD_PARTY_NOTICES verification and licensing decisions | **OPEN** | Not re-verified against packaged bytes for this candidate. |
+| THIRD_PARTY_NOTICES verification and licensing decisions | **PASS (standalone package)** | `test:standalone:notices` on staged build + installed prefix: 0 npm runtime deps; 4 referenced license files and 4 bundled semantic assets present and non-empty; sha256 quoted in TEST_EVIDENCE 2026-12-17. Legacy npm/OpenCode bundle notices are outside this standalone alpha and remain OPEN. |
 | Changelog / support docs / contributor reproduction | **OPEN** | Not completed for this candidate; T22 provenance verdicts recorded separately. |
 | Phase 3 register rows (BW-062/063/064/065/071/077/095) | **In progress** | Partial acceptance met; full acceptance text not claimed. |
 | Optional evidence attestation / CI adapter (Phase 7 optional) | **BLOCKED / optional** | Independently gated; not promoted by this matrix. |

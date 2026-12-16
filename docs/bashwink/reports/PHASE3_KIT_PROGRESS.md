@@ -95,8 +95,11 @@ validation stays until a protected backing store exists (T19 open).
 Register honesty: BW-062 stays In progress (qualified-host evidence is
 darwin-arm64 only here; Linux/Windows positives tracked for device owners
 in #140). BW-063/064/065/071/077/095 stay In progress — this pass satisfies
-their named checks (C08/C14/successor) but not their full acceptance text
-(governor/review-pack depth, skill rollback drill on installed build).
+their named checks (C08/C14/successor) and adds a BW-064 proof-level
+acceptance test (auth-change change: unverified without independent evidence
+and user confirmation; forged sealed governor evidence refused) and a PASS
+result for the skill rollback drill on the installed build, but the register
+rows await reviewer acceptance and are not flipped here.
 Phase 3 gate remains OPEN. Release recommendation: still BLOCKED for
 general release (cross-host qualification + rollback/depth items above);
 supervised alpha use on this host is supported by the evidence above.

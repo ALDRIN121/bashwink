@@ -2906,3 +2906,62 @@ Node 24 on Ubuntu and macOS.
 Open: remaining T07 items (shared decision function, single-use approval binding,
 sandbox-vs-host approval separation); T08–T11, T13, T14, T16; T17–T24 backlog.
 BW task-register CSV not yet reconciled for these changes.
+
+## 2026-12-17 — second corrective continuation (R03–R12), candidate db16e54
+
+Home repo `~/Developer/bashwink`, hosted CI green on the code candidate.
+Artifact rebuilt from clean commit `db16e54`: `bashwink-0.2.0-alpha.4.tgz`
+sha256 `eb9a3e04d84bb3eabd90327f72cf651a30ee2e0dccdfcfc8d738c178dcb67632`
+(71 TS sources, 0 runtime dependencies, Node 22.13.0).
+
+- **Landed this continuation**: journaled memory transaction
+  (`memory-transaction.ts`: accept/delete/prune + failure retirement commit
+  store+queue+audit atomically with crash replay and torn-audit rewind);
+  `usage-ledger.ts` reserve/settle/uncertain/reconcile wired through task
+  dispatch; incremental streaming preview; `composeTaskResult` extraction;
+  `crossPolicyFinding` refusal in verifier preflight; `aggregateReviewRows`
+  (tree-bound rows, stale rejection, preserved dissent); provider capability
+  profile + matrix; `bootstrapPairedDeltaCI`.
+- **Lock portable fix** (`db16e54`): Windows `open(O_CREAT|O_EXCL)`
+  delete-race returns EPERM/EACCES/EBUSY instead of EEXIST; `file-lock.ts`
+  and `session.withFileLock` treat those as contention (retry under the same
+  deadline) while POSIX still throws. New `file-lock-contention.test.ts`;
+  fixes hosted Windows node-24 R4-014.
+- **BW-064 acceptance seam test** (`verification-governor.test.ts`): a fresh
+  bound passing check over `src/auth/session.ts` yields unverified from
+  `buildProofPack` without independent evidence, unverified without explicit
+  confirmation, verified only with both; forged sealed governor evidence is
+  rejected by `verifyProofPack`.
+- **Notices verification** (`test:standalone:notices`,
+  `scripts/standalone/verify-notices.mjs`): standalone package has 0 npm
+  runtime deps; all 4 notice/license files referenced by
+  THIRD_PARTY_NOTICES.txt and all 4 bundled semantic assets exist non-empty.
+  sha256: notices `23d7847159f01d42dae34e125965acecb85e9d76ae96c048fceced9b8d321fd6`,
+  licenses/opencode.LICENSE `625f0f619133f89bbbb2abe37369613dfa1885eba1e50d02170deb62bb42cb6b`,
+  semantic/APACHE-2.0.txt `c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4`,
+  ONNXRUNTIME-LICENSE `2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c`,
+  ONNXRUNTIME-THIRD-PARTY `143764b952fdb1a7c69ce653bfba74a7744d6a8a573bfb73e235fba356c83de3`.
+  PASS against the staged build and against an installed prefix. Scope: the
+  standalone package only; the legacy npm/OpenCode bundle notices are not part
+  of this standalone alpha.
+- **Skill rollback drill** (`test:standalone:rollback`): PASS against staged
+  and installed builds — last-good promoted+loadable; successor revoked by
+  adversarial re-evaluation; `rollbackTarget` restores the last-good record;
+  stale-fixture promotion refused with candidate untouched.
+- **Local gates**: standalone 708/708 Node 22.13.0 (and 705/705 Node 24.19.0
+  before the lock/notices tests were added); evidence 89/89; orig-9 9/9 and
+  follow-up 20/20 on 22.13.0/22.23.2/24.19.0; typecheck/lint/format clean.
+  Installed artifact: follow-up 20/20, successor 13/13, rollback PASS,
+  notices PASS.
+- **Hosted run `49922063088` (head `db16e54`)**: **completed / success** — 23
+  gate jobs success (secret scan, lint, docs integrity, change scope, license
+  scope, scope statement, ubuntu/windows/macos standalone x3 each, cli ubuntu
+  + macos, evidence ubuntu + macos, runtime health ubuntu + macos, fixtures
+  ubuntu + macos); only `full CLI suite on Windows (informational, not a gate)`
+  failed (known #140/#135, non-gate).
+- **Still open**: Phase 3 gate (reviewer acceptance; BW rows stay In progress
+  and this entry does not flip them); cross-host qualification #140; fresh
+  external security review; legacy npm bundle notices; full historical
+  data-format matrix; R05 controller extraction remainder, R06 per-endpoint
+  capability measurement, R11 real held-out corpus. Release recommendation
+  remains BLOCKED for general release.

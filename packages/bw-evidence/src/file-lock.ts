@@ -74,6 +74,19 @@ function pidOf(tokenText: string): number {
   return Number(tokenText.trim().split(":")[0])
 }
 
+/**
+ * True when an `open(O_CREAT|O_EXCL)` failure means "another contender holds
+ * the slot", not "lock path is unusable". Besides EEXIST, Windows returns
+ * EPERM/EACCES/EBUSY when the lock path is in a create-vs-delete race with a
+ * releasing holder (a POSIX open would report EEXIST there); those are
+ * retried under the same deadline instead of aborting acquisition.
+ */
+export function isLockContentionError(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code
+  if (code === "EEXIST") return true
+  return process.platform === "win32" && (code === "EPERM" || code === "EACCES" || code === "EBUSY")
+}
+
 /** True only on positively-confirmed death (ESRCH). EPERM = alive. */
 export function lockOwnerConfirmedDead(tokenText: string): boolean {
   const pid = pidOf(tokenText)
@@ -172,7 +185,7 @@ export function acquireFileLock(lockPath: string, options: FileLockOptions = {})
         },
       }
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error
+      if (!isLockContentionError(error)) throw error
       let observed: string | null = null
       try {
         observed = readFileSync(lockPath, "utf8")

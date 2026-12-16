@@ -5,6 +5,7 @@
  * Pure Node 22+ built-ins only; respects workspace trust and path boundaries on restore.
  */
 
+import { isLockContentionError } from "../../../bw-evidence/src/file-lock.ts"
 import { createHash, randomBytes } from "node:crypto"
 import { spawnSync } from "node:child_process"
 import {
@@ -267,8 +268,9 @@ export function withFileLock<T>(lockPath: string, fn: () => T, timeoutMs = LOCK_
       acquired = true
       break
     } catch (err) {
-      const code = (err as NodeJS.ErrnoException)?.code
-      if (code !== "EEXIST") throw err
+      // Windows delete-race returns EPERM/EACCES/EBUSY instead of EEXIST;
+      // treat all contention codes as "retry/wait" (same primitive as file-lock).
+      if (!isLockContentionError(err)) throw err
       try {
         const st = statSync(lockPath)
         const content = readFileSync(lockPath, "utf8")

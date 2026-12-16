@@ -79,11 +79,11 @@ install/e2e (13/13 PTY)/independence exit 0, evidence suite 89/89.
 | R05 | done (local) | stable task messageId pinning; synthetic notices unprotected/evictable (C11) |
 | R06 | done (local) | o-series `max_completion_tokens`; per-attempt reported/estimated/charged ledger; wire-body test |
 | R07 | done (local) | `resolveDigestPolicy` (explicit > env > fast); refusal explanations; shared scan buffer |
-| R08 | done (local, this host) | successor split selection/refusal/qualification; measured pass on darwin-arm64. Linux/Windows positive controls remain OPEN |
-| R09 | done (local) | UUID reservation ids (C17); Windows path fixes in ledger tests reviewed — Windows runner evidence still OPEN |
+| R08 | done (darwin-arm64) | successor split selection/refusal/qualification; measured pass on darwin-arm64. Linux/Windows positive controls handed to device owners in #140 |
+| R09 | done (darwin-arm64) | UUID reservation ids (C17); Windows path diagnosis/fixes and runner evidence handed to device owners in #140 |
 | R10 | partial (measured) | recorder benchmark on this host (below); segments deferred — full-hash integrity kept deliberately |
 | R11 | done (local) | exact tuple validation; failure-inclusive efficiency; rates in [0,1] (C12) |
-| R12 | partial | this ledger + TEST_EVIDENCE addendum; register rows unchanged (see below); one-candidate qualification blocked on Linux/Windows + clean-commit build |
+| R12 | partial | this ledger + TEST_EVIDENCE addendum; register rows unchanged (see below); clean-commit candidate built (commit f8e86ca, archive sha256 8207bfd9f6e7b41d1b46f058b2f8b4f413b9878dc07a251722d8b046930f4660, macOS verified). Linux/Windows lifecycle qualification delegated to #140 |
 
 Recorder benchmark (dkit script, Node 22.13.0, darwin-arm64, this pass):
 append p50 4.91 / 5.95 / 11.34 / 18.70 ms at 0 / 1k / 5k / 10k events
@@ -93,10 +93,15 @@ change: a rolling hash cannot detect closed-prefix edits, so full
 validation stays until a protected backing store exists (T19 open).
 
 Register honesty: BW-062 stays In progress (qualified-host evidence is
-darwin-only here; Linux/Windows positives outstanding). BW-063/064/065/
-071/077/095 stay In progress — this pass satisfies their named checks
-(C08/C14/successor) but not their full acceptance text (cross-host,
-governor/review-pack depth, skill rollback drill on installed build).
+darwin-arm64 only here; Linux/Windows positives tracked for device owners
+in #140). BW-063/064/065/071/077/095 stay In progress — this pass satisfies
+their named checks (C08/C14/successor) but not their full acceptance text
+(governor/review-pack depth, skill rollback drill on installed build).
 Phase 3 gate remains OPEN. Release recommendation: still BLOCKED for
-general release (cross-host qualification + clean-commit candidate);
+general release (cross-host qualification + rollback/depth items above);
 supervised alpha use on this host is supported by the evidence above.
+
+Cross-platform qualification (Linux x64, Windows x64, macOS Intel) is not
+performed on this host and is delegated to device owners in
+https://github.com/ALDRIN121/bashwink/issues/140 (child of the #121
+device-owner track; #135 covers the informational Windows CLI red).

@@ -40,6 +40,16 @@ export interface CodeSearchResult {
   readonly matches?: readonly CodeSearchMatch[]
   readonly cursor?: string
   readonly incomplete?: string
+  /** R04: inputs that were skipped or inaccessible (policy/binary/size). */
+  readonly skipped?: readonly string[]
+}
+
+export interface CodeSearchOptions {
+  /** R04: cooperative cancellation — stops before the next file/line and
+   * returns the matches so far with a cursor to resume (nothing lost). */
+  readonly signal?: AbortSignal
+  /** Test hook: override the bounded limits for small deterministic fixtures. */
+  readonly limits?: Partial<typeof CODE_SEARCH_LIMITS>
 }
 
 interface ParsedCursor {
@@ -97,7 +107,10 @@ export function searchWorkspaceCode(
   boundary: BoundaryContext,
   input: Record<string, unknown>,
   activeSecret?: string,
+  options: CodeSearchOptions = {},
 ): CodeSearchResult {
+  const limits = { ...CODE_SEARCH_LIMITS, ...options.limits }
+  const cancelled = (): boolean => options.signal?.aborted === true
   const queryRaw = input["query"]
   if (typeof queryRaw !== "string" || queryRaw.trim() === "") {
     return { ok: false, output: "search_code: 'query' must be a non-empty string." }
@@ -140,7 +153,7 @@ export function searchWorkspaceCode(
     include = includeRaw as readonly string[]
   }
   const maxMatchesInput = input["maxMatches"]
-  let maxMatches: number = CODE_SEARCH_LIMITS.maxMatches
+  let maxMatches: number = limits.maxMatches
   if (maxMatchesInput !== undefined) {
     if (
       typeof maxMatchesInput !== "number" ||
@@ -161,7 +174,7 @@ export function searchWorkspaceCode(
   const listed = collectWorkspaceFilesBFS(boundary.workspace, {
     startDirAbs: rootAbs,
     maxDepth: 8,
-    maxCollect: CODE_SEARCH_LIMITS.maxFilesScanned,
+    maxCollect: limits.maxFilesScanned,
   })
   let incomplete: string | undefined
   if (listed.hasMore) incomplete = "scan limit reached: file listing truncated"
@@ -207,8 +220,9 @@ export function searchWorkspaceCode(
     }
   }
 
-  const deadline = Date.now() + CODE_SEARCH_LIMITS.maxElapsedMs
+  const deadline = Date.now() + limits.maxElapsedMs
   const matches: CodeSearchMatch[] = []
+  const skipped: string[] = []
   let resultBytes = 0
   let scannedBytes = 0
   let scannedFiles = 0
@@ -218,12 +232,21 @@ export function searchWorkspaceCode(
   let stoppedLine = 0
 
   for (let index = cursor.fileIndex; index < paths.length; index += 1) {
+    if (cancelled()) {
+      // R04: cancellation is lossless — resume position = this file's next
+      // unread line; anything already matched stays in this result.
+      incomplete = "cancelled"
+      stoppedAt = index
+      stoppedLine = index === cursor.fileIndex ? cursor.lineIndex : 0
+      break
+    }
     if (Date.now() > deadline) {
       incomplete = "time limit reached while scanning"
       stoppedAt = index
+      stoppedLine = index === cursor.fileIndex ? cursor.lineIndex : 0
       break
     }
-    if (scannedFiles >= CODE_SEARCH_LIMITS.maxFilesScanned) {
+    if (scannedFiles >= limits.maxFilesScanned) {
       incomplete = "scan limit reached: file count capped"
       stoppedAt = index
       break
@@ -235,6 +258,7 @@ export function searchWorkspaceCode(
     // for a per-file authorization decision (symlink escapes, protected roots).
     const fileCheck = checkWorkspaceReadPath(boundary, rel)
     if (!fileCheck.allow) {
+      skipped.push(`${rel} (read policy denied)`)
       incomplete ??= `read policy skipped: ${rel} (${fileCheck.reason ?? "denied"})`
       continue
     }
@@ -243,39 +267,56 @@ export function searchWorkspaceCode(
     try {
       const stat = statSync(abs)
       if (!stat.isFile()) continue
-      if (stat.size > CODE_SEARCH_LIMITS.maxFileBytes) {
+      if (stat.size > limits.maxFileBytes) {
+        skipped.push(`${rel} (over per-file size limit)`)
         incomplete ??= `file size limit skipped: ${rel}`
+        // R04: an attempted-but-refused read is still charged against the
+        // total byte budget (bounded work even when files are skipped).
+        scannedBytes += Math.min(stat.size, limits.maxReadBytesTotal)
         continue
       }
-      if (scannedBytes + stat.size > CODE_SEARCH_LIMITS.maxReadBytesTotal) {
+      if (scannedBytes + stat.size > limits.maxReadBytesTotal) {
         incomplete = "scan limit reached: byte budget"
         stoppedAt = index
         break
       }
       const buffer = readFileSync(abs)
-      if (buffer.includes(0)) continue
+      // R04: binary data is charged against the byte budget BEFORE it is
+      // skipped — it costs the same read as text and must not be free work.
       scannedBytes += buffer.length
       scannedFiles += 1
+      if (buffer.includes(0)) {
+        skipped.push(`${rel} (binary)`)
+        incomplete ??= `skipped binary input: ${rel}`
+        continue
+      }
       content = buffer.toString("utf8")
     } catch {
+      skipped.push(`${rel} (unreadable)`)
       continue
     }
     const lines = content.split("\n")
     let matchedHere = false
     const startLine = index === cursor.fileIndex ? cursor.lineIndex : 0
     for (let lineIndex = startLine; lineIndex < lines.length; lineIndex += 1) {
+      if (cancelled()) {
+        incomplete = "cancelled"
+        stoppedAt = index
+        stoppedLine = lineIndex
+        break
+      }
       const rawLine = lines[lineIndex]!.replace(/\r$/, "")
       const offset = rawLine.indexOf(query)
       if (offset < 0) continue
       matchedHere = true
       const clean = sanitizeSecretText(rawLine, activeSecret)
       const excerpt = sanitizeSecretText(
-        excerptOf(clean, offset + 1, query.length, CODE_SEARCH_LIMITS.maxExcerptChars),
+        excerptOf(clean, offset + 1, query.length, limits.maxExcerptChars),
         activeSecret,
       )
       const match: CodeSearchMatch = { path: rel, line: lineIndex + 1, column: offset + 1, excerpt }
       const rendered = `${match.path}:${match.line}:${match.column}: ${match.excerpt}`
-      if (resultBytes + Buffer.byteLength(rendered) + 1 > CODE_SEARCH_LIMITS.maxResultBytes) {
+      if (resultBytes + Buffer.byteLength(rendered) + 1 > limits.maxResultBytes) {
         incomplete = "result byte limit reached"
         // Resume AT this (unemitted) match — never skip to the next file.
         stoppedAt = index
@@ -301,12 +342,20 @@ export function searchWorkspaceCode(
   const header = `search_code: ${matches.length} match(es) for literal ${JSON.stringify(query)}`
   const footer: string[] = []
   if (incomplete !== undefined) footer.push(`incomplete: ${incomplete}`)
-  const hasMore = stoppedAt !== undefined && (stoppedAt < paths.length - 1 || stoppedLine > 0)
+  // R04: stoppedAt is always the index of the next UNREAD file (or the
+  // current file at stoppedLine), so any stoppedAt < paths.length has work
+  // left — including the last file when it was never opened.
+  const hasMore = stoppedAt !== undefined && stoppedAt < paths.length
   const nextCursor =
     hasMore && stoppedAt !== undefined
       ? `v2:${treeId}:${stoppedAt}:${stoppedLine}:${requestId}`
       : undefined
   if (nextCursor !== undefined) footer.push(`cursor: ${nextCursor}`)
+  if (skipped.length > 0) {
+    const shown = skipped.slice(0, 10).join(", ")
+    const more = skipped.length > 10 ? `, +${skipped.length - 10} more` : ""
+    footer.push(`skipped: ${shown}${more}`)
+  }
   if (matches.length === 0 && incomplete === undefined) footer.push("no matches")
   const outputLines = [
     header,
@@ -319,6 +368,7 @@ export function searchWorkspaceCode(
     matches,
     ...(nextCursor !== undefined ? { cursor: nextCursor } : {}),
     ...(incomplete !== undefined ? { incomplete } : {}),
+    ...(skipped.length > 0 ? { skipped } : {}),
   }
   return result
 }

@@ -201,3 +201,16 @@ export function captureWorkspaceTreeDigest(
     return { policy, reason: "tree scan failed" }
   }
 }
+
+/**
+ * R07: two snapshots can only be compared when they were captured under the
+ * same policy identity. Returns a finding string on mismatch (cross-policy
+ * comparison refused), undefined when compatible.
+ */
+export function crossPolicyFinding(
+  base: { readonly policy: string },
+  candidate: { readonly policy: string },
+): string | undefined {
+  if (base.policy === candidate.policy) return undefined
+  return `cross-policy tree comparison refused: base captured under ${base.policy} but candidate under ${candidate.policy}; recapture both snapshots under one policy`
+}

@@ -12,7 +12,6 @@
 import { createHash, randomBytes } from "node:crypto"
 import { spawnSync } from "node:child_process"
 import {
-  appendFileSync,
   closeSync,
   existsSync,
   openSync,
@@ -31,7 +30,6 @@ import { evaluateContractGate } from "./contract-store.ts"
 import {
   buildProofPack,
   proofBindingDigest,
-  renderProofSummary,
   sanitizeProofMaterial,
   sealProofPack,
   verifyProofPack,
@@ -89,30 +87,24 @@ import {
   type PreparedEdit,
 } from "./tools.ts"
 import { searchWorkspaceCode } from "./code-search.ts"
-import { renderStreamingPreview } from "./stream-preview.ts"
-import { createFinalizationGuard } from "./task-finalization.ts"
+import { createStreamingPreview } from "./stream-preview.ts"
+import { UsageAttemptLedger } from "./usage-ledger.ts"
+import { composeTaskResult, createFinalizationGuard } from "./task-finalization.ts"
 import { localCommandBackend, runWithBackend, type ExecutionBackend } from "./execution-backend.ts"
 import { executeCodeIsolated, nodeBinaryPath, runtimeAvailable } from "./execute-code.ts"
 import { ProgramBroker } from "./program-broker.ts"
-import {
-  memoryStorePath,
-  readMemoryStore,
-  retireVerifiedFailures,
-  verifiedFailureMemory,
-  resolveProjectIdentity,
-  writeMemoryStore,
-} from "./memory.ts"
+import { verifiedFailureMemory, resolveProjectIdentity } from "./memory.ts"
 import type { MemoryCandidate } from "./memory-candidates.ts"
 import {
   queuePath,
   recordVerifiedFailure,
-  retireQueuedVerifiedFailures,
   stableCheckIdentity,
   updateQueue,
   verifiedFailureCandidateId,
   verifiedFailureSubjectForIdentity,
   type QueuedCandidate,
 } from "./memory-review.ts"
+import { retireVerifiedFailureEverywhere } from "./memory-transaction.ts"
 import type {
   ApprovalDecision,
   AssistantMessage,
@@ -346,7 +338,7 @@ function gatedToolDefinitions(): readonly (typeof BUILTIN_TOOL_DEFINITIONS)[numb
  * advertised tools can never exceed granted authority. Read-only modes
  * (`ask`, untrusted without unlock) expose only list/read/search.
  */
-function effectiveToolDefinitions(
+export function effectiveToolDefinitions(
   permissionMode: PermissionMode,
   trusted: boolean,
   canUnlockEdits = false,
@@ -874,17 +866,32 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
   let totalInput = 0
   let totalOutput = 0
   let totalTokens = 0
-  // R06: one settlement record per dispatched attempt. Charged amounts are
-  // settled exactly once here; reported and estimated stay separate so a
-  // contradictory provider total can never understate the charge.
-  const usageAttempts: Array<{
-    id: string
-    reported?: { inputTokens?: number; outputTokens?: number; totalTokens?: number }
-    estimated: { inputTokens: number; outputTokens: number }
-    chargedTotal: number
-    uncertain: boolean
-  }> = []
+  // R06: attempt-level usage ledger — reserve before dispatch, settle ONCE,
+  // retain uncertain charges within the budget until reconciled. Reported and
+  // estimated amounts stay separate so a contradictory provider total can
+  // never understate the charge.
+  const usageLedger = new UsageAttemptLedger({
+    ...(budgets.maxTotalTokens !== undefined ? { maxTotalTokens: budgets.maxTotalTokens } : {}),
+    ...(budgets.maxInputTokens !== undefined ? { maxInputTokens: budgets.maxInputTokens } : {}),
+    ...(budgets.maxOutputTokens !== undefined ? { maxOutputTokens: budgets.maxOutputTokens } : {}),
+  })
   let usageAttemptSeq = 0
+  /** Attempt id of the provider request currently in flight (R06 settle-once). */
+  let pendingAttemptId: string | undefined
+  const syncUsageTotals = (): void => {
+    const totals = usageLedger.totals()
+    totalInput = totals.inputTokens
+    totalOutput = totals.outputTokens
+    totalTokens = totals.totalTokens
+  }
+  const usageAttemptSummaries = () =>
+    usageLedger.snapshot().map((attempt) => ({
+      id: attempt.id,
+      ...(attempt.reported !== undefined ? { reported: attempt.reported } : {}),
+      estimated: attempt.estimated,
+      chargedTotal: attempt.charged.totalTokens,
+      uncertain: attempt.uncertain,
+    }))
 
   let outcome: RunSummaryRecord["outcome"] = "completed"
   let stopReason: string | undefined
@@ -898,7 +905,7 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
       inputTokens: totalInput,
       outputTokens: totalOutput,
       totalTokens,
-      ...(usageAttempts.length > 0 ? { attempts: [...usageAttempts] } : {}),
+      ...(usageLedger.snapshot().length > 0 ? { attempts: usageAttemptSummaries() } : {}),
     }
     const finalTreeDigest = input.contract
       ? captureWorkspaceTreeDigest(boundary.workspace).digest
@@ -1072,7 +1079,7 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
       )
       if (repairChecks.length > 0 && input.contract !== undefined) {
         const identity = resolveProjectIdentity(boundary.workspace)
-        const qFile = queuePath(deps.paths.data)
+        const nowIso = new Date().toISOString()
         for (const passingCheck of repairChecks) {
           const repairIdentity = stableCheckIdentity({
             projectKey: identity.key,
@@ -1081,39 +1088,16 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
             caseIds: passingCheck.observedCases,
             failingCaseIds: passingCheck.observedFailingCases,
           })
-          updateQueue(qFile, (existing) =>
-            retireQueuedVerifiedFailures(existing, identity.key, repairIdentity),
+          // R03: queue retirement, store supersession and audit commit in ONE
+          // journaled transaction (was: updateQueue, then separate store
+          // write + append).
+          retireVerifiedFailureEverywhere(
+            deps.paths.data,
+            identity.key,
+            identity,
+            repairIdentity,
+            nowIso,
           )
-        }
-        const storeFile = memoryStorePath(deps.paths.data)
-        if (existsSync(storeFile)) {
-          const loaded = readMemoryStore(storeFile)
-          if (loaded.ok) {
-            for (const passingCheck of repairChecks) {
-              const repairIdentity = stableCheckIdentity({
-                projectKey: identity.key,
-                command: passingCheck.command ?? passingCheck.name,
-                argv: passingCheck.observedArgv,
-                caseIds: passingCheck.observedCases,
-                failingCaseIds: passingCheck.observedFailingCases,
-              })
-              const subject = verifiedFailureSubjectForIdentity(repairIdentity)
-              const retired = retireVerifiedFailures(
-                loaded.store,
-                identity,
-                subject,
-                new Date().toISOString(),
-              )
-              if (retired.retired.length > 0) {
-                writeMemoryStore(storeFile, retired.store)
-                appendFileSync(
-                  path.join(deps.paths.data, "memory-audit.jsonl"),
-                  retired.auditEvents.map((event) => JSON.stringify(event)).join("\n") + "\n",
-                  { encoding: "utf8" },
-                )
-              }
-            }
-          }
         }
       }
     } catch {
@@ -1122,7 +1106,9 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
     if (deps.contextProvider?.recordCompletion) {
       await deps.contextProvider.recordCompletion(cleanRecord).catch(() => undefined)
     }
-    const baseResult: TaskResult = {
+    // R05/T17: settlement result assembly lives in task-finalization.ts
+    // (composeTaskResult) — runTask only supplies the observed parts.
+    const result: TaskResult = composeTaskResult({
       runId,
       outcome,
       claimStatus: proofPack.claimStatus,
@@ -1140,11 +1126,7 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
       proofPack: cleanRecord.proofPack ?? proofPack,
       evidenceFile,
       runRecordFile,
-    }
-    const result: TaskResult = {
-      ...baseResult,
-      proofSummary: renderProofSummary(baseResult),
-    }
+    })
     deps.onEvent?.({ type: "task_finished", result })
     return result
   }
@@ -1363,6 +1345,7 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
   const recordCompletionUsage = (
     requestMessages: readonly ChatMessage[],
     completion: ProviderCompletion,
+    attemptIdIn?: string,
   ): void => {
     const usage = completion.usage
     const estToolText =
@@ -1371,44 +1354,39 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
     const estOutFallback = estimateTextTokens(`${completion.text}${estToolText}`)
     const estInFallback = estimateRequestInputTokens(requestMessages)
     const usageInvalid = usage?.usageInvalid === true
-    usageAttemptSeq += 1
-    const attemptId = `att-${usageAttemptSeq}`
-    if (
+    const attemptId = attemptIdIn ?? `att-${(usageAttemptSeq += 1)}`
+    const usable =
       usage !== undefined &&
       !usageInvalid &&
       (usage.inputTokens !== undefined ||
         usage.outputTokens !== undefined ||
         usage.totalTokens !== undefined)
-    ) {
-      const inTok = usage.inputTokens ?? estInFallback
-      const outTok = usage.outputTokens ?? estOutFallback
-      const reportedTotal = usage.totalTokens ?? inTok + outTok
-      const totTok = reportedTotal < inTok + outTok ? inTok + outTok : reportedTotal
-      totalInput += inTok
-      totalOutput += outTok
-      totalTokens += totTok
-      usageAttempts.push({
-        id: attemptId,
-        reported: {
-          ...(usage.inputTokens !== undefined ? { inputTokens: usage.inputTokens } : {}),
-          ...(usage.outputTokens !== undefined ? { outputTokens: usage.outputTokens } : {}),
-          ...(usage.totalTokens !== undefined ? { totalTokens: usage.totalTokens } : {}),
-        },
-        estimated: { inputTokens: estInFallback, outputTokens: estOutFallback },
-        chargedTotal: totTok,
-        uncertain: usageInvalid,
-      })
-      return
-    }
-    totalInput += estInFallback
-    totalOutput += estOutFallback
-    totalTokens += estInFallback + estOutFallback
-    usageAttempts.push({
-      id: attemptId,
-      estimated: { inputTokens: estInFallback, outputTokens: estOutFallback },
-      chargedTotal: estInFallback + estOutFallback,
-      uncertain: true,
-    })
+    // Settle ONCE: a repeated or uncertain earlier settlement for the same
+    // attempt is replaced, never added.
+    usageLedger.settle(
+      attemptId,
+      usable
+        ? {
+            ...(usage.inputTokens !== undefined ? { inputTokens: usage.inputTokens } : {}),
+            ...(usage.outputTokens !== undefined ? { outputTokens: usage.outputTokens } : {}),
+            ...(usage.totalTokens !== undefined ? { totalTokens: usage.totalTokens } : {}),
+          }
+        : undefined,
+      { inputTokens: estInFallback, outputTokens: estOutFallback },
+    )
+    syncUsageTotals()
+  }
+
+  /** R06: settle an attempt whose transport outcome is ambiguous (error/cancel). */
+  const recordUncertainAttempt = (attemptId: string, reason: string): void => {
+    const attempt = usageLedger.snapshot().find((a) => a.id === attemptId)
+    const estimate = attempt?.estimated ?? { inputTokens: 0, outputTokens: 0 }
+    usageLedger.settleUncertain(
+      attemptId,
+      estimate,
+      sanitizeSecretText(reason.slice(0, 120), activeSecret),
+    )
+    syncUsageTotals()
   }
 
   const priorHistory = (input.history ?? []).filter((msg) => msg.role !== "system")
@@ -1979,6 +1957,21 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
         })
 
         requests += 1
+        // R06: reserve this attempt's conservative estimate BEFORE dispatch.
+        usageAttemptSeq += 1
+        const dispatchAttemptId = `att-${usageAttemptSeq}`
+        const dispatchEstimate = {
+          inputTokens: preBudget.estimatedInputTokens,
+          outputTokens: requestMaxOutputTokens ?? 0,
+        }
+        const reservation = usageLedger.reserve(dispatchAttemptId, dispatchEstimate)
+        if (!reservation.ok) {
+          outcome = "budget_stopped"
+          stopReason = `Stopped before exceeding token budget: ${reservation.reason}`
+          requestFailed = true
+          break
+        }
+        pendingAttemptId = dispatchAttemptId
         const remainingElapsed =
           budgets.maxElapsedMs !== undefined
             ? Math.max(1, budgets.maxElapsedMs - (Date.now() - runStartedMs))
@@ -1991,6 +1984,9 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
 
         try {
           let previewText = ""
+          // R05/T17: incremental preview session — processes only the new
+          // delta per chunk (linear work) with a bounded unresolved tail.
+          const previewSession = createStreamingPreview({ activeSecret })
           completion = await completeFn({
             config: input.config,
             messages,
@@ -2006,10 +2002,9 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
               ? {
                   onDelta: (delta: string) => {
                     previewText += delta
-                    if (previewText.length > 16_384) previewText = previewText.slice(-16_384)
                     deps.onEvent?.({
                       type: "assistant_preview",
-                      text: renderStreamingPreview(previewText, activeSecret),
+                      text: previewSession.update(previewText),
                     })
                   },
                 }
@@ -2022,6 +2017,16 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
           })
           break
         } catch (error) {
+          // R06: an ambiguous transport failure is charged conservatively as
+          // an uncertain attempt (same attempt, settled once) so the budget
+          // cannot be overspent by retries.
+          if (pendingAttemptId !== undefined) {
+            recordUncertainAttempt(
+              pendingAttemptId,
+              error instanceof Error ? error.message : String(error),
+            )
+            pendingAttemptId = undefined
+          }
           if (error instanceof ProviderRequestError && error.kind === "cancelled") {
             outcome = "cancelled"
             stopReason = "Task cancelled while waiting for provider response."
@@ -2091,7 +2096,7 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
       }
       if (requestFailed || !completion) break
 
-      recordCompletionUsage(messages, completion)
+      recordCompletionUsage(messages, completion, pendingAttemptId)
 
       try {
         recorder.recordModel({
@@ -2380,7 +2385,12 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
           deps.onEvent?.({ type: "tool_completed", result: res })
         } else if (call.name === "search_code") {
           const startedAt = performance.now()
-          const r = searchWorkspaceCode(boundary, call.input, activeSecret)
+          const r = searchWorkspaceCode(
+            boundary,
+            call.input,
+            activeSecret,
+            input.signal !== undefined ? { signal: input.signal } : {},
+          )
           const targetRoot = String(call.input["root"] ?? ".")
           const res: ToolDispatchResult = {
             callId: call.id,

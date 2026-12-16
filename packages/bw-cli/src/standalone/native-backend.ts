@@ -874,7 +874,10 @@ class DescendantTracker {
     for (const row of rows) {
       if (row.pid === process.pid || !row.command.includes(needle)) continue
       this.seen.add(row.pid)
-      if (!this.seenIdentity.has(row.pid)) this.seenIdentity.set(row.pid, row.command)
+      // R08 privacy review: `row.command` here is `ps eww` output, which
+      // carries the process ENVIRONMENT (not just argv). Never retain it —
+      // adoption is identified by pid + lstart (see reap()), so only the
+      // start-time and pid are kept. The env text is dropped immediately.
       if (!this.seenStarted.has(row.pid)) this.seenStarted.set(row.pid, row.started)
     }
   }

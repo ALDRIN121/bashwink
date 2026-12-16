@@ -38,14 +38,32 @@ export interface MemoryQueue {
   readonly candidates: readonly QueuedCandidate[]
 }
 
+/** R03: content revision of a queued candidate. An approval bound to this
+ * revision is refused if the candidate changed between review and apply. */
+export function candidateRevision(candidate: QueuedCandidate): string {
+  return createHash("sha256")
+    .update(
+      JSON.stringify({
+        kind: candidate.kind,
+        subject: candidate.subject,
+        content: candidate.content,
+        expiresAt: candidate.expiresAt ?? null,
+        projectKey: candidate.projectKey ?? null,
+      }),
+    )
+    .digest("hex")
+    .slice(0, 16)
+}
+
 export type ReviewDecision =
-  | { readonly id: string; readonly action: "accept" }
-  | { readonly id: string; readonly action: "reject" }
+  | { readonly id: string; readonly action: "accept"; readonly expectedRevision?: string }
+  | { readonly id: string; readonly action: "reject"; readonly expectedRevision?: string }
   | {
       readonly id: string
       readonly action: "edit"
       readonly content?: string
       readonly subject?: string
+      readonly expectedRevision?: string
     }
 
 export interface ReviewContext {
@@ -297,6 +315,19 @@ export function applyDecision(
   const candidate = queue.candidates.find((entry) => entry.id === decision.id)
   if (candidate === undefined) {
     return { queue, store, reason: `no candidate '${decision.id}' in the review queue` }
+  }
+  // R03: reject stale approvals — an approval/edit/reject bound to a candidate
+  // revision that no longer matches the queued content is refused, never
+  // silently applied to different content.
+  if (
+    decision.expectedRevision !== undefined &&
+    decision.expectedRevision !== candidateRevision(candidate)
+  ) {
+    return {
+      queue,
+      store,
+      reason: `candidate '${decision.id}' changed since it was reviewed (stale approval)`,
+    }
   }
   // Project boundary (defense in depth at the review core): a candidate whose
   // stamped project differs from the review context — or with no stamp at

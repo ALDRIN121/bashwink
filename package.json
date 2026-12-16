@@ -30,7 +30,8 @@
     "lint:fix": "oxlint --fix packages",
     "lint:gate": "./scripts/check_lint_gate.sh",
     "format": "bun fmt --check packages",
-    "format:fix": "bun fmt packages"
+    "format:fix": "bun fmt packages",
+    "test:standalone:rollback": "node scripts/standalone/test-skill-rollback.mjs"
   },
   "devDependencies": {
     "@opencode/plugin": "2.3.2",

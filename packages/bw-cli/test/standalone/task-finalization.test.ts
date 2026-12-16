@@ -1,6 +1,9 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { createFinalizationGuard } from "../../src/standalone/task-finalization.ts"
+import {
+  composeTaskResult,
+  createFinalizationGuard,
+} from "../../src/standalone/task-finalization.ts"
 
 test("T17: double finalization runs settlement exactly once", async () => {
   const guard = createFinalizationGuard<{ records: number }>()
@@ -40,4 +43,25 @@ test("T17: a failed finalization stays settled and is not retried implicitly", a
   await assert.rejects(guard.run(operation), /disk full/)
   assert.equal(calls, 1)
   assert.equal(guard.settled, true)
+})
+
+test("R05/T17: composeTaskResult derives the proof summary and preserves every observed field", () => {
+  const result = composeTaskResult({
+    runId: "run-1",
+    outcome: "completed",
+    finalText: "all good",
+    changedFiles: ["a.ts"],
+    changedTests: ["a.test.ts"],
+    commands: [],
+    requests: 2,
+    usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+    evidenceFile: "/tmp/evidence.jsonl",
+    runRecordFile: "/tmp/run.json",
+  })
+  assert.equal(result.runId, "run-1")
+  assert.equal(result.outcome, "completed")
+  assert.deepEqual(result.changedFiles, ["a.ts"])
+  assert.equal(result.requests, 2)
+  assert.equal(typeof result.proofSummary, "string")
+  assert.ok((result.proofSummary ?? "").length > 0)
 })

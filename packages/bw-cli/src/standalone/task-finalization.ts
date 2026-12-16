@@ -5,6 +5,9 @@
  * requested. The first invocation owns the operation; every later caller gets
  * the same settled promise and can never trigger a second write.
  */
+import { renderProofSummary } from "./proof.ts"
+import type { TaskResult } from "./types.ts"
+
 export interface FinalizationGuard<T> {
   /** Start finalization once and return the shared promise on later calls. */
   run(operation: () => Promise<T>): Promise<T>
@@ -39,4 +42,18 @@ export function createFinalizationGuard<T>(): FinalizationGuard<T> {
       return settled
     },
   }
+}
+
+/**
+ * R05/T17: settlement result assembly extracted from runTask. Pure: takes the
+ * observed run parts (already-sanitized text, proof pack, usage, files) and
+ * returns the finished TaskResult with its rendered proof summary. Keeping
+ * this here lets the settlement body be tested without a provider loop and
+ * keeps runTask from owning the result shape.
+ */
+export type TaskResultParts = Omit<TaskResult, "proofSummary">
+
+export function composeTaskResult(parts: TaskResultParts): TaskResult {
+  const base: TaskResult = { ...parts }
+  return { ...base, proofSummary: renderProofSummary(base) }
 }

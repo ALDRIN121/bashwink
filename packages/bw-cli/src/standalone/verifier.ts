@@ -30,7 +30,7 @@ import {
 } from "./verifier-sandbox.ts"
 import path from "node:path"
 import { verifyEvidenceFile, evidencePrefixDigestAt } from "./security.ts"
-import { captureWorkspaceTreeDigest } from "./workspace-digest.ts"
+import { captureWorkspaceTreeDigest, crossPolicyFinding } from "./workspace-digest.ts"
 import { compareVerificationTrees, type ComparisonClassification } from "./verification-plan.ts"
 import {
   planToComparisons,
@@ -969,8 +969,16 @@ export async function runIndependentVerification(
 ): Promise<{ readonly report: VerifierReport; readonly reportPath: string }> {
   // R3-004: tree digests captured BEFORE any dispatch (also proves the trees
   // did not change under us — post-run revalidation happens in the report).
-  const baseTreeDigest = captureWorkspaceTreeDigest(input.baseDir).digest
-  const candidateTreeDigest = captureWorkspaceTreeDigest(input.candidateDir).digest
+  const baseTreeCapture = captureWorkspaceTreeDigest(input.baseDir)
+  const candidateTreeCapture = captureWorkspaceTreeDigest(input.candidateDir)
+  const baseTreeDigest = baseTreeCapture.digest
+  const candidateTreeDigest = candidateTreeCapture.digest
+  // R07: comparing snapshots taken under different scan policies is refused
+  // explicitly rather than surfacing as an unexplained digest mismatch.
+  const policyMismatch =
+    baseTreeDigest !== undefined && candidateTreeDigest !== undefined
+      ? crossPolicyFinding(baseTreeCapture, candidateTreeCapture)
+      : undefined
   const requiredCriterionIds = input.contract.criteria
     .filter((c) => c.required !== false && c.status !== "dropped")
     .map((c) => c.id)
@@ -1012,6 +1020,7 @@ export async function runIndependentVerification(
   // and freeze the pinned test files with digests matching the BASE tree;
   // evidence must verify and be non-empty. Any failure = zero spawns.
   const preflight: string[] = []
+  if (policyMismatch !== undefined) preflight.push(policyMismatch)
   let frozenProtectedPaths: readonly string[] = []
   let frozenRoles: Readonly<Record<string, VerificationFileRole>> = {}
   // BW-095: an explicit check plan is the authority for which checks are

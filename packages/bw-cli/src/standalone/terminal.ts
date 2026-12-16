@@ -47,7 +47,11 @@ import {
 import { renderActionCard } from "./action-card.ts"
 import { buildImpactMap } from "./impact-map.ts"
 import { buildReviewPack, renderReviewPack } from "./review-pack.ts"
-import { captureWorkspaceTreeDigest } from "./workspace-digest.ts"
+import {
+  captureWorkspaceTreeDigest,
+  explainDigestRefusal,
+  resolveDigestPolicy,
+} from "./workspace-digest.ts"
 import { PersistentDebugLedger } from "./phase4-audit.ts"
 import {
   freezeVerificationSnapshot,
@@ -2181,7 +2185,15 @@ function renderTaskOutcome(result: TaskResult, io: TerminalIO): void {
     io.write(`${claimColored}\n`)
     const reasons = result.proofPack?.unverifiedReasons ?? []
     for (const reason of reasons.slice(0, 3)) {
-      io.write(`  ${style.yellow(`Note      ${sanitizeTerminalText(reason)}`)}\n`)
+      io.write(`  ${style.yellow(`Note      ${sanitizeTerminalText(reason)}`)})\n`)
+    }
+    // R07: a tree-scan refusal names the lever — the bounded policy stays the
+    // default; a deliberate larger rescan is an explicit choice, never silent.
+    if (reasons.some((r) => /tree (byte|entry) limit|tree scan/i.test(r))) {
+      const activePolicy = resolveDigestPolicy()
+      io.write(
+        `  ${style.yellow(`Scan      ${explainDigestRefusal(activePolicy.policy.id, "tree scan refused")}`)}\n`,
+      )
     }
     for (const check of result.proofPack?.checks ?? []) {
       const details =

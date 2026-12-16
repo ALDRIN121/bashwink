@@ -8,7 +8,7 @@
 
 import { spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs"
+import { readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { redact } from "./security.ts"
 
@@ -29,6 +29,7 @@ function scrubForExport(text: string): string {
 }
 import {
   applyDecision,
+  candidateRevision,
   deleteMemory,
   editCandidate,
   queuePath,
@@ -38,6 +39,7 @@ import {
   updateQueue,
   type QueuedCandidate,
 } from "./memory-review.ts"
+import { runMemoryTransaction } from "./memory-transaction.ts"
 import {
   memoryStorePath,
   readMemoryStore,
@@ -207,7 +209,7 @@ export function runMemoryCommand(argv: readonly string[], deps: MemoryCliDeps): 
         io.write(`Candidates (${owned.length}):\n`)
         for (const candidate of owned) {
           io.write(
-            `  ${candidate.id}  ${candidate.kind}  ${candidate.subject}  ${candidate.content}\n`,
+            `  ${candidate.id}  rev:${candidateRevision(candidate)}  ${candidate.kind}  ${candidate.subject}  ${candidate.content}\n`,
           )
         }
       } else {
@@ -340,15 +342,38 @@ export function runMemoryCommand(argv: readonly string[], deps: MemoryCliDeps): 
         io.writeError(`bashwink memory: no memory '${id}'\n`)
         return 2
       }
-      // BW-029: deletion is total — store record AND any queued candidate copy.
-      store = deleteMemory(store, id)
-      writeMemoryStore(storeFile, store)
-      if (inQueue) {
-        updateQueue(qFile, (current) => ({
-          version: current.version,
-          candidates: current.candidates.filter((candidate) => candidate.id !== id),
-        }))
+      // BW-029 + R03: deletion is total and journaled — store record, queued
+      // candidate copy and audit event commit in ONE transaction (crash
+      // recovery replays or completes the whole set, never half of it).
+      const deletedAt = new Date().toISOString()
+      const delTxn = runMemoryTransaction(dataDir, ({ queue: q0, store: s0 }) => {
+        const recordNow = s0.memories.find((memory) => memory.id === id)
+        const candidateNow = q0.candidates.find((c) => c.id === id)
+        if (recordNow === undefined && candidateNow === undefined) return undefined
+        const nextStore = deleteMemory(s0, id)
+        const nextQueue = {
+          version: q0.version,
+          candidates: q0.candidates.filter((c) => c.id !== id),
+        }
+        const audit: import("./memory.ts").MemoryAuditEvent[] =
+          recordNow === undefined
+            ? []
+            : [
+                {
+                  at: deletedAt,
+                  kind: "deleted",
+                  subject: recordNow.subject,
+                  memoryId: recordNow.id,
+                  detail: "deleted by operator",
+                },
+              ]
+        return { queue: nextQueue, store: nextStore, auditEvents: audit }
+      })
+      if ("error" in delTxn) {
+        io.writeError(`bashwink memory: ${delTxn.error}\n`)
+        return 2
       }
+      store = delTxn.store
       io.write(`Deleted ${id}; it is not retrievable.\n`)
       return 0
     }
@@ -438,59 +463,177 @@ export function runMemoryCommand(argv: readonly string[], deps: MemoryCliDeps): 
       // R3-006: provenance is computed independently per candidate from its
       // OWN sources and origin workspace — never one combined hint shared
       // across the batch (editing alpha must never drop beta).
-      let currentQueue = queue
-      let currentStore = store
+      //
+      // R03: ONE journaled transaction. The queue and store are re-read
+      // inside the transaction lock; approvals bound to a candidate revision
+      // (`--expect`) that changed meanwhile are rejected as stale; store,
+      // queue removal and audit trail commit together.
+      const expectedRev = flagValue(argv, "--expect")?.trim()
       const acceptedAll: MemoryRecord[] = []
       const skippedAll: { id: string; reason: string }[] = []
-      const removedIds = new Set<string>()
       const auditAll: import("./memory.ts").MemoryAuditEvent[] = []
-      for (const id of decidable) {
-        const candidate = currentQueue.candidates.find((c) => c.id === id)!
-        const sourceHint = [
-          candidate.content,
-          ...(candidate.sources ?? [])
-            .filter((s) => typeof s === "object" && s !== null && "ref" in s)
-            .map((s) => String((s as { ref: unknown }).ref)),
-        ].join("\n")
-        const beforeIds = new Set(currentQueue.candidates.map((c) => c.id))
-        const batch = reviewBatch(currentQueue, currentStore, [{ id, action: "accept" }], {
-          scope: candidate.projectKey ?? identity.key,
-          projectKey: identity.key,
-          provenance: provenanceFor(candidate.workspace ?? cwd, sourceHint),
-          approvedBy: by,
-          evidence,
-        })
-        currentQueue = batch.queue
-        for (const beforeId of beforeIds) {
-          if (!batch.queue.candidates.some((c) => c.id === beforeId)) removedIds.add(beforeId)
+      const acceptTxn = runMemoryTransaction(dataDir, ({ queue: q0, store: s0 }) => {
+        let currentQueue = q0
+        let currentStore = s0
+        for (const id of decidable) {
+          const candidate = currentQueue.candidates.find((c) => c.id === id)
+          if (candidate === undefined) {
+            skippedAll.push({ id, reason: "candidate is no longer queued" })
+            continue
+          }
+          if (!ownsCandidate(candidate, identity)) {
+            skippedAll.push({
+              id,
+              reason: "candidate belongs to another project or has no stamped project identity",
+            })
+            continue
+          }
+          if (
+            expectedRev !== undefined &&
+            expectedRev !== "" &&
+            expectedRev !== candidateRevision(candidate)
+          ) {
+            skippedAll.push({
+              id,
+              reason: "candidate changed since it was reviewed (stale approval)",
+            })
+            continue
+          }
+          const sourceHint = [
+            candidate.content,
+            ...(candidate.sources ?? [])
+              .filter((s) => typeof s === "object" && s !== null && "ref" in s)
+              .map((s) => String((s as { ref: unknown }).ref)),
+          ].join("\n")
+          const batch = reviewBatch(
+            currentQueue,
+            currentStore,
+            [
+              {
+                id,
+                action: "accept",
+                ...(expectedRev !== undefined && expectedRev !== ""
+                  ? { expectedRevision: expectedRev }
+                  : {}),
+              },
+            ],
+            {
+              scope: candidate.projectKey ?? identity.key,
+              projectKey: identity.key,
+              provenance: provenanceFor(candidate.workspace ?? cwd, sourceHint),
+              approvedBy: by,
+              evidence,
+            },
+          )
+          currentQueue = batch.queue
+          currentStore = batch.store
+          acceptedAll.push(...batch.accepted)
+          skippedAll.push(...batch.skipped)
+          auditAll.push(...batch.auditEvents)
         }
-        currentStore = batch.store
-        acceptedAll.push(...batch.accepted)
-        skippedAll.push(...batch.skipped)
-        auditAll.push(...batch.auditEvents)
+        if (acceptedAll.length === 0) return undefined
+        return { queue: currentQueue, store: currentStore, auditEvents: auditAll }
+      })
+      if ("error" in acceptTxn) {
+        io.writeError(`bashwink memory: ${acceptTxn.error}\n`)
+        return 2
       }
-      store = currentStore
-      writeMemoryStore(storeFile, store)
-      // T13: queue removal runs under the shared cross-process lock and removes
-      // only the accepted ids, so a concurrent queue writer's other changes are
-      // never overwritten by this command's earlier snapshot.
-      updateQueue(qFile, (latest) => ({
-        version: latest.version,
-        candidates: latest.candidates.filter((c) => !removedIds.has(c.id)),
-      }))
-      // BW-025: persist the supersession/conflict audit trail durably.
-      if (auditAll.length > 0) {
-        appendFileSync(
-          path.join(dataDir, "memory-audit.jsonl"),
-          auditAll.map((e) => JSON.stringify(e)).join("\n") + "\n",
-          { encoding: "utf8" },
-        )
-      }
+      store = acceptTxn.store
       for (const record of acceptedAll) {
         io.write(`Accepted ${record.id}  ${record.kind}  ${record.subject}\n`)
       }
       for (const skip of skippedAll) io.writeError(`skipped ${skip.id}: ${skip.reason}\n`)
       return skippedAll.length === 0 && skippedForeign.length === 0 ? 0 : 1
+    }
+    case "prune": {
+      // R03 retention preview: destructive pruning requires seeing exactly
+      // what would go first. `--days N` selects project-owned records and
+      // queued candidates untouched for N days; default is a preview only.
+      const daysRaw = flagValue(argv, "--days")
+      const days = daysRaw === undefined ? 90 : Number(daysRaw)
+      if (!Number.isFinite(days) || days <= 0) {
+        io.writeError("usage: bashwink memory prune [--days <n>] [--apply]\n")
+        return 2
+      }
+      const apply = argv.includes("--apply")
+      const cutoff = Date.now() - days * 24 * 60 * 60 * 1000
+      const olderThanCutoff = (stamp: string | undefined): boolean => {
+        if (stamp === undefined) return false
+        const parsed = Date.parse(stamp)
+        return !Number.isNaN(parsed) && parsed < cutoff
+      }
+      const oldMemories = store.memories.filter(
+        (memory) => ownsRecord(memory, identity) && olderThanCutoff(memory.updatedAt),
+      )
+      const oldCandidates = queue.candidates.filter(
+        (candidate) => ownsCandidate(candidate, identity) && olderThanCutoff(candidate.queuedAt),
+      )
+      io.write(
+        `Retention preview: ${oldMemories.length} memory record(s), ${oldCandidates.length} queued candidate(s) untouched for ${days} day(s) in this project.\n`,
+      )
+      for (const memory of oldMemories) {
+        io.write(
+          `  memory ${memory.id}  ${memory.kind}  ${memory.subject}  updated ${memory.updatedAt}\n`,
+        )
+      }
+      for (const candidate of oldCandidates) {
+        io.write(
+          `  candidate ${candidate.id}  ${candidate.kind}  ${candidate.subject}  queued ${candidate.queuedAt}\n`,
+        )
+      }
+      if (!apply) {
+        io.write("Preview only — nothing deleted. Re-run with --apply to delete these records.\n")
+        return 0
+      }
+      const pruneAt = new Date().toISOString()
+      let prunedMemories = 0
+      let prunedCandidates = 0
+      const pruneTxn = runMemoryTransaction(dataDir, ({ queue: q0, store: s0 }) => {
+        const dropIds = new Set(
+          s0.memories
+            .filter((memory) => ownsRecord(memory, identity) && olderThanCutoff(memory.updatedAt))
+            .map((memory) => memory.id),
+        )
+        const dropCandidateIds = new Set(
+          q0.candidates
+            .filter(
+              (candidate) =>
+                ownsCandidate(candidate, identity) && olderThanCutoff(candidate.queuedAt),
+            )
+            .map((candidate) => candidate.id),
+        )
+        if (dropIds.size === 0 && dropCandidateIds.size === 0) return undefined
+        prunedMemories = dropIds.size
+        prunedCandidates = dropCandidateIds.size
+        const audit: import("./memory.ts").MemoryAuditEvent[] = s0.memories
+          .filter((memory) => dropIds.has(memory.id))
+          .map((memory) => ({
+            at: pruneAt,
+            kind: "deleted" as const,
+            subject: memory.subject,
+            memoryId: memory.id,
+            detail: `pruned by retention policy (${days}d)`,
+          }))
+        return {
+          queue: {
+            version: q0.version,
+            candidates: q0.candidates.filter((candidate) => !dropCandidateIds.has(candidate.id)),
+          },
+          store: {
+            version: s0.version,
+            memories: s0.memories.filter((memory) => !dropIds.has(memory.id)),
+          },
+          auditEvents: audit,
+        }
+      })
+      if ("error" in pruneTxn) {
+        io.writeError(`bashwink memory: ${pruneTxn.error}\n`)
+        return 2
+      }
+      io.write(
+        `Pruned ${prunedMemories} memory record(s) and ${prunedCandidates} queued candidate(s).\n`,
+      )
+      return 0
     }
     case "trust": {
       // Trusting a record is a separate, evidence-bearing action; it is never implied by accept.
@@ -517,7 +660,7 @@ export function runMemoryCommand(argv: readonly string[], deps: MemoryCliDeps): 
     }
     default:
       io.writeError(
-        `bashwink memory: unknown command '${command}' (list, show, accept, accept-all, edit, reject, delete, trust, export)\n`,
+        `bashwink memory: unknown command '${command}' (list, show, accept, accept-all, edit, reject, delete, prune, trust, export)\n`,
       )
       return 2
   }

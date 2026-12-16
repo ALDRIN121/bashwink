@@ -296,3 +296,43 @@ function main(argv) {
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
   main(process.argv.slice(2));
 }
+
+/**
+ * R11: paired task-level delta confidence interval by resampling TASKS
+ * (holding each task's trials together). Deterministic for a recorded seed.
+ * Returns null when there are no paired tasks.
+ */
+export function bootstrapPairedDeltaCI(perTask, options = {}) {
+  const resamples = options.resamples ?? 2000
+  const seed = options.seed ?? 20261217
+  if (!Array.isArray(perTask) || perTask.length === 0) return null
+  let state = seed >>> 0
+  const next = () => {
+    // mulberry32 — small deterministic PRNG, no crypto requirement for resampling
+    state = (state + 0x6d2b79f5) >>> 0
+    let t = state
+    t = Math.imul(t ^ (t >>> 15), t | 1)
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+  const deltas = perTask.map((row) => row.delta)
+  const means = []
+  for (let r = 0; r < resamples; r += 1) {
+    let sum = 0
+    for (let i = 0; i < deltas.length; i += 1) {
+      sum += deltas[Math.floor(next() * deltas.length)]
+    }
+    means.push(sum / deltas.length)
+  }
+  means.sort((a, b) => a - b)
+  const q = (p) => means[Math.min(means.length - 1, Math.max(0, Math.floor(p * (means.length - 1))))]
+  const mean = deltas.reduce((s, d) => s + d, 0) / deltas.length
+  return {
+    mean,
+    low: q(0.025),
+    high: q(0.975),
+    resamples,
+    seed,
+    tasks: deltas.length,
+  }
+}

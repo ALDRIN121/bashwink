@@ -7,6 +7,8 @@ import test from "node:test"
 import {
   DIGEST_POLICIES,
   captureWorkspaceTreeDigest,
+  crossPolicyFinding,
+  resolveDigestPolicy,
 } from "../../src/standalone/workspace-digest.ts"
 
 test("T08: scan policies carry ids and the large profile covers a 256 MiB tree", () => {
@@ -130,4 +132,21 @@ test("T08: files larger than the read chunk hash identically to one-pass hashing
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
+})
+
+test("R07: cross-policy snapshot comparison is refused with an explicit finding", () => {
+  assert.equal(crossPolicyFinding({ policy: "fast-v1" }, { policy: "fast-v1" }), undefined)
+  const finding = crossPolicyFinding({ policy: "fast-v1" }, { policy: "large-v1" })
+  assert.ok(finding !== undefined)
+  assert.match(finding, /cross-policy tree comparison refused/)
+  assert.match(finding, /fast-v1.*large-v1/)
+})
+
+test("R07: resolveDigestPolicy precedence and unknown-value warning", () => {
+  assert.equal(resolveDigestPolicy({}, undefined).name, "fast")
+  assert.equal(resolveDigestPolicy({ BASHWINK_DIGEST_POLICY: "large" }).name, "large")
+  assert.equal(resolveDigestPolicy({}, "large").name, "large")
+  const unknown = resolveDigestPolicy({ BASHWINK_DIGEST_POLICY: "gigantic" })
+  assert.equal(unknown.name, "fast", "unknown env value never grows limits")
+  assert.match(unknown.warning ?? "", /not recognized/)
 })

@@ -131,7 +131,7 @@ export interface AddMemoryResult {
 export interface MemoryAuditEvent {
   /** BW-025 audit trail: what happened to which record, and when. */
   readonly at: string
-  readonly kind: "superseded" | "conflict" | "added"
+  readonly kind: "superseded" | "conflict" | "added" | "deleted"
   readonly subject: string
   readonly memoryId: string
   readonly detail?: string

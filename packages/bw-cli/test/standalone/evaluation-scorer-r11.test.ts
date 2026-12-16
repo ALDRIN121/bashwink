@@ -19,6 +19,10 @@ async function loadScorer() {
       paired: { perTask: Array<{ bashwink: number; baseline: number; delta: number }> }
     }
     validateRuns: (tasks: unknown[], runs: unknown[]) => string[]
+    bootstrapPairedDeltaCI: (
+      perTask: unknown[],
+      options?: Record<string, unknown>,
+    ) => { mean: number; low: number; high: number; tasks: number } | null
   }
 }
 
@@ -89,4 +93,27 @@ test("R11: zero denominators report null, never NaN", async () => {
   assert.equal(report.agents["bashwink"]!["solvedOverEligible"], null)
   assert.equal(report.agents["bashwink"]!["tokensPerAcceptedFix"], null)
   assert.equal(report.paired.perTask[0]!.bashwink, 0)
+})
+
+test("R11: paired delta confidence interval is deterministic for a recorded seed and brackets the mean", async () => {
+  const { pilotTasks, scoreRuns, bootstrapPairedDeltaCI } = await loadScorer()
+  const task = pilotTasks()[0]!
+  const runs = pairedRuns(task)
+  const report = scoreRuns([task], runs)
+  const perTask = report.paired.perTask
+  const a = bootstrapPairedDeltaCI(perTask, { seed: 7, resamples: 200 })
+  const b = bootstrapPairedDeltaCI(perTask, { seed: 7, resamples: 200 })
+  assert.deepEqual(a, b)
+  assert.ok(a !== null)
+  if (a !== null) {
+    assert.ok(a.low <= a.mean + 1e-12 && a.mean <= a.high + 1e-12)
+    assert.equal(a.tasks, 1)
+  }
+  // Two-task corpus: resampling holds trials per task together.
+  const second = pilotTasks()[1]
+  if (second !== undefined) {
+    const two = scoreRuns([task, second], [...runs, ...pairedRuns(second)])
+    const ci = bootstrapPairedDeltaCI(two.paired.perTask, { seed: 7, resamples: 100 })
+    assert.equal(ci?.tasks, 2)
+  }
 })

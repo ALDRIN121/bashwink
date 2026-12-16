@@ -83,3 +83,50 @@ export function governVerification(input: GovernorInput): GovernorDecision {
   }
   return { tier, allowsVerified, reasons }
 }
+
+/** R08: risk levels a reviewer row may carry. */
+export type RiskLevel = "low" | "medium" | "high"
+
+export interface ReviewRiskRow {
+  readonly reviewer: string
+  readonly risk: RiskLevel
+  readonly treeDigest: string
+}
+
+export interface AggregatedReview {
+  /** Highest risk among CURRENT rows — a weaker row can never upgrade this. */
+  readonly risk: RiskLevel
+  readonly consideredRows: number
+  readonly staleRows: readonly string[]
+  readonly dissent: readonly string[]
+}
+
+const RISK_ORDER: Record<RiskLevel, number> = { low: 0, medium: 1, high: 2 }
+
+/**
+ * R08: feed review rows into a single risk decision bound to the current
+ * tree. Rows recorded against a different tree are stale and rejected (they
+ * cannot count as evidence for this tree); disagreement is preserved as
+ * dissent instead of being averaged away, and a lower-risk row can never
+ * upgrade a higher-risk finding.
+ */
+export function aggregateReviewRows(
+  rows: readonly ReviewRiskRow[],
+  currentTreeDigest: string,
+): AggregatedReview {
+  const current = rows.filter((row) => row.treeDigest === currentTreeDigest)
+  const staleRows = rows
+    .filter((row) => row.treeDigest !== currentTreeDigest)
+    .map((row) => row.reviewer)
+  let risk: RiskLevel = "low"
+  for (const row of current) {
+    if (RISK_ORDER[row.risk] > RISK_ORDER[risk]) risk = row.risk
+  }
+  const dissent: string[] = []
+  for (const row of current) {
+    if (RISK_ORDER[row.risk] < RISK_ORDER[risk]) {
+      dissent.push(`${row.reviewer} assessed ${row.risk} below the effective ${risk} risk`)
+    }
+  }
+  return { risk, consideredRows: current.length, staleRows, dissent }
+}

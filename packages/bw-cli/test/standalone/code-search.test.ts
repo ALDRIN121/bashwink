@@ -174,3 +174,73 @@ test("T18: cursors are bound to request and tree identity", () => {
     ws.cleanup()
   }
 })
+
+test("R04: cancellation is lossless — partial matches return a cursor that resumes", () => {
+  const ws = workspace({ "a.txt": "needle 1\nneedle 2\nneedle 3\n" })
+  try {
+    const controller = new AbortController()
+    controller.abort()
+    const cancelled = searchWorkspaceCode(
+      ws.boundary,
+      { query: "needle", maxMatches: 50 },
+      undefined,
+      { signal: controller.signal },
+    )
+    assert.equal(cancelled.ok, true)
+    assert.equal(cancelled.incomplete, "cancelled")
+    assert.equal(cancelled.matches?.length ?? 0, 0)
+    assert.ok(cancelled.cursor, "cancelled search must return a resume cursor")
+    // Resume with no cancellation: nothing was skipped.
+    const resumed = searchWorkspaceCode(ws.boundary, {
+      query: "needle",
+      maxMatches: 50,
+      cursor: cancelled.cursor,
+    })
+    assert.deepEqual(
+      (resumed.matches ?? []).map((m) => m.line),
+      [1, 2, 3],
+    )
+  } finally {
+    ws.cleanup()
+  }
+})
+
+test("R04: binary inputs are charged against the byte budget and reported as skipped", () => {
+  const ws = workspace({
+    "a.bin": Buffer.from([0, 1, 2, 3, 0, 0, 0, 0]),
+    "b.txt": "needle here\n",
+  })
+  try {
+    // Budget fits the binary file's bytes: the text file after it is NOT
+    // reachable — binary data counts, so it cannot be free work.
+    const squeezed = searchWorkspaceCode(
+      ws.boundary,
+      { query: "needle", maxMatches: 50 },
+      undefined,
+      { limits: { maxReadBytesTotal: 8 } },
+    )
+    assert.equal(squeezed.ok, true)
+    assert.equal(squeezed.matches?.length ?? 0, 0, "binary cost must consume the budget")
+    assert.match(squeezed.incomplete ?? "", /byte budget/)
+    assert.ok((squeezed.skipped ?? []).some((s) => /a\.bin \(binary\)/.test(s)))
+    assert.match(squeezed.output, /skipped: /)
+  } finally {
+    ws.cleanup()
+  }
+})
+
+test("R04: unreadable/oversized inputs are reported, not silently dropped", () => {
+  const ws = workspace({ "big.txt": "x".repeat(64), "ok.txt": "needle\n" })
+  try {
+    const r = searchWorkspaceCode(ws.boundary, { query: "needle", maxMatches: 50 }, undefined, {
+      limits: { maxFileBytes: 16 },
+    })
+    assert.deepEqual(
+      (r.matches ?? []).map((m) => m.path),
+      ["ok.txt"],
+    )
+    assert.ok((r.skipped ?? []).some((s) => /big\.txt \(over per-file size limit\)/.test(s)))
+  } finally {
+    ws.cleanup()
+  }
+})

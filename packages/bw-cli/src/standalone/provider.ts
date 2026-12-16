@@ -933,6 +933,14 @@ async function parseAnthropicSSE(
   }
 }
 
+/** R06: models whose Chat Completions endpoint requires the newer
+ * output-limit field. Matched on the bare model id (provider prefixes like
+ * `openai/o4-mini` still resolve). Unknown models keep the legacy field. */
+export function modelUsesMaxCompletionTokens(model: string): boolean {
+  const bare = model.split("/").pop()?.trim().toLowerCase() ?? ""
+  return /^o[134](?:-|$)/.test(bare) || bare === "gpt-5" || bare.startsWith("gpt-5-")
+}
+
 export async function complete(req: CompleteRequest): Promise<ProviderCompletion> {
   const protocol: WireProtocol = req.config.wireProtocol ?? "openai-chat"
   const endpoint = buildEndpointURL(req.config.baseURL, protocol)
@@ -987,7 +995,13 @@ export async function complete(req: CompleteRequest): Promise<ProviderCompletion
           model: req.config.model,
           messages: toWireMessages(req.messages),
           ...(req.tools.length > 0 ? { tools: toWireTools(req.tools) } : {}),
-          ...(req.maxOutputTokens !== undefined ? { max_tokens: req.maxOutputTokens } : {}),
+          // R06: o-series Chat Completions models reject `max_tokens`;
+          // they take `max_completion_tokens`. Anthropic keeps `max_tokens`.
+          ...(req.maxOutputTokens !== undefined
+            ? modelUsesMaxCompletionTokens(req.config.model)
+              ? { max_completion_tokens: req.maxOutputTokens }
+              : { max_tokens: req.maxOutputTokens }
+            : {}),
           ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
           stream: wantStream,
         })

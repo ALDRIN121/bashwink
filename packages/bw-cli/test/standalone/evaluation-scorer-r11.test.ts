@@ -1,0 +1,92 @@
+import assert from "node:assert/strict"
+import path from "node:path"
+import test from "node:test"
+
+const ROOT = path.resolve(import.meta.dirname, "../../../..")
+const SCRIPT = path.join(ROOT, "scripts/standalone/evaluate.mjs")
+
+// R11/C12: scorer unit checks run the real evaluate.mjs module in-process
+// via a data-URL import (no type declarations exist for the .mjs script).
+async function loadScorer() {
+  const { pathToFileURL } = await import("node:url")
+  return (await import(pathToFileURL(SCRIPT).href)) as {
+    pilotTasks: () => Array<{ id: string; fixtureCommit: string }>
+    scoreRuns: (
+      tasks: unknown[],
+      runs: unknown[],
+    ) => {
+      agents: Record<string, Record<string, unknown>>
+      paired: { perTask: Array<{ bashwink: number; baseline: number; delta: number }> }
+    }
+    validateRuns: (tasks: unknown[], runs: unknown[]) => string[]
+  }
+}
+
+function pairedRuns(task: { id: string; fixtureCommit: string }) {
+  const runs: Array<Record<string, unknown>> = []
+  for (const agent of ["bashwink", "baseline"]) {
+    for (let trial = 1; trial <= 3; trial += 1) {
+      runs.push({
+        taskId: task.id,
+        fixtureCommit: task.fixtureCommit,
+        agent,
+        model: "mock-model",
+        trial,
+        solved: true,
+        attempted: true,
+        eligible: true,
+        tokens: 10,
+        wallTimeMs: 1,
+      })
+    }
+  }
+  return runs
+}
+
+test("R11/C12: an extra unpaired model is rejected, never pooled into a >100% rate", async () => {
+  const { pilotTasks, scoreRuns, validateRuns } = await loadScorer()
+  const task = pilotTasks()[0]!
+  const runs = pairedRuns(task)
+  assert.equal(scoreRuns([task], runs).paired.perTask[0]!.bashwink, 1)
+  const extra = [...runs, { ...runs[0], model: "second-model" }]
+  assert.throws(() => scoreRuns([task], extra), /unexpected model|unpaired|invalid/i)
+  assert.ok(validateRuns([task], extra).some((e: string) => /model/i.test(e)))
+})
+
+test("R11: missing and duplicate trials are rejected", async () => {
+  const { pilotTasks, validateRuns } = await loadScorer()
+  const task = pilotTasks()[0]!
+  const runs = pairedRuns(task)
+  assert.ok(validateRuns([task], runs.slice(1)).length > 0)
+  assert.ok(validateRuns([task], [...runs, runs[0]]).some((e: string) => /duplicate/i.test(e)))
+})
+
+test("R11: failure-inclusive token efficiency counts every attempt", async () => {
+  const { pilotTasks, scoreRuns } = await loadScorer()
+  const task = pilotTasks()[0]!
+  const runs = pairedRuns(task).map((r, i) => (i === 0 ? { ...r, solved: false } : r))
+  const report = scoreRuns([task], runs)
+  const bw = report.agents["bashwink"]!
+  // 3 attempts x 10 tokens over 2 accepted fixes = 15 (failures included).
+  assert.equal(bw["tokensPerAcceptedFix"], 15)
+  assert.equal(bw["solvedTokensPerAcceptedFix"], 10)
+  for (const key of ["solvedOverEligible", "solvedOverAttempted"]) {
+    const rate = bw[key] as number
+    assert.ok(rate !== null && rate >= 0 && rate <= 1, `${key}=${String(rate)}`)
+  }
+})
+
+test("R11: zero denominators report null, never NaN", async () => {
+  const { pilotTasks, scoreRuns } = await loadScorer()
+  const task = pilotTasks()[0]!
+  const runs = pairedRuns(task).map((r) => ({
+    ...r,
+    solved: false,
+    eligible: false,
+    attempted: false,
+  }))
+  const report = scoreRuns([task], runs)
+  assert.equal(report.agents["bashwink"]!["solvedOverEligible"], null)
+  assert.equal(report.agents["bashwink"]!["tokensPerAcceptedFix"], null)
+  assert.equal(report.paired.perTask[0]!.bashwink, 0)
+})

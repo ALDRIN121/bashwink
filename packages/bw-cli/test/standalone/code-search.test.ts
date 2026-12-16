@@ -7,7 +7,11 @@ import type { BoundaryContext } from "../../src/standalone/security.ts"
 import { searchWorkspaceCode } from "../../src/standalone/code-search.ts"
 import { BUILTIN_TOOL_DEFINITIONS } from "../../src/standalone/tools.ts"
 
-function workspace(files: Record<string, string | Buffer>): { root: string; boundary: BoundaryContext; cleanup: () => void } {
+function workspace(files: Record<string, string | Buffer>): {
+  root: string
+  boundary: BoundaryContext
+  cleanup: () => void
+} {
   const root = mkdtempSync(path.join(tmpdir(), "bw-search-"))
   for (const [rel, content] of Object.entries(files)) {
     const full = path.join(root, rel)
@@ -16,7 +20,12 @@ function workspace(files: Record<string, string | Buffer>): { root: string; boun
   }
   return {
     root,
-    boundary: { workspace: realpathSync(root), trusted: true, forbiddenWriteRoots: [], forbiddenReadRoots: [] },
+    boundary: {
+      workspace: realpathSync(root),
+      trusted: true,
+      forbiddenWriteRoots: [],
+      forbiddenReadRoots: [],
+    },
     cleanup: () => rmSync(root, { recursive: true, force: true }),
   }
 }
@@ -37,8 +46,16 @@ test("T18: literal matches report path, line, column and bounded excerpt in sort
     const result = searchWorkspaceCode(ws.boundary, { query: "needle" })
     assert.equal(result.ok, true)
     assert.equal(result.matches?.length, 3)
-    assert.deepEqual(result.matches?.map((m) => m.path), ["a.ts", "b.ts", "sub/c.md"])
-    assert.deepEqual(result.matches?.[0], { path: "a.ts", line: 1, column: 1, excerpt: "needle at line one" })
+    assert.deepEqual(
+      result.matches?.map((m) => m.path),
+      ["a.ts", "b.ts", "sub/c.md"],
+    )
+    assert.deepEqual(result.matches?.[0], {
+      path: "a.ts",
+      line: 1,
+      column: 1,
+      excerpt: "needle at line one",
+    })
     assert.equal(result.matches?.[1]?.line, 2)
     assert.match(result.output, /a\.ts:1:1/)
   } finally {
@@ -70,7 +87,10 @@ test("T18: include filters narrow files and binary files are skipped", () => {
   try {
     const result = searchWorkspaceCode(ws.boundary, { query: "needle", include: [".ts"] })
     assert.equal(result.ok, true)
-    assert.deepEqual(result.matches?.map((m) => m.path), ["src/a.ts"])
+    assert.deepEqual(
+      result.matches?.map((m) => m.path),
+      ["src/a.ts"],
+    )
   } finally {
     ws.cleanup()
   }
@@ -88,12 +108,39 @@ test("T18: cursor continues after the match limit with an incomplete reason", ()
     assert.equal(first.matches?.length, 1)
     assert.equal(first.matches?.[0]?.path, "a.ts")
     assert.match(first.incomplete ?? "", /match limit/)
-    assert.match(first.cursor ?? "", /^v1:[0-9a-f]{16}:1:[0-9a-f]{12}$/)
-    assert.match(first.output, /cursor: v1:/)
-    const second = searchWorkspaceCode(ws.boundary, { query: "needle", maxMatches: 1, cursor: first.cursor })
+    // R04/C06: v2 cursor resumes at (file 0, next unread line 1).
+    assert.match(first.cursor ?? "", /^v2:[0-9a-f]{16}:0:1:[0-9a-f]{12}$/)
+    assert.match(first.output, /cursor: v2:/)
+    const second = searchWorkspaceCode(ws.boundary, {
+      query: "needle",
+      maxMatches: 1,
+      cursor: first.cursor,
+    })
     assert.equal(second.matches?.[0]?.path, "b.ts")
     const badCursor = searchWorkspaceCode(ws.boundary, { query: "needle", cursor: "bogus" })
     assert.equal(badCursor.ok, false)
+  } finally {
+    ws.cleanup()
+  }
+})
+
+test("R04/C06: pagination resumes within a single file without losing matches", () => {
+  const ws = workspace({ "a.txt": "needle one\nneedle two\nneedle three\n" })
+  try {
+    const seen: string[] = []
+    let cursor: string | undefined
+    for (let page = 0; page < 6; page += 1) {
+      const r = searchWorkspaceCode(ws.boundary, {
+        query: "needle",
+        maxMatches: 1,
+        ...(cursor !== undefined ? { cursor } : {}),
+      })
+      assert.equal(r.ok, true)
+      seen.push(...(r.matches ?? []).map((m) => `${m.path}#${m.line}`))
+      cursor = r.cursor
+      if (cursor === undefined) break
+    }
+    assert.deepEqual(seen, ["a.txt#1", "a.txt#2", "a.txt#3"])
   } finally {
     ws.cleanup()
   }

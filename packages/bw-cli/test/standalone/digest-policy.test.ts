@@ -4,7 +4,10 @@ import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync 
 import { tmpdir } from "node:os"
 import path from "node:path"
 import test from "node:test"
-import { DIGEST_POLICIES, captureWorkspaceTreeDigest } from "../../src/standalone/workspace-digest.ts"
+import {
+  DIGEST_POLICIES,
+  captureWorkspaceTreeDigest,
+} from "../../src/standalone/workspace-digest.ts"
 
 test("T08: scan policies carry ids and the large profile covers a 256 MiB tree", () => {
   assert.equal(DIGEST_POLICIES.fast.id, "fast-v1")
@@ -88,7 +91,6 @@ test("T08: non-Git folders hash cleanly and refusals are explicit", () => {
   }
 })
 
-
 test("T08: enumeration reports the lexicographically first problem deterministically", () => {
   const root = mkdtempSync(path.join(tmpdir(), "bw-digest-policy-"))
   try {
@@ -103,7 +105,6 @@ test("T08: enumeration reports the lexicographically first problem deterministic
   }
 })
 
-
 test("T08: files larger than the read chunk hash identically to one-pass hashing", () => {
   const root = mkdtempSync(path.join(tmpdir(), "bw-digest-policy-"))
   try {
@@ -113,7 +114,17 @@ test("T08: files larger than the read chunk hash identically to one-pass hashing
     assert.equal(typeof digest, "string")
     const entries = [["big.bin", createHash("sha256").update(data).digest("hex")]]
     const expected = createHash("sha256")
-      .update(JSON.stringify({ policy: { id: "fast-v1", maxFiles: 20000, maxBytes: 64 * 1024 * 1024, maxElapsedMs: 5000 }, entries }))
+      .update(
+        JSON.stringify({
+          policy: {
+            id: "fast-v1",
+            maxFiles: 20000,
+            maxBytes: 64 * 1024 * 1024,
+            maxElapsedMs: 5000,
+          },
+          entries,
+        }),
+      )
       .digest("hex")
     assert.equal(digest, expected)
   } finally {

@@ -24,6 +24,7 @@ import {
   renderStatusReport,
   reviewShortcutHint,
   runInteractiveSetup,
+  commitDestinationDraft,
   runModelPicker,
   type TerminalIO,
 } from "../../src/standalone/terminal.ts"
@@ -564,6 +565,17 @@ test("TUI-05: /model switches only the model and keeps endpoint + credentials", 
     const scripted = scriptedIO(["2"])
     const res = await runModelPicker(scripted.io, dir, {}, existing)
     assert.equal(res.status, "saved")
+    // R02/C07: the pick is staged, not persisted, until the caller commits
+    // after destination consent. Disk still holds the previous profile.
+    assert.equal(res.draft !== undefined, true, "picker must return a staged draft")
+    assert.equal(
+      loadStandaloneConfig(dir).status === "ok" &&
+        (loadStandaloneConfig(dir) as { config?: StandaloneConfig }).config?.model ===
+          existing.model,
+      true,
+      "staged pick must not reach disk before commit",
+    )
+    if (res.draft !== undefined) commitDestinationDraft(dir, res.draft)
     const loaded = loadStandaloneConfig(dir)
     assert.equal(loaded.status, "ok")
     if (loaded.status !== "ok") return
@@ -596,6 +608,8 @@ test("model discovery saves the selected model's context window", async () => {
       })) as unknown as typeof fetch
     const result = await runModelPicker(scripted.io, dir, {}, existing, { fetchImpl })
     assert.equal(result.status, "saved")
+    // R02: commit the staged draft before reading the persisted profile.
+    if (result.draft !== undefined) commitDestinationDraft(dir, result.draft)
     const loaded = loadStandaloneConfig(dir)
     assert.equal(loaded.status, "ok")
     if (loaded.status === "ok") assert.equal(loaded.config.contextWindow, 26000)

@@ -120,8 +120,8 @@ export function createMemoryContextProvider(
       const eligible = retrievableMemories(parsed.store, identity).filter((memory) =>
         memorySourceFresh(workspace, memory),
       )
-      const keyword = searchMemories(parsed.store.memories, identity, prompt, 5, eligible).filter((memory) =>
-        memorySourceFresh(workspace, memory),
+      const keyword = searchMemories(parsed.store.memories, identity, prompt, 5, eligible).filter(
+        (memory) => memorySourceFresh(workspace, memory),
       )
       let semantic: readonly MemoryRecord[] = []
       try {
@@ -129,6 +129,25 @@ export function createMemoryContextProvider(
       } catch {
         // Keep keyword recall available if local inference cannot start.
       }
+      // R03/C09: ranking is async — the store may have changed underneath it
+      // (withdrawal, edit, expiry). Re-read and intersect by id+revision:
+      // a note deleted or changed during ranking is suppressed, and the
+      // latest eligible revision wins. Keyword results get the same gate.
+      const reparsed = readMemoryStore(memoryStorePath(dataDir))
+      if (reparsed.ok) {
+        const currentEligible = retrievableMemories(reparsed.store, identity).filter((memory) =>
+          memorySourceFresh(workspace, memory),
+        )
+        const currentById = new Map(currentEligible.map((m) => [m.id, m]))
+        semantic = semantic.flatMap((memory) => {
+          const current = currentById.get(memory.id)
+          return current === undefined || current.updatedAt !== memory.updatedAt ? [] : [current]
+        })
+      } else {
+        semantic = []
+      }
+      // R03/C09: keyword recall was computed against the pre-rank snapshot
+      // too — gate BOTH sources against the re-read store below.
       const combined: MemoryRecord[] = []
       for (let index = 0; index < Math.max(keyword.length, semantic.length); index += 1) {
         for (const memory of [keyword[index], semantic[index]]) {
@@ -142,7 +161,24 @@ export function createMemoryContextProvider(
         }
         if (combined.length >= 5) break
       }
-      return combined.slice(0, 5).map((memory) => ({
+      // Final gate: intersect with the store as it stands NOW (after the
+      // async ranker returned). Deleted/revoked/changed ids are suppressed
+      // and replaced by their latest eligible revision.
+      const finalParsed = readMemoryStore(memoryStorePath(dataDir))
+      const finalCombined: MemoryRecord[] = []
+      if (finalParsed.ok) {
+        const nowEligible = retrievableMemories(finalParsed.store, identity).filter((memory) =>
+          memorySourceFresh(workspace, memory),
+        )
+        const nowById = new Map(nowEligible.map((m) => [m.id, m]))
+        for (const memory of combined) {
+          const current = nowById.get(memory.id)
+          if (current !== undefined && current.updatedAt === memory.updatedAt) {
+            finalCombined.push(current)
+          }
+        }
+      }
+      return finalCombined.slice(0, 5).map((memory) => ({
         workspace,
         source: `Memory Engine · project memory ${memory.id} (updated ${memory.updatedAt}, branch ${memory.provenance.branch ?? "unknown"})`,
         content: memory.content.slice(0, 4000),

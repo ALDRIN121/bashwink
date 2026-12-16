@@ -75,11 +75,7 @@ function tokenTailHeld(text: string): number {
 }
 
 /** Render the safe tail of a cumulative streamed response for preview. */
-export function renderStreamingPreview(
-  text: string,
-  activeSecret?: string,
-  window = 160,
-): string {
+export function renderStreamingPreview(text: string, activeSecret?: string, window = 160): string {
   let hold = tokenTailHeld(text)
   // Active literal secret: withhold the longest suffix that could still grow
   // into the secret; once the full secret exists sanitizeSecretText redacts it.

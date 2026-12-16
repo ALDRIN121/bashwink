@@ -37,8 +37,20 @@ function fixture() {
     options: Record<string, unknown> = {},
   ) =>
     runTask(
-      { workspace, prompt: "Check whether all tests pass.", trusted: true, config, permissionMode: "manual", ...options } as never,
-      { paths: resolved, env: { HOME: home, PATH: process.env.PATH }, confirmAction: async () => false, completeImpl } as never,
+      {
+        workspace,
+        prompt: "Check whether all tests pass.",
+        trusted: true,
+        config,
+        permissionMode: "manual",
+        ...options,
+      } as never,
+      {
+        paths: resolved,
+        env: { HOME: home, PATH: process.env.PATH },
+        confirmAction: async () => false,
+        completeImpl,
+      } as never,
     )
   return { run, workspace, cleanup: () => rmSync(dir, { recursive: true, force: true }) }
 }
@@ -51,7 +63,9 @@ test("T04: contradictory partial usage never undercharges the known components (
         ...(req as Record<string, unknown>),
         fetchImpl: async () =>
           Response.json({
-            choices: [{ message: { role: "assistant", content: "Hello world" }, finish_reason: "stop" }],
+            choices: [
+              { message: { role: "assistant", content: "Hello world" }, finish_reason: "stop" },
+            ],
             usage: { prompt_tokens: 55, total_tokens: 1 },
           }),
       } as never),
@@ -96,10 +110,13 @@ test("T04: complete usage is charged exactly once from the reported counters", a
 test("T04: corrected usage crossing the limit stops before the next call", async () => {
   const f = fixture()
   try {
-    const r = await f.run(async () => ({
-      ...textReply("Done"),
-      usage: { inputTokens: 100000, outputTokens: 0, totalTokens: 100000 },
-    }), { budgets: { maxTotalTokens: 10000 } } as never)
+    const r = await f.run(
+      async () => ({
+        ...textReply("Done"),
+        usage: { inputTokens: 100000, outputTokens: 0, totalTokens: 100000 },
+      }),
+      { budgets: { maxTotalTokens: 10000 } } as never,
+    )
     assert.equal(r.outcome, "budget_stopped")
     assert.equal(r.requests, 1)
   } finally {

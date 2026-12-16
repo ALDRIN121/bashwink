@@ -51,10 +51,10 @@ const SPEC_FAIL = [
   "﹣ skipped here (0.05ms) # SKIP",
   "✔ passes here (0.38ms)",
   "",
-  "ℹ tests 6",
-  "ℹ suites 0",
+  "ℹ tests 5",
+  "ℹ suites 1",
   "ℹ pass 2",
-  "ℹ fail 3",
+  "ℹ fail 2",
   "ℹ cancelled 0",
   "ℹ skipped 1",
   "ℹ todo 0",
@@ -142,14 +142,16 @@ test("T01: spec case identities carry suite ancestry and exclude the container's
   assert.equal(output.reporter, "spec")
   assert.equal(output.complete, true)
   const ids = output.cases.map((c) => `${c.id}:${c.outcome}`).sort()
+  // R01/C05: Node counts leaves only; the suite closing row is a container
+  // marker, never a case, and consumes no sibling ordinal.
   assert.deepEqual(ids, [
     "fails here#1:fails here:fail",
-    "passes here#4:passes here:pass",
-    "skipped here#3:skipped here:skip",
+    "passes here#3:passes here:pass",
+    "skipped here#2:skipped here:skip",
     "suite outer#1:inner pass:pass",
     "suite outer#2:inner fail:fail",
-    "suite outer#2:suite outer:fail",
-  ])})
+  ])
+})
 
 test("T01: duplicate labels stay distinct by ordinal, never merged silently", () => {
   const duplicate = [
@@ -172,13 +174,12 @@ test("T01: duplicate labels stay distinct by ordinal, never merged silently", ()
 
 test("T01: verification-plan case identities read the spec reporter too", () => {
   assert.deepEqual(passingCaseIdentities(SPEC_FAIL), [
-    "passes here#4:passes here",
+    "passes here#3:passes here",
     "suite outer#1:inner pass",
   ])
   assert.deepEqual(caseIdentities(SPEC_FAIL, "fail"), [
     "fails here#1:fails here",
     "suite outer#2:inner fail",
-    "suite outer#2:suite outer",
   ])
 })
 

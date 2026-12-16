@@ -60,9 +60,11 @@ test("T14: other queued candidates are untouched by the upsert", () => {
   }
   const start = recordVerifiedFailure(emptyQueue(), other)
   const next = recordVerifiedFailure(start, observation(id, "run:1"))
-  assert.deepEqual(next.candidates.map((c) => c.id), ["keep-me", id])
+  assert.deepEqual(
+    next.candidates.map((c) => c.id),
+    ["keep-me", id],
+  )
 })
-
 
 const identity = resolveRepoScope({ root: "/ws", remote: "https://github.com/example/test" })
 const provenance: MemoryProvenance = {
@@ -87,15 +89,23 @@ function storeWithFailure(subject: string) {
 
 test("T14: a verified repair retires the same subject only in the same project", () => {
   let store = storeWithFailure("failure-check-1")
-  store = addMemory(storeWithFailure("failure-check-2"), verifiedFailureMemory({
-    scope: identity.key,
-    subject: "failure-check-1",
-    content: "fails",
-    checkDigest: DIGEST,
-    evidenceRef: "run:1",
-    provenance,
-  })).store
-  const result = retireVerifiedFailures(store, identity, "failure-check-1", "2026-12-16T01:00:00.000Z")
+  store = addMemory(
+    storeWithFailure("failure-check-2"),
+    verifiedFailureMemory({
+      scope: identity.key,
+      subject: "failure-check-1",
+      content: "fails",
+      checkDigest: DIGEST,
+      evidenceRef: "run:1",
+      provenance,
+    }),
+  ).store
+  const result = retireVerifiedFailures(
+    store,
+    identity,
+    "failure-check-1",
+    "2026-12-16T01:00:00.000Z",
+  )
   assert.equal(result.retired.length, 1)
   assert.equal(result.auditEvents.length, 1)
   assert.equal(result.auditEvents[0]?.kind, "superseded")
@@ -109,9 +119,17 @@ test("T14: a verified repair retires the same subject only in the same project",
 })
 
 test("T14: another project's failure advice is not retired", () => {
-  const otherIdentity = resolveRepoScope({ root: "/other", remote: "https://github.com/example/other" })
+  const otherIdentity = resolveRepoScope({
+    root: "/other",
+    remote: "https://github.com/example/other",
+  })
   const store = storeWithFailure("failure-check-1")
-  const result = retireVerifiedFailures(store, otherIdentity, "failure-check-1", "2026-12-16T01:00:00.000Z")
+  const result = retireVerifiedFailures(
+    store,
+    otherIdentity,
+    "failure-check-1",
+    "2026-12-16T01:00:00.000Z",
+  )
   assert.equal(result.retired.length, 0)
   assert.equal(result.store, store)
 })

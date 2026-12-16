@@ -260,7 +260,9 @@ export function runMemoryCommand(argv: readonly string[], deps: MemoryCliDeps): 
           return editCandidate(current, id, { content }, { projectKey: identity.key })
         })
       } catch (error) {
-        io.writeError(`bashwink memory: ${error instanceof Error ? error.message : String(error)}\n`)
+        io.writeError(
+          `bashwink memory: ${error instanceof Error ? error.message : String(error)}\n`,
+        )
         return 2
       }
       io.write(`Edited candidate ${id}.\n`)
@@ -306,7 +308,9 @@ export function runMemoryCommand(argv: readonly string[], deps: MemoryCliDeps): 
           return outcome.queue
         })
       } catch (error) {
-        io.writeError(`bashwink memory: ${error instanceof Error ? error.message : String(error)}\n`)
+        io.writeError(
+          `bashwink memory: ${error instanceof Error ? error.message : String(error)}\n`,
+        )
         return 2
       }
       if (!rejected) {

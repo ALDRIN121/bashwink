@@ -42,20 +42,47 @@ export interface CodeSearchResult {
   readonly incomplete?: string
 }
 
-function parseCursor(
-  raw: unknown,
-): { index: number; treeId: string; requestId: string } | { error: string } {
-  if (raw === undefined || raw === "") return { index: 0, treeId: "", requestId: "" }
+interface ParsedCursor {
+  readonly fileIndex: number
+  /** 0-based next unread line within files[fileIndex]; 0 = file start. */
+  readonly lineIndex: number
+  readonly treeId: string
+  readonly requestId: string
+}
+
+function parseCursor(raw: unknown): ParsedCursor | { error: string } {
+  if (raw === undefined || raw === "") {
+    return { fileIndex: 0, lineIndex: 0, treeId: "", requestId: "" }
+  }
   if (typeof raw !== "string") {
-    return { error: "cursor must be an opaque continuation value from a previous search_code result" }
+    return {
+      error: "cursor must be an opaque continuation value from a previous search_code result",
+    }
   }
-  const match = /^v1:([0-9a-f]{16}):(\d+):([0-9a-f]{12})$/.exec(raw)
-  if (match === null) {
-    return { error: "cursor must be an opaque continuation value from a previous search_code result" }
+  // R04/C06 v2: resume at (file, next unread line) so a page break inside
+  // one file never drops its remaining matches. v1 cursors (file only) are
+  // refused explicitly — restart the search.
+  const v2 = /^v2:([0-9a-f]{16}):(\d+):(\d+):([0-9a-f]{12})$/.exec(raw)
+  if (v2 !== null) {
+    const fileIndex = Number(v2[2])
+    const lineIndex = Number(v2[3])
+    if (
+      !Number.isSafeInteger(fileIndex) ||
+      fileIndex < 0 ||
+      !Number.isSafeInteger(lineIndex) ||
+      lineIndex < 0
+    ) {
+      return { error: "cursor offset is invalid" }
+    }
+    return { fileIndex, lineIndex, treeId: v2[1]!, requestId: v2[4]! }
   }
-  const index = Number(match[2])
-  if (!Number.isSafeInteger(index) || index < 0) return { error: "cursor offset is invalid" }
-  return { index, treeId: match[1]!, requestId: match[3]! }
+  if (raw.startsWith("v1:")) {
+    return {
+      error:
+        "cursor is from an older search format (v1) that cannot resume within a file; restart the search",
+    }
+  }
+  return { error: "cursor must be an opaque continuation value from a previous search_code result" }
 }
 
 function excerptOf(line: string, column: number, queryLength: number, maxChars: number): string {
@@ -85,7 +112,10 @@ export function searchWorkspaceCode(
   }
   const rootCheck = checkWorkspaceReadPath(boundary, rootRaw)
   if (!rootCheck.allow) {
-    return { ok: false, output: `search_code: ${rootCheck.reason ?? "root is outside the workspace"}` }
+    return {
+      ok: false,
+      output: `search_code: ${rootCheck.reason ?? "root is outside the workspace"}`,
+    }
   }
   const rootAbs = rootCheck.resolvedPath ?? path.resolve(boundary.workspace, rootRaw)
   try {
@@ -102,7 +132,10 @@ export function searchWorkspaceCode(
       !Array.isArray(includeRaw) ||
       includeRaw.some((entry) => typeof entry !== "string" || entry.trim() === "")
     ) {
-      return { ok: false, output: "search_code: 'include' must be an array of non-empty path substrings." }
+      return {
+        ok: false,
+        output: "search_code: 'include' must be an array of non-empty path substrings.",
+      }
     }
     include = includeRaw as readonly string[]
   }
@@ -115,7 +148,10 @@ export function searchWorkspaceCode(
       maxMatchesInput < 1 ||
       maxMatchesInput > 200
     ) {
-      return { ok: false, output: "search_code: 'maxMatches' must be an integer between 1 and 200." }
+      return {
+        ok: false,
+        output: "search_code: 'maxMatches' must be an integer between 1 and 200.",
+      }
     }
     maxMatches = maxMatchesInput
   }
@@ -155,11 +191,12 @@ export function searchWorkspaceCode(
     treeHasher.update(rel + "\u0000" + stamp + "\n")
   }
   const treeId = treeHasher.digest("hex").slice(0, 16)
-  if (cursor.index > 0) {
+  if (cursor.fileIndex > 0 || cursor.lineIndex > 0) {
     if (cursor.treeId !== treeId) {
       return {
         ok: false,
-        output: "search_code: cursor is stale because the workspace tree changed; restart the search.",
+        output:
+          "search_code: cursor is stale because the workspace tree changed; restart the search.",
       }
     }
     if (cursor.requestId !== requestId) {
@@ -175,9 +212,12 @@ export function searchWorkspaceCode(
   let resultBytes = 0
   let scannedBytes = 0
   let scannedFiles = 0
+  // R04/C06: resume point is (file, next unread line). stoppedAt/stoppedLine
+  // describe the next unread position; every stop guarantees progress.
   let stoppedAt: number | undefined
+  let stoppedLine = 0
 
-  for (let index = cursor.index; index < paths.length; index += 1) {
+  for (let index = cursor.fileIndex; index < paths.length; index += 1) {
     if (Date.now() > deadline) {
       incomplete = "time limit reached while scanning"
       stoppedAt = index
@@ -190,7 +230,15 @@ export function searchWorkspaceCode(
     }
     const rel = paths[index]!
     if (include !== undefined && !include.some((filter) => rel.includes(filter))) continue
-    const abs = path.join(boundary.workspace, rel)
+    // R04: same canonical per-file read policy as read_file, immediately
+    // before opening — a validated start dir + ignore rules never substitute
+    // for a per-file authorization decision (symlink escapes, protected roots).
+    const fileCheck = checkWorkspaceReadPath(boundary, rel)
+    if (!fileCheck.allow) {
+      incomplete ??= `read policy skipped: ${rel} (${fileCheck.reason ?? "denied"})`
+      continue
+    }
+    const abs = fileCheck.resolvedPath ?? path.join(boundary.workspace, rel)
     let content: string
     try {
       const stat = statSync(abs)
@@ -214,7 +262,8 @@ export function searchWorkspaceCode(
     }
     const lines = content.split("\n")
     let matchedHere = false
-    for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
+    const startLine = index === cursor.fileIndex ? cursor.lineIndex : 0
+    for (let lineIndex = startLine; lineIndex < lines.length; lineIndex += 1) {
       const rawLine = lines[lineIndex]!.replace(/\r$/, "")
       const offset = rawLine.indexOf(query)
       if (offset < 0) continue
@@ -228,14 +277,18 @@ export function searchWorkspaceCode(
       const rendered = `${match.path}:${match.line}:${match.column}: ${match.excerpt}`
       if (resultBytes + Buffer.byteLength(rendered) + 1 > CODE_SEARCH_LIMITS.maxResultBytes) {
         incomplete = "result byte limit reached"
-        stoppedAt = index + 1 < paths.length ? index + 1 : undefined
+        // Resume AT this (unemitted) match — never skip to the next file.
+        stoppedAt = index
+        stoppedLine = lineIndex
         break
       }
       matches.push(match)
       resultBytes += Buffer.byteLength(rendered) + 1
       if (matches.length >= maxMatches) {
         incomplete = "match limit reached"
-        stoppedAt = index + 1 < paths.length ? index + 1 : undefined
+        // Resume at the FOLLOWING line in the same file.
+        stoppedAt = index
+        stoppedLine = lineIndex + 1
         break
       }
     }
@@ -248,9 +301,10 @@ export function searchWorkspaceCode(
   const header = `search_code: ${matches.length} match(es) for literal ${JSON.stringify(query)}`
   const footer: string[] = []
   if (incomplete !== undefined) footer.push(`incomplete: ${incomplete}`)
+  const hasMore = stoppedAt !== undefined && (stoppedAt < paths.length - 1 || stoppedLine > 0)
   const nextCursor =
-    stoppedAt !== undefined && stoppedAt < paths.length
-      ? `v1:${treeId}:${stoppedAt}:${requestId}`
+    hasMore && stoppedAt !== undefined
+      ? `v2:${treeId}:${stoppedAt}:${stoppedLine}:${requestId}`
       : undefined
   if (nextCursor !== undefined) footer.push(`cursor: ${nextCursor}`)
   if (matches.length === 0 && incomplete === undefined) footer.push("no matches")

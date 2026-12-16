@@ -15,7 +15,11 @@ import {
 import { validateContract, type TaskContract } from "../contract.ts"
 import { governVerification } from "./verification-governor.ts"
 import { observedResultsAffirmPass } from "./test-results.ts"
-import { evaluateClaims, TEST_PASS_CLAIM_PATTERN, validateClaimEvaluations } from "./claim-evaluator.ts"
+import {
+  evaluateClaims,
+  TEST_PASS_CLAIM_PATTERN,
+  validateClaimEvaluations,
+} from "./claim-evaluator.ts"
 import type {
   ClaimStatus,
   CommandOutcomeRecord,
@@ -239,6 +243,10 @@ export interface BuildProofPackInput {
   readonly prompt?: string
   readonly independentEvidence?: boolean
   readonly userConfirmed?: boolean
+  /** R01: requested test files frozen from the prompt/contract before execution. */
+  readonly requestedTestFiles?: readonly string[]
+  /** R01: required case identities from the approved check plan. */
+  readonly requiredCaseIds?: readonly string[]
 }
 
 const TREE_DIGEST_PATTERN = /^[a-f0-9]{64}$/
@@ -352,6 +360,16 @@ export function buildProofPack(input: BuildProofPackInput): ProofPackManifest {
             observedSkipped: cmd.observedResults.skipped,
           }
         : {}),
+      // R01: seal exact argv and executed cases; coverage is derived from
+      // these, never by re-splitting the display command.
+      observedArgv: [cmd.command, ...cmd.args],
+      ...(cmd.observedCases !== undefined ? { observedCases: cmd.observedCases } : {}),
+      ...(cmd.observedPassingCases !== undefined
+        ? { observedPassingCases: cmd.observedPassingCases }
+        : {}),
+      ...(cmd.observedFailingCases !== undefined
+        ? { observedFailingCases: cmd.observedFailingCases }
+        : {}),
       ...(cmd.observedUnparsed === true ? { observedUnparsed: true } : {}),
     })
   }
@@ -367,7 +385,24 @@ export function buildProofPack(input: BuildProofPackInput): ProofPackManifest {
     return hasLaterFreshPass ? { ...chk, superseded: true } : chk
   })
 
-  const freshPassingChecks = checks.filter((c) => c.status === "passed" && !c.stale)
+  // R01: a passed test-kind check whose sealed summary does not affirm
+  // (skipped-only, filtered, incomplete) is not fresh passing evidence;
+  // counting it let `node --version` + paraphrase certify (C03).
+  const freshPassingChecks = checks.filter(
+    (c) =>
+      c.status === "passed" &&
+      !c.stale &&
+      !(
+        c.kind === "test" &&
+        (c.observedUnparsed === true ||
+          (c.observedPasses !== undefined &&
+            !observedResultsAffirmPass({
+              passes: c.observedPasses,
+              failures: c.observedFailures ?? 0,
+              skipped: c.observedSkipped ?? 0,
+            })))
+      ),
+  )
   const freshPassingTests = freshPassingChecks.filter((c) => c.kind === "test")
   const stalePassingChecks = checks.filter((c) => c.status === "passed" && c.stale)
   const unresolvedFailedChecks = checks.filter(
@@ -561,6 +596,10 @@ export function buildProofPack(input: BuildProofPackInput): ProofPackManifest {
     checks,
     changedFiles: input.changedFiles,
     changedTests: input.changedTests,
+    ...(input.requestedTestFiles !== undefined
+      ? { requestedTestFiles: input.requestedTestFiles }
+      : {}),
+    ...(input.requiredCaseIds !== undefined ? { requiredCaseIds: input.requiredCaseIds } : {}),
   })
   for (const reason of claimEvaluation.reasons) unverifiedReasons.push(reason)
 
@@ -616,7 +655,12 @@ export function buildProofPack(input: BuildProofPackInput): ProofPackManifest {
     checks,
     criteria,
     testIntegrity: input.testIntegrity,
-    ...(claimEvaluation.evaluations.length > 0 ? { claimEvaluations: claimEvaluation.evaluations } : {}),
+    ...(claimEvaluation.evaluations.length > 0
+      ? { claimEvaluations: claimEvaluation.evaluations }
+      : {}),
+    ...(input.requestedTestFiles !== undefined && input.requestedTestFiles.length > 0
+      ? { requestedTestFiles: input.requestedTestFiles }
+      : {}),
     verified: claimStatus === "verified",
     claimStatus,
     unverifiedReasons,
@@ -950,12 +994,18 @@ export function verifyProofPack(manifest: ProofPackManifest): {
     }
   }
   if (manifest.verified || manifest.claimStatus === "verified") {
-    for (const issue of validateClaimEvaluations(manifest.claimEvaluations ?? [], manifest.checks)) {
+    for (const issue of validateClaimEvaluations(
+      manifest.claimEvaluations ?? [],
+      manifest.checks,
+      manifest.requestedTestFiles,
+    )) {
       issues.push(issue)
     }
     for (const evaluation of manifest.claimEvaluations ?? []) {
       if (evaluation.required && evaluation.kind === "tests" && !evaluation.satisfied) {
-        issues.push(`ProofPack claims verified=true despite an unsatisfied ${evaluation.kind} claim (${evaluation.id}).`)
+        issues.push(
+          `ProofPack claims verified=true despite an unsatisfied ${evaluation.kind} claim (${evaluation.id}).`,
+        )
       }
     }
     if (!manifest.verified || manifest.claimStatus !== "verified") {

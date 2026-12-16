@@ -12,7 +12,12 @@ test("T23: mock evaluation validates scorer and repeated-task isolation offline"
   const report = JSON.parse(run.stdout) as {
     note: string
     tasks: number
-    paired: { wins: number; ties: number; losses: number; bootstrap: { resamples: number; tasks: number; observedMeanDelta: number; ci95: number[] } }
+    paired: {
+      wins: number
+      ties: number
+      losses: number
+      bootstrap: { resamples: number; tasks: number; observedMeanDelta: number; ci95: number[] }
+    }
     agents: Record<string, { runs: number; costUsd: unknown }>
   }
   assert.match(report.note, /offline mock harness validation only; not live evidence/)
@@ -26,8 +31,14 @@ test("T23: mock evaluation validates scorer and repeated-task isolation offline"
   const [low, high] = report.paired.bootstrap.ci95
   assert.equal(typeof low, "number")
   assert.equal(typeof high, "number")
-  assert.ok(low! <= report.paired.bootstrap.observedMeanDelta && report.paired.bootstrap.observedMeanDelta <= high!)
-  const second = spawnSync(process.execPath, [SCRIPT, "--mock"], { encoding: "utf8", timeout: 60_000 })
+  assert.ok(
+    low! <= report.paired.bootstrap.observedMeanDelta &&
+      report.paired.bootstrap.observedMeanDelta <= high!,
+  )
+  const second = spawnSync(process.execPath, [SCRIPT, "--mock"], {
+    encoding: "utf8",
+    timeout: 60_000,
+  })
   assert.equal(second.status, 0, second.stderr)
   assert.equal(second.stdout, run.stdout, "mock bootstrap output must be deterministic")
   assert.match(run.stderr, /scorer and isolation checks passed/)

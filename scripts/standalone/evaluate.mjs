@@ -55,7 +55,15 @@ function percentile(values, p) {
   return sorted[Math.max(0, Math.min(sorted.length - 1, rank))];
 }
 
-/** Validate paired trial structure and repeated-task isolation invariants. */
+/** The frozen mock-pilot manifest: exactly these models are declared. */
+export const PILOT_MODELS = ["mock-model"];
+
+/**
+ * R11/C12: validate against the EXACT expected tuple set
+ * (task x agent x declared-model x trial). Unknown models, duplicates,
+ * missing pairs and fixture drift are rejected before scoring — extra
+ * rows are never pooled into a rate.
+ */
 export function validateRuns(tasks, runs) {
   const errors = [];
   const taskById = new Map(tasks.map((t) => [t.id, t]));
@@ -70,6 +78,11 @@ export function validateRuns(tasks, runs) {
       errors.push(`task ${run.taskId}: fixture commit differs from task manifest (state not reset)`);
     }
     if (!AGENTS.includes(run.agent)) errors.push(`unknown agent: ${run.agent}`);
+    if (!PILOT_MODELS.includes(run.model)) {
+      errors.push(
+        `unexpected model '${run.model}' for task ${run.taskId}: unpaired model row rejected (declared: ${PILOT_MODELS.join(", ")})`,
+      );
+    }
     if (!Number.isInteger(run.trial) || run.trial < 1 || run.trial > TRIALS) {
       errors.push(`task ${run.taskId}: trial must be 1..${TRIALS}`);
     }
@@ -79,9 +92,11 @@ export function validateRuns(tasks, runs) {
   }
   for (const task of tasks) {
     for (const agent of AGENTS) {
-      for (let trial = 1; trial <= TRIALS; trial += 1) {
-        const key = `${task.id}|${agent}|mock-model|${trial}`;
-        if (!seen.has(key)) errors.push(`missing paired trial: ${key}`);
+      for (const model of PILOT_MODELS) {
+        for (let trial = 1; trial <= TRIALS; trial += 1) {
+          const key = `${task.id}|${agent}|${model}|${trial}`;
+          if (!seen.has(key)) errors.push(`missing paired trial: ${key}`);
+        }
       }
     }
   }
@@ -106,6 +121,10 @@ export function scoreRuns(tasks, runs) {
     const setupBlocked = own.filter((r) => r.setupBlocker);
     const times = solved.map((r) => r.wallTimeMs).filter(Number.isFinite);
     const tokens = solved.reduce((sum, r) => sum + (r.tokens ?? 0), 0);
+    // R11: failure-inclusive efficiency — every observed attempt's tokens
+    // over accepted fixes (retries/failures are real cost).
+    const allTokens = own.reduce((sum, r) => sum + (r.tokens ?? 0), 0);
+    const tokensUnknown = own.some((r) => typeof r.tokens !== "number");
     const costs = own.map((r) => r.costUsd);
     agents[agent] = {
       runs: own.length,
@@ -119,7 +138,10 @@ export function scoreRuns(tasks, runs) {
       wrongRefusalCount: wrongRefusals.length,
       interventions: own.reduce((sum, r) => sum + (r.interventions ?? 0), 0),
       reviewMinutes: own.reduce((sum, r) => sum + (r.reviewMinutes ?? 0), 0),
-      tokensPerAcceptedFix: solved.length === 0 ? null : tokens / solved.length,
+      tokensPerAcceptedFix:
+        solved.length === 0 || tokensUnknown ? null : allTokens / solved.length,
+      solvedTokensPerAcceptedFix: solved.length === 0 ? null : tokens / solved.length,
+      tokensUnknown,
       medianWallTimeMs: median(times),
       p95WallTimeMs: percentile(times, 95),
       retentionBytes: own.reduce((sum, r) => sum + (r.memoryRetainedBytes ?? 0), 0),
@@ -140,6 +162,13 @@ export function scoreRuns(tasks, runs) {
     const b = rate("baseline");
     return { taskId: task.id, bashwink: a, baseline: b, delta: a - b };
   });
+  for (const row of perTask) {
+    for (const v of [row.bashwink, row.baseline]) {
+      if (!Number.isFinite(v) || v < 0 || v > 1) {
+        throw new Error(`invalid evaluation runs: task solve rate ${v} outside [0,1] for ${row.taskId}`);
+      }
+    }
+  }
   const wins = perTask.filter((t) => t.delta > 0).length;
   const ties = perTask.filter((t) => t.delta === 0).length;
   const losses = perTask.filter((t) => t.delta < 0).length;

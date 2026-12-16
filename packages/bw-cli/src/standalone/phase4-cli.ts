@@ -36,7 +36,7 @@
  */
 
 import { spawnSync } from "node:child_process"
-import { createHash, randomBytes } from "node:crypto"
+import { createHash, randomBytes, randomUUID } from "node:crypto"
 import { constants as fsConstants } from "node:fs"
 import {
   accessSync,
@@ -2548,7 +2548,12 @@ async function handleTeamBudget(
   try {
     if (sub === "reserve") {
       const childId = readFlag(args, "--child")
-      const callId = readFlag(args, "--call") ?? `cli:${childId ?? "unknown"}:${Date.now()}`
+      // R09/C17: automatic identity is a fresh UUID per logical reservation
+      // (wall-clock ids collide for distinct same-millisecond calls and the
+      // ledger rightly refuses the replay). Explicit --call ids remain the
+      // idempotency key for transport retries.
+      const callId = readFlag(args, "--call") ?? `cli:${childId ?? "unknown"}:${randomUUID()}`
+
       if (!childId || !idSafeToken(childId)) {
         io.writeError(
           "usage: bashwink team budget --run <id> reserve --child <id> --requests <n> --tokens <n> [--cost <usd>] [--call <id>]\n",

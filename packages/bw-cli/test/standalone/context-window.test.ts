@@ -80,10 +80,15 @@ test("T03: boundary sizes 47, 48 and 49 keep the prompt and tool pairing", () =>
     messages.push(user(prompt), assistant("", ["cc"]), toolMessage("cc", "data"))
     const res = compactContextWindow(messages, estimate(messages) - 1, estimate)
     if (res) {
-      assert.ok(res.messages.some((m) => m.role === "user" && m.content === prompt), `lost>${total}`)
+      assert.ok(
+        res.messages.some((m) => m.role === "user" && m.content === prompt),
+        `lost>${total}`,
+      )
       const ids = new Set<string>()
-      for (const m of res.messages) if (m.role === "assistant") for (const c of m.toolCalls ?? []) ids.add(c.id)
-      for (const m of res.messages) if (m.role === "tool") assert.ok(ids.has(m.callId), `orphan at ${total}`)
+      for (const m of res.messages)
+        if (m.role === "assistant") for (const c of m.toolCalls ?? []) ids.add(c.id)
+      for (const m of res.messages)
+        if (m.role === "tool") assert.ok(ids.has(m.callId), `orphan at ${total}`)
     }
   }
 })
@@ -124,7 +129,10 @@ test("T03: a multi-call exchange is evicted atomically, never orphaned", () => {
   ]
   const res = compactContextWindow(messages, 1, estimate)
   assert.ok(res)
-  assert.deepEqual(res.messages.map((m) => m.role), ["system", "user"])
+  assert.deepEqual(
+    res.messages.map((m) => m.role),
+    ["system", "user"],
+  )
   assert.equal(res.messages[1]!.content, "active prompt")
 })
 
@@ -139,7 +147,11 @@ test("T03: a huge old tool output is shrunk with its label, not silently dropped
   ]
   const res = compactContextWindow(messages, estimate(messages) - 10, estimate)
   assert.ok(res)
-  assert.ok(res.messages.some((m) => m.role === "tool" && m.content.includes("compacted prior tool output")))
+  assert.ok(
+    res.messages.some(
+      (m) => m.role === "tool" && m.content.includes("compacted prior tool output"),
+    ),
+  )
   assert.ok(res.messages.some((m) => m.role === "user" && m.content === "current prompt"))
 })
 

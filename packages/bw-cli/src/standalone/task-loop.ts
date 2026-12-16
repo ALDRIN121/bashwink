@@ -37,7 +37,12 @@ import {
   verifyProofPack,
 } from "./proof.ts"
 import { captureWorkspaceTreeDigest } from "./workspace-digest.ts"
-import { isTestRunnerInvocation, parseObservedTestResults } from "./test-results.ts"
+import {
+  isTestRunnerInvocation,
+  parseObservedTestOutput,
+  parseObservedTestResults,
+} from "./test-results.ts"
+import { requestedTestFilesFromPrompt } from "./claim-evaluator.ts"
 import { compactContextWindow } from "./context-window.ts"
 import { HypothesisLedger, PersistentDebugLedger } from "./phase4-audit.ts"
 import { complete as defaultComplete, ProviderRequestError } from "./provider.ts"
@@ -101,8 +106,11 @@ import type { MemoryCandidate } from "./memory-candidates.ts"
 import {
   queuePath,
   recordVerifiedFailure,
+  retireQueuedVerifiedFailures,
+  stableCheckIdentity,
   updateQueue,
   verifiedFailureCandidateId,
+  verifiedFailureSubjectForIdentity,
   type QueuedCandidate,
 } from "./memory-review.ts"
 import type {
@@ -332,13 +340,31 @@ function gatedToolDefinitions(): readonly (typeof BUILTIN_TOOL_DEFINITIONS)[numb
   }) as typeof BUILTIN_TOOL_DEFINITIONS
 }
 
-function availableToolNames(permissionMode: PermissionMode, trusted: boolean): string[] {
-  const all = gatedToolDefinitions().map((d) => d.name)
+/**
+ * R04/C18: THE effective registry. Prompt text, wire schemas, input
+ * estimates and dispatch eligibility all derive from this single list, so
+ * advertised tools can never exceed granted authority. Read-only modes
+ * (`ask`, untrusted without unlock) expose only list/read/search.
+ */
+function effectiveToolDefinitions(
+  permissionMode: PermissionMode,
+  trusted: boolean,
+  canUnlockEdits = false,
+): readonly (typeof BUILTIN_TOOL_DEFINITIONS)[number][] {
+  const all = gatedToolDefinitions()
   if (permissionMode === "ask")
-    return all.filter((n) => n === "list_files" || n === "read_file" || n === "search_code")
-  if (!trusted)
-    return all.filter((n) => n === "list_files" || n === "read_file" || n === "search_code")
+    return all.filter(
+      (d) => d.name === "list_files" || d.name === "read_file" || d.name === "search_code",
+    )
+  if (!trusted && !canUnlockEdits)
+    return all.filter(
+      (d) => d.name === "list_files" || d.name === "read_file" || d.name === "search_code",
+    )
   return all
+}
+
+function availableToolNames(permissionMode: PermissionMode, trusted: boolean): string[] {
+  return effectiveToolDefinitions(permissionMode, trusted).map((d) => d.name)
 }
 
 function buildSystemPrompt(
@@ -723,6 +749,20 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
   const runId = newRunId()
   const trustNonce = randomBytes(8).toString("hex")
   const runStartedMs = Date.now()
+  // R01: freeze the requested test scope from the prompt (and contract
+  // criteria commands) BEFORE any tool use. Free text added later can
+  // narrow the public statement but can never widen this frozen scope.
+  const frozenRequestedTestFiles: readonly string[] = ((): readonly string[] => {
+    const fromPrompt = requestedTestFilesFromPrompt(input.prompt)
+    const fromContract: string[] = []
+    for (const criterion of input.contract?.criteria ?? []) {
+      if (criterion.command === undefined) continue
+      for (const f of requestedTestFilesFromPrompt(criterion.command)) {
+        if (!fromContract.includes(f)) fromContract.push(f)
+      }
+    }
+    return [...new Set([...fromPrompt, ...fromContract])]
+  })()
   const startedAt = new Date(runStartedMs).toISOString()
   const envBudgetResult = resolveEnvTaskBudgets(env)
   const budgets: TaskBudgets = {
@@ -834,6 +874,17 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
   let totalInput = 0
   let totalOutput = 0
   let totalTokens = 0
+  // R06: one settlement record per dispatched attempt. Charged amounts are
+  // settled exactly once here; reported and estimated stay separate so a
+  // contradictory provider total can never understate the charge.
+  const usageAttempts: Array<{
+    id: string
+    reported?: { inputTokens?: number; outputTokens?: number; totalTokens?: number }
+    estimated: { inputTokens: number; outputTokens: number }
+    chargedTotal: number
+    uncertain: boolean
+  }> = []
+  let usageAttemptSeq = 0
 
   let outcome: RunSummaryRecord["outcome"] = "completed"
   let stopReason: string | undefined
@@ -847,6 +898,7 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
       inputTokens: totalInput,
       outputTokens: totalOutput,
       totalTokens,
+      ...(usageAttempts.length > 0 ? { attempts: [...usageAttempts] } : {}),
     }
     const finalTreeDigest = input.contract
       ? captureWorkspaceTreeDigest(boundary.workspace).digest
@@ -854,6 +906,7 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
     let proofPack = buildProofPack({
       runId,
       prompt: input.prompt,
+      requestedTestFiles: frozenRequestedTestFiles,
       outcome,
       finalText,
       workspace: boundary.workspace,
@@ -938,9 +991,20 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
         (c) => c.status === "failed" && !c.stale && !c.superseded && c.outputDigest !== undefined,
       )
       if (failingCheck !== undefined && input.contract !== undefined) {
+        // R03/C08: identity from the check itself (argv + cases), never the
+        // run-local ordinal id that repeats every run (`cmd-1`).
+        const projectKeyForFailure = resolveProjectIdentity(boundary.workspace).key
+        const failingIdentity = stableCheckIdentity({
+          projectKey: projectKeyForFailure,
+          command: failingCheck.command ?? failingCheck.name,
+          argv: failingCheck.observedArgv,
+          caseIds: failingCheck.observedCases,
+          failingCaseIds: failingCheck.observedFailingCases,
+        })
+        const failureSubject = verifiedFailureSubjectForIdentity(failingIdentity)
         const candidate = verifiedFailureMemory({
           scope: boundary.workspace,
-          subject: `failure-${failingCheck.id}`,
+          subject: failureSubject,
           content: `Check '${failingCheck.command ?? failingCheck.name}' failed on the final tree (exit ${failingCheck.exitCode ?? "n/a"})`,
           checkDigest: failingCheck.outputDigest!,
           evidenceRef: `run:${runId}`,
@@ -993,41 +1057,61 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
     // verified-failure advice for that same check in this project — queued
     // candidates and committed records — while unrelated subjects/projects stay.
     try {
-      const passingCheck = proofPack.checks.find(
-        (c) => c.status === "passed" && !c.stale && !c.superseded,
+      // R03/C08: a repair retires only its OWN failure. Qualifying repairs are
+      // fresh, complete, affirming TEST passes (never `node --version`,
+      // exploratory or unverified commands) whose stable identity matches.
+      const repairChecks = proofPack.checks.filter(
+        (c) =>
+          c.status === "passed" &&
+          c.kind === "test" &&
+          !c.stale &&
+          !c.superseded &&
+          c.observedUnparsed !== true &&
+          (c.observedPasses ?? 0) > 0 &&
+          (c.observedFailures ?? 0) === 0,
       )
-      if (passingCheck !== undefined && input.contract !== undefined) {
+      if (repairChecks.length > 0 && input.contract !== undefined) {
         const identity = resolveProjectIdentity(boundary.workspace)
-        const subject = `failure-${passingCheck.id}`
         const qFile = queuePath(deps.paths.data)
-        updateQueue(qFile, (existing) => ({
-          version: existing.version,
-          candidates: existing.candidates.filter(
-            (c) =>
-              !(
-                c.kind === "verified-failure" &&
-                c.projectKey === identity.key &&
-                c.subject === subject
-              ),
-          ),
-        }))
+        for (const passingCheck of repairChecks) {
+          const repairIdentity = stableCheckIdentity({
+            projectKey: identity.key,
+            command: passingCheck.command ?? passingCheck.name,
+            argv: passingCheck.observedArgv,
+            caseIds: passingCheck.observedCases,
+            failingCaseIds: passingCheck.observedFailingCases,
+          })
+          updateQueue(qFile, (existing) =>
+            retireQueuedVerifiedFailures(existing, identity.key, repairIdentity),
+          )
+        }
         const storeFile = memoryStorePath(deps.paths.data)
         if (existsSync(storeFile)) {
           const loaded = readMemoryStore(storeFile)
           if (loaded.ok) {
-            const retired = retireVerifiedFailures(
-              loaded.store,
-              identity,
-              subject,
-              new Date().toISOString(),
-            )
-            if (retired.retired.length > 0) {
-              writeMemoryStore(storeFile, retired.store)
-              appendFileSync(
-                path.join(deps.paths.data, "memory-audit.jsonl"),
-                retired.auditEvents.map((event) => JSON.stringify(event)).join("\n") + "\n",
-                { encoding: "utf8" },
+            for (const passingCheck of repairChecks) {
+              const repairIdentity = stableCheckIdentity({
+                projectKey: identity.key,
+                command: passingCheck.command ?? passingCheck.name,
+                argv: passingCheck.observedArgv,
+                caseIds: passingCheck.observedCases,
+                failingCaseIds: passingCheck.observedFailingCases,
+              })
+              const subject = verifiedFailureSubjectForIdentity(repairIdentity)
+              const retired = retireVerifiedFailures(
+                loaded.store,
+                identity,
+                subject,
+                new Date().toISOString(),
               )
+              if (retired.retired.length > 0) {
+                writeMemoryStore(storeFile, retired.store)
+                appendFileSync(
+                  path.join(deps.paths.data, "memory-audit.jsonl"),
+                  retired.auditEvents.map((event) => JSON.stringify(event)).join("\n") + "\n",
+                  { encoding: "utf8" },
+                )
+              }
             }
           }
         }
@@ -1287,6 +1371,8 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
     const estOutFallback = estimateTextTokens(`${completion.text}${estToolText}`)
     const estInFallback = estimateRequestInputTokens(requestMessages)
     const usageInvalid = usage?.usageInvalid === true
+    usageAttemptSeq += 1
+    const attemptId = `att-${usageAttemptSeq}`
     if (
       usage !== undefined &&
       !usageInvalid &&
@@ -1301,11 +1387,28 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
       totalInput += inTok
       totalOutput += outTok
       totalTokens += totTok
+      usageAttempts.push({
+        id: attemptId,
+        reported: {
+          ...(usage.inputTokens !== undefined ? { inputTokens: usage.inputTokens } : {}),
+          ...(usage.outputTokens !== undefined ? { outputTokens: usage.outputTokens } : {}),
+          ...(usage.totalTokens !== undefined ? { totalTokens: usage.totalTokens } : {}),
+        },
+        estimated: { inputTokens: estInFallback, outputTokens: estOutFallback },
+        chargedTotal: totTok,
+        uncertain: usageInvalid,
+      })
       return
     }
     totalInput += estInFallback
     totalOutput += estOutFallback
     totalTokens += estInFallback + estOutFallback
+    usageAttempts.push({
+      id: attemptId,
+      estimated: { inputTokens: estInFallback, outputTokens: estOutFallback },
+      chargedTotal: estInFallback + estOutFallback,
+      uncertain: true,
+    })
   }
 
   const priorHistory = (input.history ?? []).filter((msg) => msg.role !== "system")
@@ -1335,7 +1438,10 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
       content: buildCurrentSystemPrompt(),
     },
     ...priorHistory,
-    { role: "user", content: input.prompt },
+    // R05/C11: pin the true task by stable identity so compaction protects
+    // it ahead of any later system-generated user-role notice. Diagnosis
+    // retry reminders deliberately carry NO messageId (see below).
+    { role: "user", content: input.prompt, messageId: `task:${runId}` },
   ]
   const guardianCache = new Map<string, GuardianVerdict>()
 
@@ -1888,7 +1994,13 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
           completion = await completeFn({
             config: input.config,
             messages,
-            tools: gatedToolDefinitions(),
+            // R04/C18: wire schemas = the same effective registry the
+            // prompt advertises (re-evaluated each turn; dispatch still
+            // re-authorizes every action independently).
+            tools: effectiveToolDefinitions(
+              deps.getPermissionMode?.() ?? permissionMode,
+              boundary.trusted,
+            ),
             env,
             ...(deps.onEvent
               ? {
@@ -2908,10 +3020,25 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
           // Recheck: a recognized runner whose output has NO parseable summary (dot
           // reporter, truncation) records observedUnparsed — also non-affirmative.
           const isTestRunner = isTestRunnerInvocation(prep.prepared.command, prep.prepared.args)
+          // R01: parse the rich observation once; counts and case identities
+          // come from the same complete-summary verdict (no adapter drift).
+          const richParsed = succeeded && isTestRunner ? parseObservedTestOutput(run.output) : null
           const parsedResults =
-            succeeded && isTestRunner ? parseObservedTestResults(run.output) : null
+            richParsed !== null && richParsed.complete ? parseObservedTestResults(run.output) : null
           const observedResults = parsedResults
           const observedUnparsed = succeeded && isTestRunner && parsedResults === null
+          const observedCases =
+            richParsed !== null && richParsed.complete
+              ? richParsed.cases.map((c) => c.id)
+              : undefined
+          const observedPassingCases =
+            richParsed !== null && richParsed.complete
+              ? richParsed.cases.filter((c) => c.outcome === "pass").map((c) => c.id)
+              : undefined
+          const observedFailingCases =
+            richParsed !== null && richParsed.complete
+              ? richParsed.cases.filter((c) => c.outcome === "fail").map((c) => c.id)
+              : undefined
           const zeroTestsDetected =
             succeeded &&
             /(?:\b0\s+(?:tests?|specs?|suites?|examples?|files?)\b|\b(?:tests?|examples?|specs?)\s*[:=]?\s*0\b|\bno tests found\b|\bcollected\s+0\s+(?:tests?|items?)\b)/i.test(
@@ -2963,6 +3090,9 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
             ...(backendUncertain ? { executionUncertain: true } : {}),
             ...(zeroTestsDetected ? { zeroTestsDetected: true } : {}),
             ...(observedResults ? { observedResults } : {}),
+            ...(observedCases !== undefined ? { observedCases } : {}),
+            ...(observedPassingCases !== undefined ? { observedPassingCases } : {}),
+            ...(observedFailingCases !== undefined ? { observedFailingCases } : {}),
             ...(observedUnparsed ? { observedUnparsed: true } : {}),
             ...(beforeTree?.digest && beforeTree.digest === afterTree?.digest
               ? { treeDigest: beforeTree.digest }

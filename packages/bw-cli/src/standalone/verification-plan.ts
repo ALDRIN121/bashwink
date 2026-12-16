@@ -115,6 +115,8 @@ export interface VerificationComparison {
   readonly testPath: string
   readonly testBytesDigest: string
   readonly command: string
+  /** R01/C14: required case identities carried through this comparison. */
+  readonly expectedCaseIds?: readonly string[]
   readonly base: TreeRunObservation
   readonly candidate: TreeRunObservation
   /**
@@ -134,6 +136,14 @@ export interface VerificationComparison {
 export interface VerificationPlanInput {
   /** Workspace-relative test file path, identical in both trees. */
   readonly testPath: string
+  /**
+   * R01/C14: case identities this comparison must actually exercise.
+   * When non-empty, a green sibling can never satisfy the comparison:
+   * every required case must be observed (and, for `fixed`, pass on the
+   * candidate; for `preexisting`, fail identically). Missing required
+   * cases classify `inconclusive`, never `fixed`/`preexisting`.
+   */
+  readonly expectedCaseIds?: readonly string[]
   /**
    * Recheck c0551da: ALL test files the command exercises. Every one is
    * pinned by digest and must be byte-identical across trees; changing any
@@ -847,7 +857,34 @@ export async function compareVerificationTrees(
   let classification: ComparisonClassification
   const allRuns = [base, ...candidateRuns]
 
-  if (allRuns.some((o) => o.truncated === true)) {
+  // R01/C14: when the plan names required cases, every one must be observed
+  // executed in BOTH trees (pass or fail). A required case that never ran
+  // (skipped, filtered, displaced) can earn neither `fixed` nor
+  // `preexisting` — the comparison is inconclusive regardless of siblings.
+  const requiredCaseIds = input.expectedCaseIds ?? []
+  const requiredGap = ((): string | undefined => {
+    if (requiredCaseIds.length === 0) return undefined
+    const executed = (o: TreeRunObservation): ReadonlySet<string> =>
+      new Set([...o.passingCases, ...o.failingCases])
+    const baseExecuted = executed(base)
+    const candExecuted = candidateRuns.map(executed)
+    const missingBase = requiredCaseIds.filter((id) => !baseExecuted.has(id))
+    const missingCand = requiredCaseIds.filter((id) => candExecuted.some((s) => !s.has(id)))
+    if (missingBase.length === 0 && missingCand.length === 0) return undefined
+    return `required case(s) ${[...new Set([...missingBase, ...missingCand])].join(", ")} were not executed in every run (skipped/absent cases prove nothing)`
+  })()
+
+  if (
+    requiredGap !== undefined &&
+    !(
+      allRuns.some((o) => o.truncated === true) ||
+      allRuns.some((o) => o.executionUncertain) ||
+      allRuns.some((o) => o.timedOut || o.cancelled)
+    )
+  ) {
+    classification = "inconclusive"
+    reasons.push(requiredGap)
+  } else if (allRuns.some((o) => o.truncated === true)) {
     classification = "inconclusive"
     reasons.push(
       "a run's output capture was truncated (middle omitted); a plausible summary in the retained window is incomplete observation",
@@ -953,6 +990,9 @@ export async function compareVerificationTrees(
   return {
     version: 1,
     classification,
+    ...(input.expectedCaseIds !== undefined && input.expectedCaseIds.length > 0
+      ? { expectedCaseIds: [...input.expectedCaseIds] }
+      : {}),
     // The evidence the backend produced, not a claim the caller supplied. Absent when confinement
     // was not requested, so a reader can never infer enforcement from a missing field.
     ...(confinement !== undefined

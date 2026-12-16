@@ -14,6 +14,8 @@
  * parsed here, along with the existing TAP / Jest / Vitest / pytest / Bun
  * vocabularies, so one parser answers for every runtime the CLI supports.
  */
+import { stripVTControlCharacters } from "node:util"
+
 export interface ObservedTestResults {
   readonly passes: number
   readonly failures: number
@@ -43,9 +45,10 @@ export interface ObservedTestOutput {
 
 /** Parser-only view: strip ANSI colour sequences and normalise CRLF. */
 export function stripTestFormatting(output: string): string {
-  return output
-    .replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, "")
-    .replace(/\r\n?/g, "\n")
+  // node:util strips ANSI/VT sequences without a control-character regex
+  // (R00 lint: no-control-regex). Colour, markers and CRLF handling are
+  // covered by runner-matrix fixtures; only this parser-only view is cleaned.
+  return stripVTControlCharacters(output).replace(/\r\n?/g, "\n")
 }
 
 function lastMatchGroup(output: string, pattern: RegExp, group: number): number | undefined {
@@ -71,11 +74,39 @@ interface TapWalk {
  * `caseIdentities`). Identity: `<file-subtest>#<tap-number>:<title>`; duplicate
  * titles stay distinct by TAP number within their file subtest.
  */
+
+/**
+ * R01/C05: Node TAP prints a container suite's closing `ok` row with YAML
+ * `type: 'suite'`; the runner counts only leaf tests (`tests`/`pass`/`fail`
+ * exclude suites). Suite closing rows must never become cases, or nested
+ * attribution always disagrees with the summary and is withheld.
+ */
+function tapSuiteClosingLines(clean: string): ReadonlySet<number> {
+  const closing = new Set<number>()
+  const lines = clean.split("\n")
+  for (let i = 0; i < lines.length; i += 1) {
+    if (!/^\s*(?:not\s+ok|ok)\s+\d+\s+-/.test(lines[i]!)) continue
+    // Look at the YAML block immediately following (up to the next case line).
+    for (let j = i + 1; j < lines.length && j <= i + 6; j += 1) {
+      const yl = lines[j]!
+      if (/^\s*(?:not\s+ok|ok)\s+\d+\s+-/.test(yl)) break
+      if (/type:\s*['"]suite['"]/.test(yl)) {
+        closing.add(i)
+        break
+      }
+    }
+  }
+  return closing
+}
+
 function walkTapCases(clean: string): TapWalk {
   const cases: ObservedTestCase[] = []
   let currentFile = ""
   let okLines = 0
-  for (const line of clean.split("\n")) {
+  const suiteClosing = tapSuiteClosingLines(clean)
+  const rawLines = clean.split("\n")
+  for (let lineIdx = 0; lineIdx < rawLines.length; lineIdx += 1) {
+    const line = rawLines[lineIdx]!
     const subtest = /^# Subtest:\s*(.+?)\s*$/.exec(line)
     if (subtest !== null) {
       currentFile = subtest[1]!
@@ -97,7 +128,9 @@ function walkTapCases(clean: string): TapWalk {
           : isOk
             ? "pass"
             : "fail"
-    cases.push({ id: `${currentFile}#${match[2]}:${name}`, outcome })
+    if (!suiteClosing.has(lineIdx)) {
+      cases.push({ id: `${currentFile}#${match[2]}:${name}`, outcome })
+    }
   }
   return { okLines, cases }
 }
@@ -123,7 +156,11 @@ function specSummary(clean: string): Record<string, number> | undefined {
 }
 
 function specSummaryCoherent(counts: Record<string, number>): boolean {
-  if (counts["tests"] === undefined || counts["pass"] === undefined || counts["fail"] === undefined) {
+  if (
+    counts["tests"] === undefined ||
+    counts["pass"] === undefined ||
+    counts["fail"] === undefined
+  ) {
     return false
   }
   const cancelled = counts["cancelled"] ?? 0
@@ -142,11 +179,11 @@ const SPEC_HEADER = /^( *)(?:▶|▶\uFE0F)\s+(.+?)\s*$/
 
 /**
  * Case identities from Node's `spec` reporter body (before the `ℹ` summary
- * block). Container suites print `▶ name` then a closing `✔/✖ name (ms)` row;
- * that closing row is the container's own counted result (tests=N includes
- * it), so it is recorded as a case and never counted twice. If duplicate ids
- * arise, attribution is withheld (empty list) — ambiguous names never certify
- * or blame a case.
+ * block). Container suites print a `▶ name` header and a closing
+ * `✔/✖ name (ms)` row; Node counts only leaf tests (`tests` excludes
+ * suites), so the closing row is a container marker, never a case (R01/C05).
+ * If duplicate ids arise, attribution is withheld (empty list) — ambiguous
+ * names never certify or blame a case.
  */
 function walkSpecCases(clean: string): SpecCases {
   const lines = clean.split("\n")
@@ -177,14 +214,17 @@ function walkSpecCases(clean: string): SpecCases {
     while (suites.length > 0 && suites[suites.length - 1]!.depth > depth) suites.pop()
     const sameSuiteIdx = suites.findIndex((s) => s.depth === depth && s.name === name)
     const isSuiteClosing = sameSuiteIdx >= 0 && (glyph === "✔" || glyph === "✖" || glyph === "✗")
-    const ancestry = suites.slice(0, isSuiteClosing ? sameSuiteIdx : undefined).filter((s) => s.depth < depth)
+    const ancestry = suites
+      .slice(0, isSuiteClosing ? sameSuiteIdx : undefined)
+      .filter((s) => s.depth < depth)
 
     // TAP-compatible identity: TAP prints `# Subtest: <title>` per top-level item and numbers
     // siblings within their immediate parent scope; spec rows are mapped onto the same scheme so
     // comparisons stay identical across reporters. Top-level: `<name>#<n>:<name>`.
     const scopeKey = ancestry.length > 0 ? ancestry.map((s) => s.name).join("›") : "root"
-    const ordinal = (counters.get(scopeKey) ?? 0) + 1
-    counters.set(scopeKey, ordinal)
+    // Suite closing rows consume no ordinal: they are not counted siblings.
+    const ordinal = isSuiteClosing ? 0 : (counters.get(scopeKey) ?? 0) + 1
+    if (!isSuiteClosing) counters.set(scopeKey, ordinal)
     const topName = ancestry[0]?.name ?? name
     const id = `${topName}#${ordinal}:${name}`
 
@@ -194,7 +234,6 @@ function walkSpecCases(clean: string): SpecCases {
       suites.splice(sameSuiteIdx)
     } else {
       if (directive === "SKIP") outcome = "skip"
-
       else if (directive === "TODO") outcome = "todo"
       else if (directive === "CANCELLED") {
         cancelledSeen = true
@@ -202,6 +241,11 @@ function walkSpecCases(clean: string): SpecCases {
       } else if (glyph === "✔") outcome = "pass"
       else if (glyph === "﹣" || glyph === "−") outcome = "skip"
       else outcome = "fail"
+    }
+    if (isSuiteClosing) {
+      // Container closing row: pop the suite, record no case, and do not
+      // consume a sibling ordinal (leaves already advanced their counters).
+      continue
     }
     if (seen.has(id)) ambiguous = true
     seen.add(id)
@@ -222,14 +266,23 @@ export function parseObservedTestOutput(output: string): ObservedTestOutput | nu
   // Node --test TAP summary. Skipped and todo are independent lines; cancelled
   // cases are non-executed and make the summary non-affirmative.
   const tapPass = lastMatchGroup(clean, /^#\s*pass\s+(\d+)\s*$/gm, 1)
-  if (tapPass !== undefined) {
-    const tapFail = lastMatchGroup(clean, /^#\s*fail\s+(\d+)\s*$/gm, 1) ?? 0
-    const tapSkipped = lastMatchGroup(clean, /^#\s*skipped\s+(\d+)\s*$/gm, 1) ?? 0
-    const tapTodo = lastMatchGroup(clean, /^#\s*todo\s+(\d+)\s*$/gm, 1) ?? 0
-    const tapCancelled = lastMatchGroup(clean, /^#\s*cancelled\s+(\d+)\s*$/gm, 1) ?? 0
-    const tapTests = lastMatchGroup(clean, /^#\s*tests\s+(\d+)\s*$/gm, 1)
-    const coherent =
-      tapTests === undefined || tapTests === tapPass + tapFail + tapCancelled + tapSkipped + tapTodo
+  const tapFail = lastMatchGroup(clean, /^#\s*fail\s+(\d+)\s*$/gm, 1)
+  const tapSkipped = lastMatchGroup(clean, /^#\s*skipped\s+(\d+)\s*$/gm, 1)
+  const tapTodo = lastMatchGroup(clean, /^#\s*todo\s+(\d+)\s*$/gm, 1)
+  const tapCancelled = lastMatchGroup(clean, /^#\s*cancelled\s+(\d+)\s*$/gm, 1)
+  const tapTests = lastMatchGroup(clean, /^#\s*tests\s+(\d+)\s*$/gm, 1)
+  // R01/C04: a summary cut after `# pass` (before `# fail`) is truncated
+  // observation, not a complete zero-failure pass. Require every counter;
+  // any absent counter falls through to the diagnostic incomplete branch.
+  const tapSummaryComplete =
+    tapPass !== undefined &&
+    tapFail !== undefined &&
+    tapSkipped !== undefined &&
+    tapTodo !== undefined &&
+    tapCancelled !== undefined &&
+    tapTests !== undefined
+  if (tapSummaryComplete) {
+    const coherent = tapTests === tapPass + tapFail + tapCancelled + tapSkipped + tapTodo
     if (!coherent) return null
     const tapCases = walkTapCases(clean).cases
     const countBy = (outcome: ObservedTestOutcome): number =>
@@ -411,7 +464,9 @@ export function parseObservedTestOutput(output: string): ObservedTestOutput | nu
  */
 export function parseObservedTestResults(output: string): ObservedTestResults | null {
   const parsed = parseObservedTestOutput(output)
-  if (parsed === null) return null
+  // R01/C13: an incomplete (truncated) observation must not affirm through
+  // the count adapter even when its diagnostic case rows all pass.
+  if (parsed === null || parsed.complete === false) return null
   return {
     passes: parsed.passes,
     failures: parsed.failures + parsed.cancelled,

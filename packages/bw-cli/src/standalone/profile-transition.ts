@@ -71,7 +71,8 @@ export function compareDestinations(
 }
 
 export function describeRecipient(identity: DestinationIdentity): string {
-  const base = identity.basePath === "/" ? `${identity.origin}/` : `${identity.origin}${identity.basePath}`
+  const base =
+    identity.basePath === "/" ? `${identity.origin}/` : `${identity.origin}${identity.basePath}`
   return [
     base,
     identity.protocol,
@@ -176,7 +177,8 @@ export function transitionExplanation(
   comparison: DestinationComparison,
   summary: SessionTransferSummary,
 ): string {
-  const previous = comparison.previous === undefined ? "(none)" : describeRecipient(comparison.previous)
+  const previous =
+    comparison.previous === undefined ? "(none)" : describeRecipient(comparison.previous)
   const next = describeRecipient(comparison.next)
   const categories = summary.categories.length > 0 ? ` (${summary.categories.join("; ")})` : ""
   const lines = [

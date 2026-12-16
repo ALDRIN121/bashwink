@@ -14,7 +14,8 @@ function setup(files: Record<string, string> = {}) {
   const workspace = path.join(root, "workspace")
   mkdirSync(home, { recursive: true })
   mkdirSync(workspace, { recursive: true })
-  for (const [rel, content] of Object.entries(files)) writeFileSync(path.join(workspace, rel), content, "utf8")
+  for (const [rel, content] of Object.entries(files))
+    writeFileSync(path.join(workspace, rel), content, "utf8")
   const resolved = paths({ BASHWINK_HOME: home })
   grantWorkspaceTrust(resolved.config, workspace, "tester")
   const config: StandaloneConfig = {
@@ -25,7 +26,13 @@ function setup(files: Record<string, string> = {}) {
     credential: { kind: "env", variable: "TEST_PROVIDER_KEY" },
     updatedAt: "2026-11-25T00:00:00.000Z",
   }
-  return { root, workspace, paths: resolved, config, cleanup: () => rmSync(root, { recursive: true, force: true }) }
+  return {
+    root,
+    workspace,
+    paths: resolved,
+    config,
+    cleanup: () => rmSync(root, { recursive: true, force: true }),
+  }
 }
 
 function reply(partial: Partial<ProviderCompletion> = {}): ProviderCompletion {
@@ -76,7 +83,11 @@ test("T17 trace: successful edit keeps ordering, side effect, status and evidenc
       reply({
         finishReason: "tool_calls",
         toolCalls: [
-          { id: "call-1", name: "edit_file", input: { path: "a.txt", oldText: "old", newText: "new" } },
+          {
+            id: "call-1",
+            name: "edit_file",
+            input: { path: "a.txt", oldText: "old", newText: "new" },
+          },
         ],
       }),
       reply({ text: "Done." }),
@@ -125,7 +136,11 @@ test("T17 trace: refused edit leaves file unchanged and records denial", async (
       reply({
         finishReason: "tool_calls",
         toolCalls: [
-          { id: "call-1", name: "edit_file", input: { path: "a.txt", oldText: "old", newText: "new" } },
+          {
+            id: "call-1",
+            name: "edit_file",
+            input: { path: "a.txt", oldText: "old", newText: "new" },
+          },
         ],
       }),
       reply({ text: "I did not change it." }),
@@ -141,7 +156,9 @@ test("T17 trace: refused edit leaves file unchanged and records denial", async (
       },
     )
     const trace = project(events)
-    assert.ok(trace.indexOf("tool_approved:edit_file:a.txt") < trace.indexOf("tool_denied:edit_file"))
+    assert.ok(
+      trace.indexOf("tool_approved:edit_file:a.txt") < trace.indexOf("tool_denied:edit_file"),
+    )
     assert.equal(readFileSync(path.join(f.workspace, "a.txt"), "utf8"), "old value\n")
     assert.equal(result.changedFiles.includes("a.txt"), false)
     assert.equal(result.outcome, "completed")
@@ -158,7 +175,11 @@ test("T17 trace: tool error is reported to the model and preserved in outcome", 
       reply({
         finishReason: "tool_calls",
         toolCalls: [
-          { id: "call-1", name: "edit_file", input: { path: "a.txt", oldText: "old", newText: "new" } },
+          {
+            id: "call-1",
+            name: "edit_file",
+            input: { path: "a.txt", oldText: "old", newText: "new" },
+          },
         ],
       }),
       reply({ text: "The edit could not be applied." }),
@@ -178,8 +199,12 @@ test("T17 trace: tool error is reported to the model and preserved in outcome", 
       },
     )
     assert.equal(readFileSync(path.join(f.workspace, "a.txt"), "utf8"), "changed meanwhile\n")
-    assert.ok(events.some((event) => event.type === "tool_completed" && event.result.status === "error"))
-    assert.ok(events.some((event) => event.type === "tool_completed" && event.result.tool === "edit_file"))
+    assert.ok(
+      events.some((event) => event.type === "tool_completed" && event.result.status === "error"),
+    )
+    assert.ok(
+      events.some((event) => event.type === "tool_completed" && event.result.tool === "edit_file"),
+    )
     assert.ok(events.some((event) => event.type === "model_requested" && event.step === 2))
     assert.equal(result.changedFiles.length, 0)
   } finally {
@@ -208,7 +233,11 @@ test("T17 trace: budget stop after a completed edit charges requests and keeps t
           reply({
             finishReason: "tool_calls",
             toolCalls: [
-              { id: "call-1", name: "edit_file", input: { path: "a.txt", oldText: "old", newText: "new" } },
+              {
+                id: "call-1",
+                name: "edit_file",
+                input: { path: "a.txt", oldText: "old", newText: "new" },
+              },
             ],
           }),
       },
@@ -216,7 +245,11 @@ test("T17 trace: budget stop after a completed edit charges requests and keeps t
     assert.equal(readFileSync(path.join(f.workspace, "a.txt"), "utf8"), "new value\n")
     assert.equal(result.outcome, "budget_stopped")
     assert.equal(result.requests, 1)
-    assert.ok(events.some((event) => event.type === "task_finished" && event.result.outcome === "budget_stopped"))
+    assert.ok(
+      events.some(
+        (event) => event.type === "task_finished" && event.result.outcome === "budget_stopped",
+      ),
+    )
   } finally {
     f.cleanup()
   }
@@ -244,7 +277,9 @@ test("T17 trace: malformed tool arguments become an error result without side ef
       },
     )
     assert.equal(readFileSync(path.join(f.workspace, "a.txt"), "utf8"), "old value\n")
-    assert.ok(events.some((event) => event.type === "tool_completed" && event.result.status === "error"))
+    assert.ok(
+      events.some((event) => event.type === "tool_completed" && event.result.status === "error"),
+    )
     assert.equal(result.changedFiles.length, 0)
     assert.equal(result.outcome, "completed")
   } finally {
@@ -258,7 +293,13 @@ test("T17 trace: cancellation between response and dispatch stops before side ef
     const abort = new AbortController()
     const events: TaskEvent[] = []
     const result = await runTask(
-      { workspace: f.workspace, prompt: "Update a.txt", trusted: true, config: f.config, signal: abort.signal },
+      {
+        workspace: f.workspace,
+        prompt: "Update a.txt",
+        trusted: true,
+        config: f.config,
+        signal: abort.signal,
+      },
       {
         paths: f.paths,
         env: { ...process.env, TEST_PROVIDER_KEY: "secret-val" },
@@ -269,7 +310,11 @@ test("T17 trace: cancellation between response and dispatch stops before side ef
           return reply({
             finishReason: "tool_calls",
             toolCalls: [
-              { id: "call-1", name: "edit_file", input: { path: "a.txt", oldText: "old", newText: "new" } },
+              {
+                id: "call-1",
+                name: "edit_file",
+                input: { path: "a.txt", oldText: "old", newText: "new" },
+              },
             ],
           })
         },
@@ -277,8 +322,15 @@ test("T17 trace: cancellation between response and dispatch stops before side ef
     )
     assert.equal(readFileSync(path.join(f.workspace, "a.txt"), "utf8"), "old value\n")
     assert.equal(result.outcome, "cancelled")
-    assert.equal(events.some((event) => event.type === "tool_completed"), false)
-    assert.ok(events.some((event) => event.type === "task_finished" && event.result.outcome === "cancelled"))
+    assert.equal(
+      events.some((event) => event.type === "tool_completed"),
+      false,
+    )
+    assert.ok(
+      events.some(
+        (event) => event.type === "task_finished" && event.result.outcome === "cancelled",
+      ),
+    )
   } finally {
     f.cleanup()
   }
@@ -298,7 +350,11 @@ test("T17 trace: resumed task receives prior tool exchange via history", async (
             reply({
               finishReason: "tool_calls",
               toolCalls: [
-                { id: "call-1", name: "edit_file", input: { path: "a.txt", oldText: "old", newText: "new" } },
+                {
+                  id: "call-1",
+                  name: "edit_file",
+                  input: { path: "a.txt", oldText: "old", newText: "new" },
+                },
               ],
             }),
             reply({ text: "Updated." }),

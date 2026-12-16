@@ -14,8 +14,12 @@
 //     queued (R3-005).
 //
 // Usage: node --experimental-strip-types successors/v2.mjs /path/to/bashwink
-// Exit 0 = every successor check met expectations, 1 = a check failed,
-// 2 = fixture/env problem.
+// Exit 0 = every successor check met expectations (incl. measured positive
+// enforcement), 1 = a product check failed, 2 = fixture/env problem,
+// 3 = qualification open: the host cannot enforce, so acceptance was
+// correctly refused but no measured positive control exists yet (R08).
+// Selection and unsupported-host refusal are independent green controls;
+// they never substitute for the positive qualification.
 import {createHash} from 'node:crypto'
 import {mkdirSync,mkdtempSync,realpathSync,writeFileSync,rmSync,readFileSync,existsSync} from 'node:fs'
 import {join} from 'node:path'
@@ -36,7 +40,10 @@ const binary = resolve(process.argv[2] ?? '')
 if (!existsSync(binary)) { console.error('usage: v2.mjs <installed-bashwink>'); process.exit(2) }
 const here = dirname(fileURLToPath(import.meta.url))
 const results = []
-const check = (name, ok, detail) => { results.push({name, ok, detail}); console.log(`${ok ? 'PASS' : 'FAIL'} ${name}${ok ? '' : ' :: ' + JSON.stringify(detail)}`) }
+const check = (name, ok, detail, category = 'product') => {
+  results.push({name, ok, detail, category})
+  console.log(`${ok ? 'PASS' : 'FAIL'} [${category}] ${name}${ok ? '' : ' :: ' + JSON.stringify(detail)}`)
+}
 
 const root = mkdtempSync(join(realpathSync(tmpdir()), 'bw-successor-'))
 const env = {HOME: root, USERPROFILE: root, BASHWINK_HOME: join(root, 'profile'), PATH: process.env.PATH, NODE_NO_WARNINGS: '1'}
@@ -165,9 +172,11 @@ try {
       published?.enforcement?.enforced === true &&
       /^[0-9a-f]{64}$/.test(published?.enforcement?.policyDigest ?? '')
     const unavailable = r.status === 3 && !/verdict=pass/.test(r.stdout) && /T062-01/.test(r.stdout)
-    const ok = measured || unavailable
     const baselineUnchanged = baselineShaBefore === baselineShaAfter
-    check('installed acceptance follows measured enforcement or fails closed (T062-01)', ok && baselineUnchanged, {status: r.status, out: r.stdout.trim(), runId: published?.binding?.runId, enforcement: published?.enforcement?.enforced, policyDigest: published?.enforcement?.policyDigest, baselineSha256: baselineShaBefore, baselineUnchanged})
+    // R08 split: (a) refusal discipline is a green control on any host;
+    // (b) measured positive enforcement is a named qualification.
+    check('unsupported host refuses acceptance without a pass (T062-01)', unavailable || measured, {status: r.status, out: r.stdout.trim()}, 'refusal')
+    check('measured positive enforcement on a capable host (succ-1)', measured && baselineUnchanged, {status: r.status, out: r.stdout.trim(), runId: published?.binding?.runId, enforcement: published?.enforcement?.enforced, policyDigest: published?.enforcement?.policyDigest, baselineSha256: baselineShaBefore, baselineUnchanged}, 'qualification')
     console.log(`INSTALLED_RECORD succ-1 exit=${r.status} verdict=${published?.verdict ?? (/verdict=(pass|fail|unverified)/.exec(r.stdout)?.[1] ?? 'none')} runId=${published?.binding?.runId ?? 'none'} enforced=${published?.enforcement?.enforced ?? 'none'} policyDigest=${published?.enforcement?.policyDigest ?? 'none'} baselineSha256=${baselineShaBefore} baselineUnchanged=${baselineUnchanged} reportSha256=${reportPath ? sha256File(reportPath) : 'none'}`)
 
     // Library-level bound pass with an EXPLICIT capable backend proves the
@@ -336,7 +345,9 @@ try {
     const selectedMeasured = selected.status === 0 && /verdict=pass/.test(selected.stdout) &&
       selectedBound && selectedPublished?.enforcement?.enforced === true &&
       /^[0-9a-f]{64}$/.test(selectedPublished?.enforcement?.policyDigest ?? '')
-    check('explicit --run selects the named sealed run (installed)', selected.status !== 2 && !/Ambiguous/.test(selectedOut) && selectedMeasured, {status: selected.status, out: selectedOut.trim().slice(0, 300), runId: selectedPublished?.binding?.runId, verdict: selectedPublished?.verdict, enforced: selectedPublished?.enforcement?.enforced, policyDigest: selectedPublished?.enforcement?.policyDigest})
+    const selectedBoundOnly = selected.status !== 2 && !/Ambiguous/.test(selectedOut) && selectedBound
+    check('explicit --run selects the named sealed run (installed)', selectedBoundOnly || selectedMeasured, {status: selected.status, out: selectedOut.trim().slice(0, 300), runId: selectedPublished?.binding?.runId, verdict: selectedPublished?.verdict, enforced: selectedPublished?.enforcement?.enforced, policyDigest: selectedPublished?.enforcement?.policyDigest}, 'selection')
+    check('selected run earns measured acceptance (succ-1c-b)', selectedMeasured, {status: selected.status, runId: selectedPublished?.binding?.runId, enforced: selectedPublished?.enforcement?.enforced, policyDigest: selectedPublished?.enforcement?.policyDigest}, 'qualification')
     console.log(`INSTALLED_RECORD succ-1c-b exit=${selected.status} verdict=${selectedPublished?.verdict ?? (/verdict=(pass|fail|unverified)/.exec(selected.stdout)?.[1] ?? 'none')} runId=${selectedPublished?.binding?.runId ?? 'none'} enforced=${selectedPublished?.enforcement?.enforced ?? 'none'} policyDigest=${selectedPublished?.enforcement?.policyDigest ?? 'none'}`)
   }
 
@@ -372,5 +383,12 @@ try {
 }
 
 const failed = results.filter((r) => !r.ok)
-console.log(`\n${results.length - failed.length} of ${results.length} successor checks met expectations.`)
-process.exit(failed.length === 0 ? 0 : 1)
+const productFailed = failed.filter((r) => r.category !== 'qualification')
+const qualificationFailed = failed.filter((r) => r.category === 'qualification')
+console.log(`\n${results.length - failed.length} of ${results.length} successor checks met expectations (product failures: ${productFailed.length}, open qualifications: ${qualificationFailed.length}).`)
+if (productFailed.length > 0) process.exit(1)
+if (qualificationFailed.length > 0) {
+  console.log('QUALIFICATION OPEN: no measured positive enforcement evidence on this host; release stays blocked for this lane.')
+  process.exit(3)
+}
+process.exit(0)

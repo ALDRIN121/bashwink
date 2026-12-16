@@ -211,10 +211,7 @@ import type {
   TaskResult,
   ToolDispatchResult,
 } from "./types.ts"
-import {
-  planDestinationTransition,
-  resolveTransitionChoice,
-} from "./profile-transition.ts"
+import { planDestinationTransition, resolveTransitionChoice } from "./profile-transition.ts"
 
 export const STANDALONE_VERSION = "0.2.0-alpha.4"
 
@@ -667,6 +664,35 @@ async function askYesNo(
     return await io.askConfirm(prompt, signal)
   }
   return await io.ask(prompt, signal)
+}
+
+/** R02/C07: a staged destination change. Pickers/wizards return this
+ * draft WITHOUT persisting; the caller commits it only after
+ * confirmDestinationTransition proceeds (fresh/transfer). Cancelling
+ * discards the draft, leaving the persisted config byte-identical. */
+export interface DestinationDraft {
+  readonly config: StandaloneConfig
+  /** Deferred key-file write (secret kept in memory only until commit). */
+  readonly pendingKeyFile?: { readonly providerId: string; readonly secret: string }
+}
+
+/** Commit a staged draft: key file first (atomic rename), then config
+ * (atomic rename). Never called on the cancel path. */
+export function commitDestinationDraft(
+  configDirectory: string,
+  draft: DestinationDraft,
+): StandaloneConfig {
+  let config = draft.config
+  if (draft.pendingKeyFile !== undefined) {
+    const savedKeyPath = saveProviderKeyFile(
+      configDirectory,
+      draft.pendingKeyFile.providerId,
+      draft.pendingKeyFile.secret,
+    )
+    config = { ...config, credential: { kind: "file", path: savedKeyPath } }
+  }
+  saveStandaloneConfig(configDirectory, config)
+  return config
 }
 
 export async function confirmDestinationTransition(
@@ -1139,9 +1165,19 @@ export async function runInteractiveSetup(
   configDirectory: string,
   env: NodeJS.ProcessEnv,
   existing?: StandaloneConfig,
-  opts: { readonly fetchImpl?: typeof fetch; readonly signal?: AbortSignal } = {},
+  opts: {
+    readonly fetchImpl?: typeof fetch
+    readonly signal?: AbortSignal
+    /** R02: stage instead of persisting; caller commits after consent. */
+    readonly deferPersist?: boolean
+  } = {},
 ): Promise<
-  { readonly status: "saved"; readonly config: StandaloneConfig } | { readonly status: "cancelled" }
+  | {
+      readonly status: "saved"
+      readonly config: StandaloneConfig
+      readonly draft?: DestinationDraft
+    }
+  | { readonly status: "cancelled" }
 > {
   io.write(`\nConfigure model  (0 network requests made during setup)\n`)
   if (existing) {
@@ -1185,6 +1221,9 @@ export async function runInteractiveSetup(
               model,
               credential: chosen.credential,
               updatedAt: new Date().toISOString(),
+            }
+            if (opts.deferPersist === true) {
+              return { status: "saved", config: cfg, draft: { config: cfg } }
             }
             saveStandaloneConfig(configDirectory, cfg)
             return { status: "saved", config: cfg }
@@ -1794,9 +1833,15 @@ export async function runInteractiveSetup(
   if (!preset || !baseURL || !model || !credential) return cancelled
 
   let finalCredential = credential
+  let pendingKeyFile: DestinationDraft["pendingKeyFile"]
   if (pendingSecret !== undefined) {
-    const savedKeyPath = saveProviderKeyFile(configDirectory, preset.id, pendingSecret)
-    finalCredential = { kind: "file", path: savedKeyPath }
+    if (opts.deferPersist === true) {
+      // R02: keep the secret in memory only; commitDestinationDraft writes it.
+      pendingKeyFile = { providerId: preset.id, secret: pendingSecret }
+    } else {
+      const savedKeyPath = saveProviderKeyFile(configDirectory, preset.id, pendingSecret)
+      finalCredential = { kind: "file", path: savedKeyPath }
+    }
   }
   const config: StandaloneConfig = {
     version: 1,
@@ -1817,6 +1862,19 @@ export async function runInteractiveSetup(
     ...(lastTest === undefined ? {} : { lastTest }),
     updatedAt: new Date().toISOString(),
   }
+  if (opts.deferPersist === true) {
+    io.write(
+      `Configuration ready (${connectionStatus}); it will be saved after you confirm the destination switch.\n`,
+    )
+    return {
+      status: "saved",
+      config,
+      draft: {
+        config,
+        ...(pendingKeyFile !== undefined ? { pendingKeyFile } : {}),
+      },
+    }
+  }
   saveStandaloneConfig(configDirectory, config)
   io.write(
     `Saved model configuration to ${standaloneConfigFile(configDirectory)} (status: ${connectionStatus}).\n`,
@@ -1825,7 +1883,11 @@ export async function runInteractiveSetup(
 }
 
 export type ModelPickerResult =
-  | { readonly status: "saved"; readonly config: StandaloneConfig }
+  | {
+      readonly status: "saved"
+      readonly config: StandaloneConfig
+      readonly draft?: DestinationDraft
+    }
   | { readonly status: "cancelled" }
   | { readonly status: "switch" }
 
@@ -1839,7 +1901,17 @@ export async function runModelPicker(
   configDirectory: string,
   env: NodeJS.ProcessEnv,
   existing: StandaloneConfig,
-  opts: { readonly fetchImpl?: typeof fetch; readonly signal?: AbortSignal } = {},
+  opts: {
+    readonly fetchImpl?: typeof fetch
+    readonly signal?: AbortSignal
+    /**
+     * R02/C07: the picker stages by default and commits only after
+     * destination consent. Legacy test harnesses pass no option and get
+     * the staged draft; set persistImmediately only for standalone setup
+     * flows that own their own final confirmation.
+     */
+    readonly persistImmediately?: boolean
+  } = {},
 ): Promise<ModelPickerResult> {
   const signal = opts.signal
   const preset = existing.providerId ? findProviderPreset(existing.providerId) : undefined
@@ -1870,6 +1942,12 @@ export async function runModelPicker(
       ...(existing.headers === undefined ? {} : { headers: existing.headers }),
       connectionStatus: "unverified",
       updatedAt: new Date().toISOString(),
+    }
+    if (opts.persistImmediately !== true) {
+      io.write(
+        `Model ${cleaned.model} selected (not saved yet; confirm the destination switch to apply).\n`,
+      )
+      return { status: "saved", config: cleaned, draft: { config: cleaned } }
     }
     saveStandaloneConfig(configDirectory, cleaned)
     io.write(
@@ -2899,15 +2977,19 @@ async function handleProofCli(
         io.writeError(`generated test '${rel}' does not exist; author it first.\n`)
         return 2
       }
-      plan = registerGeneratedCheck(plan, {
-        criterionId,
-        path: rel,
-        content: readFileSync(full, "utf8"),
-        // T01: the runtime constructs this invocation before approval, fingerprinting and
-        // plan sealing; pin TAP so Node 24's default spec reporter cannot make a real
-        // passing check unreadable to the case-identity comparator.
-        command: ["node", "--test", "--test-reporter=tap", rel],
-      }, cwd)
+      plan = registerGeneratedCheck(
+        plan,
+        {
+          criterionId,
+          path: rel,
+          content: readFileSync(full, "utf8"),
+          // T01: the runtime constructs this invocation before approval, fingerprinting and
+          // plan sealing; pin TAP so Node 24's default spec reporter cannot make a real
+          // passing check unreadable to the case-identity comparator.
+          command: ["node", "--test", "--test-reporter=tap", rel],
+        },
+        cwd,
+      )
     }
     const drift = verifyCheckPlan(plan, cwd)
     const outPath = flag("--out")
@@ -3412,6 +3494,19 @@ export async function runStandalone(
       )
       return 3
     }
+    // R07: deliberate digest-policy selection. Applies to this process only;
+    // the default stays bounded fast-v1 and limits are never silently grown.
+    const digestPolicyIdx = argv.indexOf("--digest-policy")
+    if (digestPolicyIdx >= 0) {
+      const value = (argv[digestPolicyIdx + 1] ?? "").trim().toLowerCase()
+      if (value !== "fast" && value !== "large") {
+        io.writeError(
+          "bashwink: --digest-policy expects 'fast' or 'large' (large is for full checkouts that exceed fast-v1 bounds).\n",
+        )
+        return 2
+      }
+      env["BASHWINK_DIGEST_POLICY"] = value
+    }
     if (firstRaw === "doctor") {
       return runDoctor(cwd, env, io)
     }
@@ -3745,13 +3840,24 @@ export async function runStandalone(
     const guardedSetup = async (
       configDir: string,
       existing?: StandaloneConfig,
+      deferPersist?: boolean,
     ): Promise<
-      | { readonly status: "saved"; readonly config: StandaloneConfig }
+      | {
+          readonly status: "saved"
+          readonly config: StandaloneConfig
+          readonly draft?: DestinationDraft
+        }
       | { readonly status: "cancelled" }
     > => {
       interactiveOpDepth += 1
       try {
-        return await runInteractiveSetup(io, configDir, env, existing)
+        return await runInteractiveSetup(
+          io,
+          configDir,
+          env,
+          existing,
+          deferPersist === true ? { deferPersist: true } : {},
+        )
       } finally {
         interactiveOpDepth -= 1
       }
@@ -4038,9 +4144,17 @@ export async function runStandalone(
           }
           const picked = await runModelPicker(io, resolved.config, env, activeConfig)
           if (picked.status === "saved") {
-            const transition = await confirmDestinationTransition(io, activeConfig, picked.config, activeSession)
+            const transition = await confirmDestinationTransition(
+              io,
+              activeConfig,
+              picked.config,
+              activeSession,
+            )
             if (transition.proceed) {
-              activeConfig = picked.config
+              activeConfig =
+                picked.draft !== undefined
+                  ? commitDestinationDraft(resolved.config, picked.draft)
+                  : picked.config
               activeSession = transition.session
               renderSessionEntry(welcomeSessionId === activeSession.id)
             }
@@ -4055,11 +4169,19 @@ export async function runStandalone(
           cmdName === "model" ||
           cmdName === "models"
         ) {
-          const res = await guardedSetup(resolved.config, activeConfig)
+          const res = await guardedSetup(resolved.config, activeConfig, true)
           if (res.status === "saved") {
-            const transition = await confirmDestinationTransition(io, activeConfig, res.config, activeSession)
+            const transition = await confirmDestinationTransition(
+              io,
+              activeConfig,
+              res.config,
+              activeSession,
+            )
             if (transition.proceed) {
-              activeConfig = res.config
+              activeConfig =
+                res.draft !== undefined
+                  ? commitDestinationDraft(resolved.config, res.draft)
+                  : res.config
               activeSession = transition.session
               renderSessionEntry(welcomeSessionId === activeSession.id)
             }
@@ -4644,8 +4766,22 @@ export async function runStandalone(
                 "Open /model setup to repair provider credentials? [y/N] ",
               )
               if (isYes(repair)) {
-                const res = await guardedSetup(resolved.config, activeConfig)
-                if (res.status === "saved") activeConfig = res.config
+                const res = await guardedSetup(resolved.config, activeConfig, true)
+                if (res.status === "saved") {
+                  const transition = await confirmDestinationTransition(
+                    io,
+                    activeConfig,
+                    res.config,
+                    activeSession,
+                  )
+                  if (transition.proceed) {
+                    activeConfig =
+                      res.draft !== undefined
+                        ? commitDestinationDraft(resolved.config, res.draft)
+                        : res.config
+                    activeSession = transition.session
+                  }
+                }
               }
               turn.resume()
               return
@@ -5406,11 +5542,19 @@ export async function runStandalone(
                 "Provider rejected request. Run /setup to repair? [y/N] ",
               )
               if (isYes(repair)) {
-                const res = await guardedSetup(resolved.config, activeConfig)
+                const res = await guardedSetup(resolved.config, activeConfig, true)
                 if (res.status === "saved") {
-                  const transition = await confirmDestinationTransition(io, activeConfig, res.config, activeSession)
+                  const transition = await confirmDestinationTransition(
+                    io,
+                    activeConfig,
+                    res.config,
+                    activeSession,
+                  )
                   if (transition.proceed) {
-                    activeConfig = res.config
+                    activeConfig =
+                      res.draft !== undefined
+                        ? commitDestinationDraft(resolved.config, res.draft)
+                        : res.config
                     activeSession = transition.session
                   }
                 }

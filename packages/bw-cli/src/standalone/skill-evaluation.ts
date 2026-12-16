@@ -51,6 +51,23 @@ export interface SkillEvaluationReport {
   readonly reasons: readonly string[]
 }
 
+/** R03: single definition of the fixture identity (evaluation + promotion). */
+export function skillFixtureDigest(tasks: readonly EvalTask[]): string {
+  return createHash("sha256")
+    .update(
+      JSON.stringify(
+        tasks.map((t) => ({
+          id: t.id,
+          kind: t.kind,
+          description: t.description,
+          outcome: t.outcome,
+          observedEvidence: t.observedEvidence ?? null,
+        })),
+      ),
+    )
+    .digest("hex")
+}
+
 export function evaluateSkillCandidate(
   proposal: SkillProposal,
   tasks: readonly EvalTask[],
@@ -98,19 +115,7 @@ export function evaluateSkillCandidate(
     reasons.push("candidate quarantined; previously promoted skill retained")
   }
 
-  const fixtureDigest = createHash("sha256")
-    .update(
-      JSON.stringify(
-        tasks.map((t) => ({
-          id: t.id,
-          kind: t.kind,
-          description: t.description,
-          outcome: t.outcome,
-          observedEvidence: t.observedEvidence ?? null,
-        })),
-      ),
-    )
-    .digest("hex")
+  const fixtureDigest = skillFixtureDigest(tasks)
 
   return {
     skillId: proposal.id,
@@ -133,6 +138,7 @@ export function promoteSkillIfEvaluated(
   proposal: SkillProposal,
   report: SkillEvaluationReport,
   approval: { readonly reviewer: string; readonly evidence: readonly string[] },
+  currentTasks?: readonly EvalTask[],
 ): SkillProposal {
   if (report.decision !== "promote-candidate") {
     throw new Error(
@@ -146,6 +152,18 @@ export function promoteSkillIfEvaluated(
     throw new Error(
       `skill ${proposal.id} evaluation carries no valid fixture digest; re-evaluate this version against its fixture before promotion`,
     )
+  }
+  // R03: a well-formed hex string alone establishes no freshness. When the
+  // caller supplies the current approved fixture tasks, the report digest
+  // must equal the re-derived identity — a changed fixture quarantines the
+  // candidate (promotion refused, last-good version untouched).
+  if (currentTasks !== undefined) {
+    const currentDigest = skillFixtureDigest(currentTasks)
+    if (currentDigest !== report.fixtureDigest) {
+      throw new Error(
+        `skill ${proposal.id} evaluation fixture is stale (report ${report.fixtureDigest.slice(0, 12)}… vs current ${currentDigest.slice(0, 12)}…); re-evaluate against the current fixture before promotion`,
+      )
+    }
   }
   // Version binding is enforced by the store (which owns candidateDigest);
   // a report carrying aforeign digest is rejected there before promotion.

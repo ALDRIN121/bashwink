@@ -597,9 +597,7 @@ function readPermissionsStore(filePath: string): PermissionsStoreFile {
       if (typeof entry !== "object" || entry === null) continue
       const e = entry as Record<string, unknown>
       const rawMode =
-        typeof e["mode"] === "string" && isValidPermissionMode(e["mode"])
-          ? e["mode"]
-          : "manual"
+        typeof e["mode"] === "string" && isValidPermissionMode(e["mode"]) ? e["mode"] : "manual"
       const updatedAt = typeof e["updatedAt"] === "string" ? e["updatedAt"] : ""
       // A legacy implicit default (accept-edits with no recorded timestamp) is ambiguous:
       // migrate it to manual. A saved choice carries updatedAt and is preserved verbatim.

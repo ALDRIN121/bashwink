@@ -7,12 +7,52 @@ export interface ContextWindowResult {
   readonly changed: number
 }
 
+const SYNTHETIC_RETRY_PREFIX = "Diagnosis authorized one revised attempt:"
+
+function isSyntheticRetryNotice(message: ChatMessage): boolean {
+  return (
+    message.role === "user" &&
+    message.content.startsWith(SYNTHETIC_RETRY_PREFIX) &&
+    (message as { messageId?: string }).messageId === undefined
+  )
+}
+
 function lastUserIndex(messages: readonly ChatMessage[]): number {
   let found = -1
   for (let i = 0; i < messages.length; i += 1) {
     if (messages[i]!.role === "user") found = i
   }
   return found
+}
+
+/**
+ * R05/C11: indices that must survive compaction — every user message with a
+ * stable messageId (the true task + amendments), plus the last unlabelled
+ * user message when no ids exist (legacy fallback). Synthetic retry notices
+ * are never protected merely for being last.
+ */
+function protectedIndices(messages: readonly ChatMessage[]): ReadonlySet<number> {
+  const protectedSet = new Set<number>()
+  let sawId = false
+  for (let i = 0; i < messages.length; i += 1) {
+    const m = messages[i]!
+    if (m.role === "user" && (m as { messageId?: string }).messageId !== undefined) {
+      protectedSet.add(i)
+      sawId = true
+    }
+  }
+  if (!sawId) {
+    // Legacy shape (incl. the C11 helper fixture): pin the last NON-synthetic
+    // user message, so a trailing diagnosis reminder cannot displace the task.
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const m = messages[i]!
+      if (m.role === "user" && !isSyntheticRetryNotice(m)) {
+        protectedSet.add(i)
+        break
+      }
+    }
+  }
+  return protectedSet
 }
 
 function shrinkPayload(message: ChatMessage): ChatMessage | undefined {
@@ -64,8 +104,9 @@ export function compactContextWindow(
   const current: ChatMessage[] = [...messages]
   let changed = 0
 
-  const activeIndex = lastUserIndex(current)
-  const shrinkBoundary = activeIndex < 0 ? current.length : activeIndex
+  const protectedSet = protectedIndices(current)
+  const firstProtected = protectedSet.size === 0 ? -1 : Math.min(...protectedSet)
+  const shrinkBoundary = firstProtected < 0 ? current.length : firstProtected
   for (let i = 1; i < shrinkBoundary; i += 1) {
     const next = shrinkPayload(current[i]!)
     if (next !== undefined) {
@@ -74,11 +115,13 @@ export function compactContextWindow(
     }
   }
 
+  // R05: precompute group costs once, then drop a prefix of evictable
+  // groups in one pass (was: rescan+splice per eviction).
   while (estimate(current) > maxContextTokens) {
-    const active = lastUserIndex(current)
-    const end = active < 0 ? current.length : active
-    if (end <= 1) break
-    const groups = buildGroups(current, 1, end)
+    const prot = protectedIndices(current)
+    const boundary = prot.size === 0 ? current.length : Math.min(...prot)
+    if (boundary <= 1) break
+    const groups = buildGroups(current, 1, boundary)
     if (groups.length === 0) break
     const first = groups[0]!
     const start = first[0]

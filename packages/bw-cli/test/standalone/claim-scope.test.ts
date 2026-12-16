@@ -14,7 +14,11 @@ import path from "node:path"
 import test from "node:test"
 import { paths } from "../../src/paths.ts"
 import { evaluateClaims, validateClaimEvaluations } from "../../src/standalone/claim-evaluator.ts"
-import { exportProofBundle, renderProofSummary, verifyProofPack } from "../../src/standalone/proof.ts"
+import {
+  exportProofBundle,
+  renderProofSummary,
+  verifyProofPack,
+} from "../../src/standalone/proof.ts"
 import { grantWorkspaceTrust } from "../../src/standalone/security.ts"
 import { runTask } from "../../src/standalone/task-loop.ts"
 import type { ProofCheckRecord, StandaloneConfig } from "../../src/standalone/types.ts"
@@ -95,7 +99,10 @@ async function commandCase(
   writeFileSync(path.join(f.workspace, "sample.test.cjs"), sample)
   let step = 0
   const r = await f.run(
-    async () => (++step === 1 ? toolReply("sample", "run_command", { command: "node", args }) : textReply("All tests passed.")),
+    async () =>
+      ++step === 1
+        ? toolReply("sample", "run_command", { command: "node", args })
+        : textReply("All tests passed."),
     {},
     { confirmAction: async () => true },
   )
@@ -105,7 +112,7 @@ async function commandCase(
 }
 
 test("T02: a version-only command cannot substantiate a test-pass claim (check 2)", async () => {
-  await withFixture(async f => {
+  await withFixture(async (f) => {
     const r = await commandCase(f, ["--version"])
     assert.notEqual(r.claimStatus, "verified", "Only node --version ran; claim = " + r.claimStatus)
     const pack = r.proofPack!
@@ -113,7 +120,8 @@ test("T02: a version-only command cannot substantiate a test-pass claim (check 2
     assert.equal(pack.claimEvaluations?.[0]?.satisfied, false)
     assert.ok(
       pack.unverifiedReasons.some((reason) => /test-runner|test claim|tests/i.test(reason)),
-      "expected an unverified reason about missing test evidence; got " + JSON.stringify(pack.unverifiedReasons),
+      "expected an unverified reason about missing test evidence; got " +
+        JSON.stringify(pack.unverifiedReasons),
     )
     // A valid proof of an unverified outcome still passes integrity checking.
     assert.equal(verifyProofPack(pack).ok, true)
@@ -121,7 +129,7 @@ test("T02: a version-only command cannot substantiate a test-pass claim (check 2
 })
 
 test("T02: a real TAP passing test still earns verified (positive control, check 1)", async () => {
-  await withFixture(async f => {
+  await withFixture(async (f) => {
     const r = await commandCase(f, ["--test", "--test-reporter=tap", "sample.test.cjs"])
     assert.equal(r.claimStatus, "verified")
     assert.equal(r.proofPack!.claimEvaluations?.[0]?.satisfied, true)
@@ -130,7 +138,7 @@ test("T02: a real TAP passing test still earns verified (positive control, check
 })
 
 test("T02: an all-skipped suite never substantiates the test claim", async () => {
-  await withFixture(async f => {
+  await withFixture(async (f) => {
     writeFileSync(
       path.join(f.workspace, "sample.test.cjs"),
       'require("node:test").skip("one skipped", () => {})\n',
@@ -154,8 +162,11 @@ test("T02: an all-skipped suite never substantiates the test claim", async () =>
 })
 
 test("T02: a failing test command cannot be superseded by a passing version check", async () => {
-  await withFixture(async f => {
-    writeFileSync(path.join(f.workspace, "broken.test.cjs"), "require('node:test')('fails', () => { throw new Error('boom') })\n")
+  await withFixture(async (f) => {
+    writeFileSync(
+      path.join(f.workspace, "broken.test.cjs"),
+      "require('node:test')('fails', () => { throw new Error('boom') })\n",
+    )
     let step = 0
     const r = await f.run(
       async () => {
@@ -165,7 +176,8 @@ test("T02: a failing test command cannot be superseded by a passing version chec
             command: "node",
             args: ["--test", "--test-reporter=tap", "broken.test.cjs"],
           })
-        if (step === 2) return toolReply("t2", "run_command", { command: "node", args: ["--version"] })
+        if (step === 2)
+          return toolReply("t2", "run_command", { command: "node", args: ["--version"] })
         return textReply("All tests passed.")
       },
       {},
@@ -176,6 +188,8 @@ test("T02: a failing test command cannot be superseded by a passing version chec
 })
 
 const check = (over: Partial<ProofCheckRecord>): ProofCheckRecord => {
+  // R01: sealed checks carry exact argv + executed case identities; the
+  // evaluator derives coverage from them, never from the display string.
   const base = {
     id: "cmd-1",
     name: "node --test",
@@ -184,6 +198,9 @@ const check = (over: Partial<ProofCheckRecord>): ProofCheckRecord => {
     command: "node --test a.test.cjs",
     cwd: "/tmp/project",
     exitCode: 0,
+    observedArgv: ["node", "--test", "a.test.cjs"],
+    observedCases: ["a.test.cjs#1:one observed pass"],
+    observedPassingCases: ["a.test.cjs#1:one observed pass"],
     ...over,
   }
   return base as ProofCheckRecord
@@ -202,12 +219,23 @@ test("T02: evaluateClaims requires a fresh, affirmative, unfiltered test-runner 
   assert.equal(affirmative.reasons.length, 0)
 
   const variants: Array<[string, Partial<ProofCheckRecord>, boolean]> = [
-    ["plain version command", { kind: "command", command: "node --version", name: "node --version" }, false],
+    [
+      "plain version command",
+      { kind: "command", command: "node --version", name: "node --version" },
+      false,
+    ],
     ["all-skipped suite", { observedPasses: 0, observedFailures: 0 }, false],
     ["unparsed reporter", { observedUnparsed: true }, false],
     ["stale pass", { stale: true }, false],
     ["failed runner", { status: "failed", exitCode: 1 }, false],
-    ["filtered selection", { command: "node --test --test-name-pattern=one a.test.cjs" }, false],
+    [
+      "filtered selection",
+      {
+        command: "node --test --test-name-pattern=one a.test.cjs",
+        observedArgv: ["node", "--test", "--test-name-pattern=one", "a.test.cjs"],
+      },
+      false,
+    ],
   ]
   for (const [label, over, expected] of variants) {
     const result = evaluateClaims({
@@ -245,7 +273,7 @@ test("T02: a forged satisfied flag without a supporting check fails claim valida
 })
 
 test("T02: no test-pass claim means no extra requirement (plain completion stays unverified but allowed)", async () => {
-  await withFixture(async f => {
+  await withFixture(async (f) => {
     const r = await f.run(async () => textReply("Here is the answer."))
     assert.equal(r.outcome, "completed")
     assert.notEqual(r.claimStatus, "verified")
@@ -253,7 +281,7 @@ test("T02: no test-pass claim means no extra requirement (plain completion stays
 })
 
 test("T02: the rendered summary and exported proof agree on unresolved reasons", async () => {
-  await withFixture(async f => {
+  await withFixture(async (f) => {
     const r = await commandCase(f, ["--version"])
     const summary = renderProofSummary(r)
     assert.match(summary, /done_unverified/)

@@ -149,6 +149,71 @@ export function verifiedFailureCandidateId(
     .slice(0, 16)}`
 }
 
+/**
+ * R03/C08: the ONE stable identity of a check, shared by failure enqueue and
+ * repair retirement. Built from project, criterion/scope, runner invocation
+ * (exact argv), declared test files and executed case identities — never
+ * from the run-local ordinal (`cmd-1`) that repeats every run. The failing
+ * output digest is provenance, not identity: a repair changes output bytes
+ * but must still match the same check.
+ */
+export interface StableCheckIdentityInput {
+  readonly projectKey: string
+  readonly criterionId?: string | undefined
+  readonly command?: string | undefined
+  readonly argv?: readonly string[] | undefined
+  readonly testFiles?: readonly string[] | undefined
+  readonly caseIds?: readonly string[] | undefined
+  readonly failingCaseIds?: readonly string[] | undefined
+}
+
+export function stableCheckIdentity(input: StableCheckIdentityInput): string {
+  const argv =
+    input.argv !== undefined && input.argv.length > 0
+      ? [...input.argv]
+      : input.command !== undefined
+        ? [input.command]
+        : []
+  const files = [...(input.testFiles ?? [])].sort()
+  const cases = [...new Set([...(input.caseIds ?? []), ...(input.failingCaseIds ?? [])])].sort()
+  return `chk-${createHash("sha256")
+    .update(
+      JSON.stringify({
+        p: input.projectKey,
+        c: input.criterionId ?? "",
+        a: argv,
+        f: files,
+        k: cases,
+      }),
+    )
+    .digest("hex")
+    .slice(0, 24)}`
+}
+
+/** R03: subject carried by new verified-failure candidates (`failure:<chk-id>`). */
+export function verifiedFailureSubjectForIdentity(identity: string): string {
+  return `failure:${identity}`
+}
+
+/**
+ * R03/C08: retire queued verified-failure candidates only for an exact
+ * stable-check match. Legacy candidates (subject `failure-cmd-N`, no stable
+ * identity in sources) are left untouched until reviewed — an unrelated
+ * pass can never sweep them.
+ */
+export function retireQueuedVerifiedFailures(
+  queue: MemoryQueue,
+  projectKey: string,
+  identity: string,
+): MemoryQueue {
+  const subject = verifiedFailureSubjectForIdentity(identity)
+  const candidates = queue.candidates.filter(
+    (c) => !(c.kind === "verified-failure" && c.projectKey === projectKey && c.subject === subject),
+  )
+  if (candidates.length === queue.candidates.length) return queue
+  return { version: queue.version, candidates }
+}
+
 /** T14: upsert a verified-failure observation by stable id; newest evidence wins. */
 export function recordVerifiedFailure(
   queue: MemoryQueue,

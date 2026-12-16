@@ -37,7 +37,6 @@ export async function rankSemanticMemories(
     .map((item) => item.memory)
 }
 
-
 type SemanticRanker = (
   query: string,
   memories: readonly MemoryRecord[],
@@ -67,7 +66,22 @@ export function createSemanticRankerCache(
   const digestOf = (query: string, memories: readonly MemoryRecord[]): string => {
     const hash = createHash("sha256").update(query)
     for (const memory of memories) {
-      hash.update("\u0000" + memory.id + "\u0000" + memory.updatedAt + "\u0000" + memory.content)
+      // R03/C10: the embedding input is `${subject}: ${content}` — the key
+      // must cover the complete input (subject included), plus scope so a
+      // record re-scoped between projects can never hit another project's
+      // cached ranking.
+      hash.update(
+        "\u0000" +
+          memory.id +
+          "\u0000" +
+          memory.scope +
+          "\u0000" +
+          memory.subject +
+          "\u0000" +
+          memory.updatedAt +
+          "\u0000" +
+          memory.content,
+      )
     }
     return hash.digest("hex")
   }
@@ -94,7 +108,10 @@ export function createSemanticRankerCache(
       totalBytes -= existing.bytes
       entries.delete(key)
     }
-    const record = { bytes: Buffer.byteLength(key) + ids.reduce((sum, id) => sum + id.length * 2 + 8, 0), ids }
+    const record = {
+      bytes: Buffer.byteLength(key) + ids.reduce((sum, id) => sum + id.length * 2 + 8, 0),
+      ids,
+    }
     entries.set(key, record)
     totalBytes += record.bytes
     for (const [oldKey, old] of entries) {

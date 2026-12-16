@@ -3,10 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import test from "node:test"
-import {
-  registerGeneratedCheck,
-  type CheckPlan,
-} from "../../src/standalone/check-plan.ts"
+import { registerGeneratedCheck, type CheckPlan } from "../../src/standalone/check-plan.ts"
 
 function gapPlan(): CheckPlan {
   return {

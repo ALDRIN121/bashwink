@@ -159,7 +159,7 @@ bashwink
 
 On a clean profile (`standalone.json` absent), Bashwink starts in first-time setup with no provider or model selected (ignoring `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `CMD_API_KEY`, or OpenCode/Hermes/Pi configs). Choose a hosted (`https://`) or local (`127.0.0.1` / `localhost` / `::1`) OpenAI-compatible endpoint, model ID, and credential mode (None, environment variable name, or key file path), then confirm saving.
 
-Zero outbound network requests are sent during install, startup, or setup. Cancelling setup writes no partial profile. Use `bashwink setup` later to update or switch providers.
+Setup itself makes no network requests: choosing a provider, model, and credential reference is local only. Optional, explicitly requested actions (`f` fetch-models in the picker, the wizard's sample test, `/test`) do send requests to the endpoint you selected. Cancelling setup writes no partial profile, and cancelling a destination switch discards the staged change — the previously saved profile stays on disk unchanged. Use `bashwink setup` later to update or switch providers.
 
 ### 4. Complete your first coding task
 
@@ -238,7 +238,7 @@ Interactive commands inside `bashwink`: `/setup`, `/trust`, `/help`, `/exit` (`C
 
 ## Architecture, seams, and evidence
 
-- **Explicit provider setup (`standalone.json`):** No provider or model is selected automatically from `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `CMD_API_KEY`, or external `~/.opencode` / `~/.hermes` / `~/.pi` files. Zero outbound connections happen during install, launch, setup, or cancellation.
+- **Explicit provider setup (`standalone.json`):** No provider or model is selected automatically from `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `CMD_API_KEY`, or external `~/.opencode` / `~/.hermes` / `~/.pi` files. No outbound connections happen during install, launch, or setup; only explicitly requested probes (fetch-models, sample test, `/test`, and your prompts) contact the selected endpoint.
 - **Credentials without key storage:** Config stores either no key (`kind: "none"`), an env variable name (`kind: "env"`), or a key file path (`kind: "file"`). Shell commands run via `shell: false` with provider and secret env vars scrubbed, and literal secrets redacted before hashing into `evidence.jsonl`.
 - **Budgets and loop protection.** Bashwink checks request, token, and elapsed-time budgets before sending model requests. It also stops after three consecutive identical tool failures. Configure dollar limits with your provider.
 - **Future integrations cleanly decoupled:** [task-loop.ts](packages/bw-cli/src/standalone/task-loop.ts) emits typed `TaskEvent`s and accepts an optional workspace-scoped `ContextProvider` (filtering foreign workspaces and labeling retrieved context untrusted) independently of [terminal.ts](packages/bw-cli/src/standalone/terminal.ts) and [provider.ts](packages/bw-cli/src/standalone/provider.ts).
@@ -267,7 +267,7 @@ python3 scripts/verify_bashwink_docs.py --check-manifest
 
 - **Not an OS sandbox:** Workspace trust, diff previews, command confirmations, symlink/`.git`/protected-root checks reduce accidents, but approved shell commands execute with your OS user permissions. `bashwink --sandbox` is not shipped in standalone `0.2.0-alpha.4` and fails closed with exit `3`. Phase 4 adds a native macOS `sandbox-exec` (Seatbelt) backend used by `team` shell workers and exercised by `bashwink sandbox suite` — it is macOS-only and refuses native execution on Linux and Windows.
 - **OpenAI-compatible endpoint scope:** Talks HTTPS (hosted) or loopback HTTP/HTTPS (local) Chat Completions; MCP servers remain out of scope for this foreground single-task alpha. Phase 4 team workers exist behind the open Phase 4 gate; they are not part of the released alpha surface.
-- **Platform verification status:** Qualified locally on macOS Apple Silicon (`darwin-arm64`) on both Node `v22.13.0` and `v22.23.2`. Windows x64 (`win32-x64`), macOS Intel (`darwin-x64`), Linux x64/ARM64 (glibc & musl) remain **UNVERIFIED** until run on those hosts/runners; see [supported platforms](docs/bashwink/SUPPORTED_PLATFORMS.md).
+- **Platform verification status:** Qualified locally on macOS Apple Silicon (`darwin-arm64`) on Node `v22.13.0`, `v22.23.2`, and `v24.19.0`, including measured Seatbelt enforcement in the installed successor audit (2026-12-17 second corrective pass). Windows x64 (`win32-x64`), macOS Intel (`darwin-x64`), Linux x64/ARM64 (glibc & musl) remain **UNVERIFIED** until run on those hosts/runners; see [supported platforms](docs/bashwink/SUPPORTED_PLATFORMS.md).
 - **Historical fork baseline:** Legacy `v0.1.0-alpha.1` scripts and `vendor/engine/` are retained only as the documented rollback baseline ([ADR-015](docs/bashwink/ADR-015-STANDALONE-CODING-ALPHA.md), `e4d675111fc93906803dd638af4d36eaf6ad91f0`). Do not use `scripts/build_npm_package.py` on `main`; use `npm run install:local`.
 
 ## License

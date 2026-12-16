@@ -138,14 +138,23 @@ export const BUILTIN_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
     parameters: {
       type: "object",
       properties: {
-        query: { type: "string", description: "Literal text to search for (non-empty, max 1024 bytes)." },
-        root: { type: "string", description: "Relative directory inside the workspace (default '.')." },
+        query: {
+          type: "string",
+          description: "Literal text to search for (non-empty, max 1024 bytes).",
+        },
+        root: {
+          type: "string",
+          description: "Relative directory inside the workspace (default '.').",
+        },
         include: {
           type: "array",
           items: { type: "string" },
           description: "Optional path substrings that files must contain to be searched.",
         },
-        cursor: { type: "string", description: "Continuation cursor from a previous search_code result." },
+        cursor: {
+          type: "string",
+          description: "Continuation cursor from a previous search_code result.",
+        },
         maxMatches: { type: "integer", description: "Match cap (default 50, max 200)." },
       },
       required: ["query"],

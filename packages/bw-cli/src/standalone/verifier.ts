@@ -795,6 +795,8 @@ export function planCriterionComparisons(
   readonly command: readonly string[]
   readonly baseDir: string
   readonly candidateDir: string
+  /** R01/C14: contract-only plans declare no expected cases. */
+  readonly caseIds: readonly string[]
 }[] {
   const plans: {
     criterionId: string
@@ -803,6 +805,7 @@ export function planCriterionComparisons(
     command: readonly string[]
     baseDir: string
     candidateDir: string
+    caseIds: readonly string[]
   }[] = []
   for (const criterion of contract.criteria) {
     if (criterion.status === "dropped" || criterion.command === undefined) continue
@@ -819,6 +822,7 @@ export function planCriterionComparisons(
       command: tokens,
       baseDir,
       candidateDir,
+      caseIds: [],
     })
   }
   return plans
@@ -1365,6 +1369,9 @@ export async function runIndependentVerification(
     const cmp = await compareVerificationTrees({
       testPath: plan.testPath,
       testPaths: plan.testPaths,
+      ...(plan.caseIds !== undefined && plan.caseIds.length > 0
+        ? { expectedCaseIds: plan.caseIds }
+        : {}),
       // R3-002: explicitly protected inputs (helpers/fixtures/config declared
       // in the baseline) require byte-identity across trees. Files merely
       // present in the frozen snapshot are base-drift-checked only — the

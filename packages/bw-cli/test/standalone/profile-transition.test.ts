@@ -11,10 +11,7 @@ import {
 } from "../../src/standalone/profile-transition.ts"
 import type { SessionRecord } from "../../src/standalone/session.ts"
 import type { StandaloneConfig } from "../../src/standalone/types.ts"
-import {
-  confirmDestinationTransition,
-  type TerminalIO,
-} from "../../src/standalone/terminal.ts"
+import { confirmDestinationTransition, type TerminalIO } from "../../src/standalone/terminal.ts"
 
 const base: StandaloneConfig = {
   version: 1,
@@ -46,18 +43,40 @@ test("T06: unchanged destination is not a boundary", () => {
 })
 
 test("T06: origin, path, protocol, model, deployment and key changes are boundaries", () => {
-  assert.ok(compareDestinations(base, { ...base, baseURL: "https://api.example.test/v1" }).reasons.includes("origin"))
-  assert.ok(compareDestinations(base, { ...base, baseURL: "http://127.0.0.1:8000/v2" }).reasons.includes("base-path"))
-  assert.ok(compareDestinations(base, { ...base, wireProtocol: "anthropic-messages" }).reasons.includes("protocol"))
+  assert.ok(
+    compareDestinations(base, { ...base, baseURL: "https://api.example.test/v1" }).reasons.includes(
+      "origin",
+    ),
+  )
+  assert.ok(
+    compareDestinations(base, { ...base, baseURL: "http://127.0.0.1:8000/v2" }).reasons.includes(
+      "base-path",
+    ),
+  )
+  assert.ok(
+    compareDestinations(base, { ...base, wireProtocol: "anthropic-messages" }).reasons.includes(
+      "protocol",
+    ),
+  )
   assert.ok(compareDestinations(base, { ...base, model: "model-b" }).reasons.includes("model"))
-  assert.ok(compareDestinations(base, { ...base, providerId: "other" }).reasons.includes("deployment"))
-  const keyChange = compareDestinations(base, { ...base, credential: { kind: "env", variable: "B_KEY" } })
+  assert.ok(
+    compareDestinations(base, { ...base, providerId: "other" }).reasons.includes("deployment"),
+  )
+  const keyChange = compareDestinations(base, {
+    ...base,
+    credential: { kind: "env", variable: "B_KEY" },
+  })
   assert.ok(keyChange.reasons.includes("key-reference"))
-  assert.ok(compareDestinations(base, { ...base, headers: { "x-team": "b" } }).reasons.includes("headers"))
+  assert.ok(
+    compareDestinations(base, { ...base, headers: { "x-team": "b" } }).reasons.includes("headers"),
+  )
 })
 
 test("T06: a changed key reference is evaluated even when the host is unchanged", () => {
-  const cmp = compareDestinations(base, { ...base, credential: { kind: "file", path: "/tmp/key-b" } })
+  const cmp = compareDestinations(base, {
+    ...base,
+    credential: { kind: "file", path: "/tmp/key-b" },
+  })
   assert.equal(cmp.changed, true)
   assert.deepEqual([...cmp.reasons], ["key-reference"])
 })
@@ -90,7 +109,10 @@ function sessionWithHistory(): SessionRecord {
     checkpoints: [],
     usage: { requests: 1, inputTokens: 1, outputTokens: 1, totalTokens: 2 },
   } as unknown as SessionRecord["turns"][number]
-  const message = { role: "user", content: "neutral-marker" } as unknown as SessionRecord["messages"][number]
+  const message = {
+    role: "user",
+    content: "neutral-marker",
+  } as unknown as SessionRecord["messages"][number]
   return {
     ...s,
     messages: [message],
@@ -145,7 +167,12 @@ test("T06: transition event is sanitized and carries only recipient origins and 
     { ...base, model: "model-b", credential: { kind: "env", variable: "SECRET_NAME" } },
     sessionWithHistory(),
   )
-  const event = buildTransitionEvent(plan.comparison, plan.summary, "fresh", "2026-12-16T00:00:00.000Z")
+  const event = buildTransitionEvent(
+    plan.comparison,
+    plan.summary,
+    "fresh",
+    "2026-12-16T00:00:00.000Z",
+  )
   assert.equal(event.kind, "destination-transition")
   assert.equal(event.choice, "fresh")
   assert.equal(event.nextOrigin, "http://127.0.0.1:8000")
@@ -196,7 +223,12 @@ test("T06: Enter on a destination change defaults to a fresh session", async () 
 test("T06: explicit transfer moves the session history only on request", async () => {
   const session = sessionWithHistory()
   const fake = fakeIo(["transfer"])
-  const outcome = await confirmDestinationTransition(fake.io, base, { ...base, model: "model-b" }, session)
+  const outcome = await confirmDestinationTransition(
+    fake.io,
+    base,
+    { ...base, model: "model-b" },
+    session,
+  )
   assert.equal(outcome.proceed, true)
   assert.equal(outcome.session.id, session.id)
   assert.ok(fake.output.join("").includes("Previous recipient"))
@@ -205,7 +237,12 @@ test("T06: explicit transfer moves the session history only on request", async (
 test("T06: cancel keeps the previous destination and session untouched", async () => {
   const session = sessionWithHistory()
   const fake = fakeIo(["cancel"])
-  const outcome = await confirmDestinationTransition(fake.io, base, { ...base, model: "model-b" }, session)
+  const outcome = await confirmDestinationTransition(
+    fake.io,
+    base,
+    { ...base, model: "model-b" },
+    session,
+  )
   assert.equal(outcome.proceed, false)
   assert.equal(outcome.session.id, session.id)
   assert.ok(fake.output.join("").includes("cancelled"))
@@ -214,7 +251,12 @@ test("T06: cancel keeps the previous destination and session untouched", async (
 test("T06: an empty session has nothing to protect and is not prompted", async () => {
   const session = emptySession()
   const fake = fakeIo([])
-  const outcome = await confirmDestinationTransition(fake.io, base, { ...base, model: "model-b" }, session)
+  const outcome = await confirmDestinationTransition(
+    fake.io,
+    base,
+    { ...base, model: "model-b" },
+    session,
+  )
   assert.equal(outcome.proceed, true)
   assert.equal(outcome.session.id, session.id)
   assert.equal(fake.output.length, 0)

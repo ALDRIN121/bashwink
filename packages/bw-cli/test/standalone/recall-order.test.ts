@@ -4,11 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import test from "node:test"
-import {
-  memoryStorePath,
-  resolveRepoScope,
-  writeMemoryStore,
-} from "../../src/standalone/memory.ts"
+import { memoryStorePath, resolveRepoScope, writeMemoryStore } from "../../src/standalone/memory.ts"
 import { createMemoryContextProvider } from "../../src/standalone/memory-search.ts"
 
 const now = "2026-12-16T00:00:00.000Z"
@@ -26,10 +22,15 @@ test("T12: five stale keyword hits cannot displace the current note (check 9)", 
         kind: "convention" as const,
         subject: `note${i}`,
         content: stale ? "turquoise" : "turquoise appears in the current design guide",
-        provenance:
-          stale
-            ? { branch: null, commit: null, capturedAt: now, sourceFiles: ["retired.txt"], hashes: { "retired.txt": "1".repeat(64) } }
-            : { branch: null, commit: null, capturedAt: now, sourceFiles: [], hashes: {} },
+        provenance: stale
+          ? {
+              branch: null,
+              commit: null,
+              capturedAt: now,
+              sourceFiles: ["retired.txt"],
+              hashes: { "retired.txt": "1".repeat(64) },
+            }
+          : { branch: null, commit: null, capturedAt: now, sourceFiles: [], hashes: {} },
         createdAt: now,
         updatedAt: now,
       }
@@ -46,7 +47,6 @@ test("T12: five stale keyword hits cannot displace the current note (check 9)", 
     rmSync(workspace, { recursive: true, force: true })
   }
 })
-
 
 test("T14/T12: a source edited during semantic ranking is not presented (final freshness recheck)", async () => {
   const workspace = mkdtempSync(path.join(tmpdir(), "bw-recall-"))

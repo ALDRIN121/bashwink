@@ -458,6 +458,10 @@ export function planToComparisons(
   readonly command: readonly string[]
   readonly baseDir: string
   readonly candidateDir: string
+  /** R01/C14: required case identities survive conversion (never dropped). */
+  readonly caseIds: readonly string[]
+  /** R01: pinned test-byte digest from the plan. */
+  readonly testHash: string
 }[] {
   return plan.checks.map((check) => ({
     criterionId: check.criterionId,
@@ -466,5 +470,7 @@ export function planToComparisons(
     command: check.command,
     baseDir,
     candidateDir,
+    caseIds: [...check.caseIds],
+    testHash: check.testHash,
   }))
 }

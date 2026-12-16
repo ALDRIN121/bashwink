@@ -29,9 +29,15 @@ test("T20: repeated identical ranking is served from cache; changed content miss
     return [...memories].reverse()
   })
   const first = await rank("alpha", [one, two])
-  assert.deepEqual(first.map((m) => m.id), ["m2", "m1"])
+  assert.deepEqual(
+    first.map((m) => m.id),
+    ["m2", "m1"],
+  )
   const second = await rank("alpha", [one, two])
-  assert.deepEqual(second.map((m) => m.id), ["m2", "m1"])
+  assert.deepEqual(
+    second.map((m) => m.id),
+    ["m2", "m1"],
+  )
   assert.equal(calls, 1)
   await rank("alpha", [one, memory("m2", "beta changed")])
   assert.equal(calls, 2)
@@ -50,12 +56,20 @@ test("T20: concurrent identical requests share one ranking call", async () => {
     await gate
     return memories
   })
-  const pending = Promise.all([rank("alpha", [one, two]), rank("alpha", [one, two]), rank("alpha", [one, two])])
+  const pending = Promise.all([
+    rank("alpha", [one, two]),
+    rank("alpha", [one, two]),
+    rank("alpha", [one, two]),
+  ])
   assert.equal(calls, 1)
   release?.()
   const results = await pending
   assert.equal(calls, 1)
-  for (const result of results) assert.deepEqual(result.map((m) => m.id), ["m1", "m2"])
+  for (const result of results)
+    assert.deepEqual(
+      result.map((m) => m.id),
+      ["m1", "m2"],
+    )
 })
 
 test("T20: entry and byte bounds evict old results", async () => {

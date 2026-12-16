@@ -715,7 +715,10 @@ async function executeSandboxed(
   // process even if the root timed out and was killed before a linked ps
   // snapshot could observe its ancestry.
   const envMarker = `${process.pid}-${Date.now()}-${Math.floor(Math.random() * 1e9)}`
-  const tracker = process.platform === "darwin" ? new DescendantTracker(runPolicyPath, process.pid, envMarker) : undefined
+  const tracker =
+    process.platform === "darwin"
+      ? new DescendantTracker(runPolicyPath, process.pid, envMarker)
+      : undefined
   tracker?.captureBaseline()
   tracker?.sample()
   if (tracker !== undefined && tracker.enumerationFailed)
@@ -728,7 +731,7 @@ async function executeSandboxed(
     result = await executePreparedCommand(sandboxedCommand(request, runPolicyPath), config, {
       timeoutMs: options.timeoutMs ?? 2_147_483_647,
       signal,
-      baseEnv: { ...(options.baseEnv ?? {}), BW_R4_RUN_MARKER: envMarker },
+      baseEnv: { ...options.baseEnv, BW_R4_RUN_MARKER: envMarker },
       ...(options.activeSecret !== undefined ? { activeSecret: options.activeSecret } : {}),
       // R4-007 (round 3): the spawned pid is the workload root -- exact
       // ownership, no marker-window inference.
@@ -853,11 +856,7 @@ class DescendantTracker {
   /** Direct-child pids present before this run launched (siblings/sentinels). */
   readonly baselineChildren = new Set<number>()
   enumerationFailed = false
-  constructor(
-    markerPolicyPath: string,
-    coordinatorPid: number = process.pid,
-    envMarker = "",
-  ) {
+  constructor(markerPolicyPath: string, coordinatorPid: number = process.pid, envMarker = "") {
     this.marker = markerPolicyPath
     this.coordinatorPid = coordinatorPid
     this.envMarker = envMarker

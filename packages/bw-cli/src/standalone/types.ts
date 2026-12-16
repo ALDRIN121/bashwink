@@ -52,6 +52,10 @@ export interface SystemMessage {
 export interface UserMessage {
   readonly role: "user"
   readonly content: string
+  /** R05/C11: stable internal identity. The active task and its amendments
+   * carry ids; system-generated notices never do, so compaction can pin
+   * the true request instead of the last user-role text. */
+  readonly messageId?: string
 }
 
 export interface ToolCall {
@@ -199,6 +203,16 @@ export interface ProofCheckRecord {
   readonly observedSkipped?: number
   /** Sealed marker: recognized test runner whose output had no parseable summary. */
   readonly observedUnparsed?: boolean
+  /** R01: exact argv tokens of the executed invocation (coverage is never
+   * re-derived by splitting the display string). */
+  readonly observedArgv?: readonly string[]
+  /** R01: case identities the runner actually executed (leaves only; suite
+   * container rows excluded). Absent on pre-R01 proofs. */
+  readonly observedCases?: readonly string[]
+  /** R01: sorted executed-case identities that passed. */
+  readonly observedPassingCases?: readonly string[]
+  /** R01: sorted executed-case identities that failed. */
+  readonly observedFailingCases?: readonly string[]
 }
 
 export interface CriterionOutcomeRecord {
@@ -255,6 +269,16 @@ export interface ClaimEvaluationRecord {
   readonly satisfied: boolean
   readonly checkIds: readonly string[]
   readonly reason?: string
+  /** R01: workspace-relative test files the user/contract explicitly
+   * requested before execution. Empty/absent = no frozen file scope. */
+  readonly requestedTestFiles?: readonly string[]
+  /** R01: requested files with no complete fresh passing coverage. */
+  readonly missingTestFiles?: readonly string[]
+  /** R01: case identities required (contract/check-plan) but not covered by
+   * a complete fresh passing observation. */
+  readonly missingCaseIds?: readonly string[]
+  /** R01: executed case identities that form the covering evidence. */
+  readonly coveredCaseIds?: readonly string[]
 }
 
 export interface ProofPackManifest {
@@ -286,6 +310,9 @@ export interface ProofPackManifest {
   readonly manualReviews?: readonly ManualReviewRecord[]
   /** T02 claim bindings; additive, absent on proofs produced before this field existed. */
   readonly claimEvaluations?: readonly ClaimEvaluationRecord[]
+  /** R01: frozen requested test-file scope for this run (prompt/contract),
+   * recorded before execution; empty when no explicit scope was frozen. */
+  readonly requestedTestFiles?: readonly string[]
   readonly binding?: {
     readonly contract?: import("../contract.ts").TaskContract
     readonly finalTreeDigest?: string
@@ -349,6 +376,12 @@ export interface CommandOutcomeRecord {
    * verification both treat this as non-affirmative.
    */
   readonly observedUnparsed?: boolean
+  /** R01: executed case identities parsed from this command's output. */
+  readonly observedCases?: readonly string[]
+  /** R01: passing executed-case identities from this command's output. */
+  readonly observedPassingCases?: readonly string[]
+  /** R01: failing executed-case identities from this command's output. */
+  readonly observedFailingCases?: readonly string[]
   readonly outputDigest?: string
   readonly evidenceSeq?: number
   readonly evidenceHash?: string
@@ -380,6 +413,18 @@ export interface RunSummaryRecord {
     readonly inputTokens: number
     readonly outputTokens: number
     readonly totalTokens: number
+    /** R06: per-attempt settlement ledger (reported/estimated/charged). */
+    readonly attempts?: readonly {
+      readonly id: string
+      readonly reported?: {
+        readonly inputTokens?: number
+        readonly outputTokens?: number
+        readonly totalTokens?: number
+      }
+      readonly estimated: { readonly inputTokens: number; readonly outputTokens: number }
+      readonly chargedTotal: number
+      readonly uncertain: boolean
+    }[]
     /** Pricing fields stored by earlier standalone releases. */
     readonly costUsd?: number
     readonly estimatedCostUsd?: number

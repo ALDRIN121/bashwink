@@ -36,12 +36,61 @@ export interface WorkspaceDigestOptions {
   readonly maxElapsedMs?: number
 }
 
+/**
+ * R07: resolve the ONE effective scan policy for a run. Precedence:
+ * explicit caller choice > user-controlled env (`BASHWINK_DIGEST_POLICY`)
+ * > bounded `fast` default. Resolution never silently grows limits; an
+ * unrecognized env value is refused by returning the default AND naming
+ * it in `warning` for the UI/log surface.
+ */
+export function resolveDigestPolicy(
+  env: NodeJS.ProcessEnv = process.env,
+  explicit?: DigestPolicyName,
+): {
+  readonly name: DigestPolicyName
+  readonly policy: DigestScanPolicy
+  readonly warning?: string
+} {
+  if (explicit !== undefined) return { name: explicit, policy: DIGEST_POLICIES[explicit] }
+  const raw = env["BASHWINK_DIGEST_POLICY"]?.trim().toLowerCase()
+  if (raw === "large") return { name: "large", policy: DIGEST_POLICIES.large }
+  if (raw === "fast" || raw === undefined || raw === "") {
+    return { name: "fast", policy: DIGEST_POLICIES.fast }
+  }
+  return {
+    name: "fast",
+    policy: DIGEST_POLICIES.fast,
+    warning: `BASHWINK_DIGEST_POLICY='${raw}' is not recognized; using bounded fast-v1 (set 'large' deliberately for full checkouts)`,
+  }
+}
+
+/** R07: explain a scan refusal with the bound that failed + the bigger lever. */
+export function explainDigestRefusal(policy: string, reason: string | undefined): string {
+  const base = reason ?? "tree scan failed"
+  if (policy === "fast-v1" || policy === "custom") {
+    return `${base} under ${policy}; for a full checkout, deliberately select the large policy (BASHWINK_DIGEST_POLICY=large or --digest-policy large) and restart the comparison under one policy`
+  }
+  return `${base} under ${policy}`
+}
+
+let scanBuffer: Buffer | undefined
+function sharedScanBuffer(): Buffer {
+  // R07: one fixed-size buffer reused across files (was: 1MiB alloc per file).
+  scanBuffer ??= Buffer.allocUnsafe(1024 * 1024)
+  return scanBuffer
+}
+
 /** Hash a bounded workspace tree. Incomplete observations cannot establish freshness. */
 export function captureWorkspaceTreeDigest(
   workspace: string,
   options: WorkspaceDigestOptions = {},
 ): WorkspaceDigest {
-  const named = options.policy === "large" ? DIGEST_POLICIES.large : DIGEST_POLICIES.fast
+  const named =
+    options.policy === "large"
+      ? DIGEST_POLICIES.large
+      : options.policy === "fast"
+        ? DIGEST_POLICIES.fast
+        : resolveDigestPolicy().policy
   const overridden =
     options.maxFiles !== undefined ||
     options.maxBytes !== undefined ||
@@ -93,7 +142,8 @@ export function captureWorkspaceTreeDigest(
     for (const item of pending) {
       if (Date.now() > deadline) return { policy, reason: "tree scan timed out" }
       if (item.kind === "symlink") return { policy, reason: `symbolic link: ${item.relative}` }
-      if (item.kind === "unsupported") return { policy, reason: `unsupported file: ${item.relative}` }
+      if (item.kind === "unsupported")
+        return { policy, reason: `unsupported file: ${item.relative}` }
       if (item.kind === "directory") {
         entries.push([item.relative, "directory"])
         continue
@@ -105,7 +155,7 @@ export function captureWorkspaceTreeDigest(
       // T08 item 2: stream each file in fixed-size chunks so hashing a large
       // file never loads it whole into memory; identity is rechecked after.
       const hash = createHash("sha256")
-      const buffer = Buffer.allocUnsafe(1024 * 1024)
+      const buffer = sharedScanBuffer()
       let offset = 0
       const fd = openSync(item.full, "r")
       try {
@@ -143,7 +193,9 @@ export function captureWorkspaceTreeDigest(
     }
     return {
       policy,
-      digest: createHash("sha256").update(JSON.stringify({ policy: boundPolicy, entries })).digest("hex"),
+      digest: createHash("sha256")
+        .update(JSON.stringify({ policy: boundPolicy, entries }))
+        .digest("hex"),
     }
   } catch {
     return { policy, reason: "tree scan failed" }

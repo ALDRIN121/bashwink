@@ -56,21 +56,47 @@ Helper: ~/.hermes/cache/scratch/bashwink-work/reg.sh <node-version> reruns the s
 
 T06 (consent before session-data transfer). Then T07-T11, T13-T16 in dependency order.
 
+## Second corrective pass (Bashwink_Followup_Kit, 2026-12-17)
 
+Base revision `b810dd68eca5ccae682f71bb8599e3170bb16882` (main). Host:
+macOS arm64; Node v22.13.0 / v22.23.2 / v24.19.0; Bun 1.4.4.
 
+Baseline (unmodified tree): original 9 checks 9/9 on all three Nodes;
+new 20 checks 5/20 (exit 1) on all three. After this pass: orig-9 9/9,
+new-20 20/20 from source AND from the installed package (Node 22.13.0),
+standalone suite 666/666 on Node 22.13.0 and 666/666 on Node 24.19.0,
+typecheck/lint/format exit 0, secret scan clean (positive control fires),
+successor audit 13/13 incl. measured enforcement on this host,
+install/e2e (13/13 PTY)/independence exit 0, evidence suite 89/89.
 
+| Repair | Disposition | Evidence |
+|---|---|---|
+| R00 | done (local) | lint x2 fixed (`stripVTControlCharacters`, spread fallback); synthetic secrets assembled at runtime (no scanner weakening); root `test` = cli+evidence only; `bun fmt` clean; `git diff --check` clean |
+| R01 | done (local) | frozen prompt/contract scope; sealed argv+cases; complete-summary-only TAP; suite rows excluded; caseIds through comparisons; offline re-derivation (C01–C05, C13, C14, C19) |
+| R02 | done (local) | picker/wizard stage drafts; commit only after destination consent; cancel leaves disk byte-identical (C07, C15, C20) |
+| R03 | done (local) | stable check identity (no ordinal retirement); post-rank revalidation; subject+scope cache key; skill fixture re-derivation (C08–C10, C16) |
+| R04 | done (local) | v2 in-file cursor; one effective tool registry for prompt+wire (C06, C18) |
+| R05 | done (local) | stable task messageId pinning; synthetic notices unprotected/evictable (C11) |
+| R06 | done (local) | o-series `max_completion_tokens`; per-attempt reported/estimated/charged ledger; wire-body test |
+| R07 | done (local) | `resolveDigestPolicy` (explicit > env > fast); refusal explanations; shared scan buffer |
+| R08 | done (local, this host) | successor split selection/refusal/qualification; measured pass on darwin-arm64. Linux/Windows positive controls remain OPEN |
+| R09 | done (local) | UUID reservation ids (C17); Windows path fixes in ledger tests reviewed — Windows runner evidence still OPEN |
+| R10 | partial (measured) | recorder benchmark on this host (below); segments deferred — full-hash integrity kept deliberately |
+| R11 | done (local) | exact tuple validation; failure-inclusive efficiency; rates in [0,1] (C12) |
+| R12 | partial | this ledger + TEST_EVIDENCE addendum; register rows unchanged (see below); one-candidate qualification blocked on Linux/Windows + clean-commit build |
 
+Recorder benchmark (dkit script, Node 22.13.0, darwin-arm64, this pass):
+append p50 4.91 / 5.95 / 11.34 / 18.70 ms at 0 / 1k / 5k / 10k events
+(review baseline: 0.17 / 2.15 / 10.27 / 22.01 ms on Linux x64). Same
+history-linear shape; verify counts 25 / 1025 / 5025 / 10025. No format
+change: a rolling hash cannot detect closed-prefix edits, so full
+validation stays until a protected backing store exists (T19 open).
 
-
-
-
-
-
-
-
-
-
-
-
-
-
+Register honesty: BW-062 stays In progress (qualified-host evidence is
+darwin-only here; Linux/Windows positives outstanding). BW-063/064/065/
+071/077/095 stay In progress — this pass satisfies their named checks
+(C08/C14/successor) but not their full acceptance text (cross-host,
+governor/review-pack depth, skill rollback drill on installed build).
+Phase 3 gate remains OPEN. Release recommendation: still BLOCKED for
+general release (cross-host qualification + clean-commit candidate);
+supervised alpha use on this host is supported by the evidence above.

@@ -175,7 +175,7 @@ function defaultParentGrant(config?: StandaloneConfig): ParentGrant {
       "no saved standalone config: run `bashwink setup` first (refusing to invent parent authority)",
     )
   return {
-    tools: ["list_files", "read_file", "edit_file", "run_command", "execute_code"],
+    tools: ["list_files", "read_file", "search_code", "edit_file", "run_command", "execute_code"],
     writablePaths: ["."],
     readablePaths: ["."],
     network: false,

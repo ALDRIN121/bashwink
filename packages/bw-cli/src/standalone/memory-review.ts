@@ -9,6 +9,7 @@
 import { createHash } from "node:crypto"
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import path from "node:path"
+import { acquireFileLock } from "../../../bw-evidence/src/file-lock.ts"
 import { commitCandidate, type MemoryCandidate } from "./memory-candidates.ts"
 import {
   scopeMatches,
@@ -107,6 +108,56 @@ export function writeQueue(file: string, queue: MemoryQueue): void {
   writeFileSync(temp, `${JSON.stringify(queue, null, 2)}\n`, { encoding: "utf8", mode: 0o600 })
   renameSync(temp, file)
   chmodSync(file, 0o600)
+}
+
+/**
+ * T13: reread-mutate-replace the review queue under the shared cross-process
+ * lock (the same audited primitive as the ledger and board locks). Only the
+ * short read/mutate/write section runs while holding the lock — callers must
+ * keep user prompts, model calls and embedding work outside it. Lock timeout
+ * surfaces instead of silently writing over another writer's snapshot.
+ */
+export function updateQueue(
+  file: string,
+  mutate: (queue: MemoryQueue) => MemoryQueue,
+  options: { readonly timeoutMs?: number } = {},
+): MemoryQueue {
+  const lock = acquireFileLock(`${file}.lock`, { timeoutMs: options.timeoutMs ?? 10_000 })
+  try {
+    const next = mutate(readQueue(file))
+    writeQueue(file, next)
+    return next
+  } finally {
+    lock.release()
+  }
+}
+
+/**
+ * T14: stable identity for a verified failure observation. The same failing
+ * check digest observed again by a later run is the same piece of advice, so it
+ * maps to one candidate id (scoped by project identity) instead of re-queueing
+ * a new note for every run.
+ */
+export function verifiedFailureCandidateId(
+  projectKey: string,
+  subject: string,
+  checkDigest: string,
+): string {
+  return `vf-${createHash("sha256")
+    .update(`${projectKey}\u0000${subject}\u0000${checkDigest}`)
+    .digest("hex")
+    .slice(0, 16)}`
+}
+
+/** T14: upsert a verified-failure observation by stable id; newest evidence wins. */
+export function recordVerifiedFailure(
+  queue: MemoryQueue,
+  observation: QueuedCandidate,
+): MemoryQueue {
+  return {
+    version: queue.version,
+    candidates: [...queue.candidates.filter((c) => c.id !== observation.id), observation],
+  }
 }
 
 /** Add extracted candidates. An identical candidate already queued is not duplicated. */

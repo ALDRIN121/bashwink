@@ -300,6 +300,7 @@ export function scrubbedChildEnv(
     "BASHWINK_BOARD_RUN",
     "BASHWINK_BOARD_ACTOR",
     "BASHWINK_BOARD_TOKEN",
+    "BW_R4_RUN_MARKER",
   ]) {
     // R4-014 (round 5): only EXPLICITLY COORDINATOR-SET values travel.
     // Callers that inherit ambient process.env (tools.ts fallbacks)
@@ -575,7 +576,7 @@ export function permissionsFilePath(configDirectory: string): string {
 }
 
 function emptyWorkspacePermissions(): WorkspacePermissionState {
-  return { mode: "accept-edits", rules: [], updatedAt: "" }
+  return { mode: "manual", rules: [], updatedAt: "" }
 }
 
 function readPermissionsStore(filePath: string): PermissionsStoreFile {
@@ -595,10 +596,14 @@ function readPermissionsStore(filePath: string): PermissionsStoreFile {
     for (const [ws, entry] of Object.entries(obj["workspaces"] as Record<string, unknown>)) {
       if (typeof entry !== "object" || entry === null) continue
       const e = entry as Record<string, unknown>
-      const mode =
+      const rawMode =
         typeof e["mode"] === "string" && isValidPermissionMode(e["mode"])
           ? e["mode"]
-          : "accept-edits"
+          : "manual"
+      const updatedAt = typeof e["updatedAt"] === "string" ? e["updatedAt"] : ""
+      // A legacy implicit default (accept-edits with no recorded timestamp) is ambiguous:
+      // migrate it to manual. A saved choice carries updatedAt and is preserved verbatim.
+      const mode = rawMode === "accept-edits" && updatedAt === "" ? "manual" : rawMode
       const rules: SavedPermissionRule[] = []
       if (Array.isArray(e["rules"])) {
         for (const r of e["rules"]) {
@@ -617,11 +622,7 @@ function readPermissionsStore(filePath: string): PermissionsStoreFile {
           }
         }
       }
-      clean[ws] = {
-        mode,
-        rules,
-        updatedAt: typeof e["updatedAt"] === "string" ? e["updatedAt"] : "",
-      }
+      clean[ws] = { mode, rules, updatedAt }
     }
     return { version: 1, workspaces: clean }
   } catch {

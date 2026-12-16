@@ -15,6 +15,7 @@ import {
 import { validateContract, type TaskContract } from "../contract.ts"
 import { governVerification } from "./verification-governor.ts"
 import { observedResultsAffirmPass } from "./test-results.ts"
+import { evaluateClaims, TEST_PASS_CLAIM_PATTERN, validateClaimEvaluations } from "./claim-evaluator.ts"
 import type {
   ClaimStatus,
   CommandOutcomeRecord,
@@ -28,8 +29,7 @@ import type {
   WorkspaceBaseline,
 } from "./types.ts"
 
-const FALSE_CLAIM_PATTERN =
-  /\b(?:all\s+tests?\s+(?:are\s+)?pass(?:ed|ing)?|tests?\s+pass(?:ed)?|everything\s+(?:passed|passes|works)|verified\s+(?:passing|clean)|all\s+checks?\s+(?:are\s+)?green)\b/i
+const FALSE_CLAIM_PATTERN = TEST_PASS_CLAIM_PATTERN
 
 const TEST_FILTER_FLAGS = new Set([
   "--grep",
@@ -236,6 +236,7 @@ export interface BuildProofPackInput {
    * evidence tier, `verified` additionally requires independent evidence and,
    * at the top tier, an explicit user confirmation for this run.
    */
+  readonly prompt?: string
   readonly independentEvidence?: boolean
   readonly userConfirmed?: boolean
 }
@@ -554,6 +555,15 @@ export function buildProofPack(input: BuildProofPackInput): ProofPackManifest {
     )
   }
 
+  const claimEvaluation = evaluateClaims({
+    ...(input.prompt === undefined ? {} : { prompt: input.prompt }),
+    finalText: input.finalText,
+    checks,
+    changedFiles: input.changedFiles,
+    changedTests: input.changedTests,
+  })
+  for (const reason of claimEvaluation.reasons) unverifiedReasons.push(reason)
+
   // BW-064: risk-based governor. A would-be verified claim over high-risk
   // changes (auth/session/crypto/destructive surfaces) requires independent
   // evidence plus explicit user confirmation; below-tier evidence downgrades
@@ -606,6 +616,7 @@ export function buildProofPack(input: BuildProofPackInput): ProofPackManifest {
     checks,
     criteria,
     testIntegrity: input.testIntegrity,
+    ...(claimEvaluation.evaluations.length > 0 ? { claimEvaluations: claimEvaluation.evaluations } : {}),
     verified: claimStatus === "verified",
     claimStatus,
     unverifiedReasons,
@@ -939,6 +950,14 @@ export function verifyProofPack(manifest: ProofPackManifest): {
     }
   }
   if (manifest.verified || manifest.claimStatus === "verified") {
+    for (const issue of validateClaimEvaluations(manifest.claimEvaluations ?? [], manifest.checks)) {
+      issues.push(issue)
+    }
+    for (const evaluation of manifest.claimEvaluations ?? []) {
+      if (evaluation.required && evaluation.kind === "tests" && !evaluation.satisfied) {
+        issues.push(`ProofPack claims verified=true despite an unsatisfied ${evaluation.kind} claim (${evaluation.id}).`)
+      }
+    }
     if (!manifest.verified || manifest.claimStatus !== "verified") {
       issues.push(
         `ProofPack inconsistent verified (${String(manifest.verified)}) vs claimStatus (${manifest.claimStatus}).`,

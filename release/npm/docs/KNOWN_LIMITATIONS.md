@@ -16,6 +16,6 @@
 
 ## Product scope
 
-- Foreground single-task terminal loop with 4 fixed built-in tools (`list_files`, `read_file`, `edit_file`, `run_command`).
+- Foreground single-task terminal loop with 6 fixed built-in tools (`list_files`, `read_file`, `search_code`, `edit_file`, `run_command`, `execute_code`); `search_code` is literal-only and read-only; `execute_code` requires a qualified native sandbox backend.
 - Speaks OpenAI-compatible Chat Completions and Anthropic native Messages framing over HTTPS (hosted) or loopback HTTP/HTTPS (local); does not manage background daemons, multi-agent workers, or MCP servers in the standalone alpha.
 - The standalone runtime bounds each task by model requests and configured token or elapsed-time limits. It estimates token usage when the provider omits it. Dollar caps belong in the provider account. Remove the obsolete `--max-cost-usd` flag or `BASHWINK_MAX_COST_USD` setting when upgrading, since standalone Bashwink rejects them before running a task.

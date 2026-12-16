@@ -12,6 +12,7 @@
 import { createHash, randomBytes } from "node:crypto"
 import { spawnSync } from "node:child_process"
 import {
+  appendFileSync,
   closeSync,
   existsSync,
   openSync,
@@ -37,6 +38,7 @@ import {
 } from "./proof.ts"
 import { captureWorkspaceTreeDigest } from "./workspace-digest.ts"
 import { isTestRunnerInvocation, parseObservedTestResults } from "./test-results.ts"
+import { compactContextWindow } from "./context-window.ts"
 import { HypothesisLedger, PersistentDebugLedger } from "./phase4-audit.ts"
 import { complete as defaultComplete, ProviderRequestError } from "./provider.ts"
 import { loadPlan, planScopePaths, verifyPlanForContract, type PlanDraft } from "./planner.ts"
@@ -81,12 +83,28 @@ import {
   type PreparedCommand,
   type PreparedEdit,
 } from "./tools.ts"
+import { searchWorkspaceCode } from "./code-search.ts"
+import { renderStreamingPreview } from "./stream-preview.ts"
+import { createFinalizationGuard } from "./task-finalization.ts"
 import { localCommandBackend, runWithBackend, type ExecutionBackend } from "./execution-backend.ts"
 import { executeCodeIsolated, nodeBinaryPath, runtimeAvailable } from "./execute-code.ts"
 import { ProgramBroker } from "./program-broker.ts"
-import { verifiedFailureMemory, resolveProjectIdentity } from "./memory.ts"
+import {
+  memoryStorePath,
+  readMemoryStore,
+  retireVerifiedFailures,
+  verifiedFailureMemory,
+  resolveProjectIdentity,
+  writeMemoryStore,
+} from "./memory.ts"
 import type { MemoryCandidate } from "./memory-candidates.ts"
-import { queuePath, readQueue, writeQueue, type QueuedCandidate } from "./memory-review.ts"
+import {
+  queuePath,
+  recordVerifiedFailure,
+  updateQueue,
+  verifiedFailureCandidateId,
+  type QueuedCandidate,
+} from "./memory-review.ts"
 import type {
   ApprovalDecision,
   AssistantMessage,
@@ -316,8 +334,10 @@ function gatedToolDefinitions(): readonly (typeof BUILTIN_TOOL_DEFINITIONS)[numb
 
 function availableToolNames(permissionMode: PermissionMode, trusted: boolean): string[] {
   const all = gatedToolDefinitions().map((d) => d.name)
-  if (permissionMode === "ask") return all.filter((n) => n === "list_files" || n === "read_file")
-  if (!trusted) return all.filter((n) => n === "list_files" || n === "read_file")
+  if (permissionMode === "ask")
+    return all.filter((n) => n === "list_files" || n === "read_file" || n === "search_code")
+  if (!trusted)
+    return all.filter((n) => n === "list_files" || n === "read_file" || n === "search_code")
   return all
 }
 
@@ -668,50 +688,10 @@ function compactContextMessagesIfNeeded(
   messages: ChatMessage[],
   maxContextTokens: number,
 ): { beforeTokens: number; afterTokens: number } | undefined {
-  const MAX_MESSAGES = 48
-  if (estimateRequestInputTokens(messages) <= maxContextTokens) {
-    return undefined
-  }
-  let beforeTokens: number | undefined
-  const keepHead = Math.min(2, messages.length)
-  const keepTailStart = Math.max(keepHead, messages.length - 8)
-  for (let i = keepHead; i < keepTailStart; i += 1) {
-    const msg = messages[i]!
-    if (msg.role === "tool" && msg.content.length > 500) {
-      beforeTokens ??= estimateRequestInputTokens(messages)
-      messages[i] = {
-        ...msg,
-        content: `[compacted prior tool output: ${msg.name} (${msg.isError ? "error" : "ok"}, ${msg.content.length} chars; head: ${msg.content.slice(0, 140).replace(/\s+/g, " ")}…)]`,
-      }
-    } else if (msg.role === "assistant" && msg.content.length > 1000) {
-      beforeTokens ??= estimateRequestInputTokens(messages)
-      messages[i] = {
-        ...msg,
-        content: `${msg.content.slice(0, 400)}\n...[compacted prior assistant response]`,
-      }
-    }
-  }
-  if (messages.length > MAX_MESSAGES && estimateRequestInputTokens(messages) > maxContextTokens) {
-    // Drop whole complete assistant+tool groups safely from index keepHead..keepTailStart
-    let cutEnd = keepTailStart
-    while (cutEnd > keepHead && messages[cutEnd]?.role === "tool") {
-      cutEnd -= 1
-    }
-    if (cutEnd > keepHead + 2) {
-      beforeTokens ??= estimateRequestInputTokens(messages)
-      const removedCount = cutEnd - keepHead
-      messages.splice(keepHead, removedCount, {
-        role: "user",
-        content: `[Compacted ${removedCount} earlier intermediate messages to fit context window budget]`,
-      })
-    }
-  }
-  return beforeTokens === undefined
-    ? undefined
-    : {
-        beforeTokens,
-        afterTokens: estimateRequestInputTokens(messages),
-      }
+  const result = compactContextWindow(messages, maxContextTokens, estimateRequestInputTokens)
+  if (result === undefined) return undefined
+  messages.splice(0, messages.length, ...result.messages)
+  return { beforeTokens: result.beforeTokens, afterTokens: result.afterTokens }
 }
 
 async function waitRetryDelayMs(ms: number, signal?: AbortSignal): Promise<boolean> {
@@ -860,7 +840,7 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
   let finalText = ""
   let verificationPrompted = false
 
-  const finishAndPersist = async (): Promise<TaskResult> => {
+  const finishAndPersistImpl = async (): Promise<TaskResult> => {
     const changedFiles = [...changedFilesSet].sort()
     const changedTests = changedFiles.filter((f) => isTestPath(f))
     const usage: RunSummaryRecord["usage"] = {
@@ -873,6 +853,7 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
       : undefined
     let proofPack = buildProofPack({
       runId,
+      prompt: input.prompt,
       outcome,
       finalText,
       workspace: boundary.workspace,
@@ -994,21 +975,65 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
         const qFile = queuePath(deps.paths.data)
         const stamped: QueuedCandidate = {
           ...entry,
-          id: `vf-${runId}`,
+          id: verifiedFailureCandidateId(
+            resolveProjectIdentity(boundary.workspace).key,
+            entry.subject,
+            failingCheck.outputDigest!,
+          ),
           queuedAt: new Date().toISOString(),
           projectKey: resolveProjectIdentity(boundary.workspace).key,
           workspace: boundary.workspace,
         }
-        const existing = readQueue(qFile)
-        if (!existing.candidates.some((c) => c.id === stamped.id)) {
-          writeQueue(qFile, {
-            version: existing.version,
-            candidates: [...existing.candidates, stamped],
-          })
-        }
+        updateQueue(qFile, (existing) => recordVerifiedFailure(existing, stamped))
       }
     } catch {
       // Failure-memory queueing is best-effort; it must never disturb a run.
+    }
+    // T14: a fresh passing check is a verified repair signal. Retire stale
+    // verified-failure advice for that same check in this project — queued
+    // candidates and committed records — while unrelated subjects/projects stay.
+    try {
+      const passingCheck = proofPack.checks.find(
+        (c) => c.status === "passed" && !c.stale && !c.superseded,
+      )
+      if (passingCheck !== undefined && input.contract !== undefined) {
+        const identity = resolveProjectIdentity(boundary.workspace)
+        const subject = `failure-${passingCheck.id}`
+        const qFile = queuePath(deps.paths.data)
+        updateQueue(qFile, (existing) => ({
+          version: existing.version,
+          candidates: existing.candidates.filter(
+            (c) =>
+              !(
+                c.kind === "verified-failure" &&
+                c.projectKey === identity.key &&
+                c.subject === subject
+              ),
+          ),
+        }))
+        const storeFile = memoryStorePath(deps.paths.data)
+        if (existsSync(storeFile)) {
+          const loaded = readMemoryStore(storeFile)
+          if (loaded.ok) {
+            const retired = retireVerifiedFailures(
+              loaded.store,
+              identity,
+              subject,
+              new Date().toISOString(),
+            )
+            if (retired.retired.length > 0) {
+              writeMemoryStore(storeFile, retired.store)
+              appendFileSync(
+                path.join(deps.paths.data, "memory-audit.jsonl"),
+                retired.auditEvents.map((event) => JSON.stringify(event)).join("\n") + "\n",
+                { encoding: "utf8" },
+              )
+            }
+          }
+        }
+      }
+    } catch {
+      // Retirement is best-effort; it must never disturb a run's result.
     }
     if (deps.contextProvider?.recordCompletion) {
       await deps.contextProvider.recordCompletion(cleanRecord).catch(() => undefined)
@@ -1039,6 +1064,9 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
     deps.onEvent?.({ type: "task_finished", result })
     return result
   }
+  const finalizationGuard = createFinalizationGuard<TaskResult>()
+  const finishAndPersist = (): Promise<TaskResult> =>
+    finalizationGuard.run(() => finishAndPersistImpl())
 
   // Optional workspace-scoped context (future memory engine seam; untrusted data only).
   let extraContext: readonly {
@@ -1268,7 +1296,8 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
     ) {
       const inTok = usage.inputTokens ?? estInFallback
       const outTok = usage.outputTokens ?? estOutFallback
-      const totTok = usage.totalTokens ?? inTok + outTok
+      const reportedTotal = usage.totalTokens ?? inTok + outTok
+      const totTok = reportedTotal < inTok + outTok ? inTok + outTok : reportedTotal
       totalInput += inTok
       totalOutput += outTok
       totalTokens += totTok
@@ -1865,12 +1894,11 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
               ? {
                   onDelta: (delta: string) => {
                     previewText += delta
-                    const safeText = sanitizeSecretText(previewText, activeSecret)
-                    const reserve = Math.max(128, activeSecret?.length ?? 0)
-                    const preview = safeText
-                      .slice(0, Math.max(0, safeText.length - reserve))
-                      .slice(-160)
-                    deps.onEvent?.({ type: "assistant_preview", text: preview })
+                    if (previewText.length > 16_384) previewText = previewText.slice(-16_384)
+                    deps.onEvent?.({
+                      type: "assistant_preview",
+                      text: renderStreamingPreview(previewText, activeSecret),
+                    })
                   },
                 }
               : {}),
@@ -2033,6 +2061,10 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
                 : completion.finishReason === "unknown"
                   ? "Provider ended response with incomplete/unknown finish_reason."
                   : "Provider returned finish_reason: error."
+        } else if (completion.finishReason === "tool_calls") {
+          outcome = "failed"
+          stopReason =
+            "Model response ended with finish_reason 'tool_calls' but contained no valid tool call; aborted before any side effect."
         } else {
           outcome = "completed"
         }
@@ -2230,6 +2262,30 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
             callId: call.id,
             tool: call.name,
             summary: targetPath,
+            decision: r.ok ? "allow" : "error",
+          })
+          results.push(res)
+          deps.onEvent?.({ type: "tool_completed", result: res })
+        } else if (call.name === "search_code") {
+          const startedAt = performance.now()
+          const r = searchWorkspaceCode(boundary, call.input, activeSecret)
+          const targetRoot = String(call.input["root"] ?? ".")
+          const res: ToolDispatchResult = {
+            callId: call.id,
+            tool: call.name,
+            status: r.ok ? "ok" : "error",
+            output: r.output,
+            target: targetRoot,
+            durationMs: performance.now() - startedAt,
+          }
+          recorder.recordTool("after", ref, {
+            status: r.ok ? "completed" : "error",
+            output: r.output,
+          })
+          actions.push({
+            callId: call.id,
+            tool: call.name,
+            summary: targetRoot,
             decision: r.ok ? "allow" : "error",
           })
           results.push(res)

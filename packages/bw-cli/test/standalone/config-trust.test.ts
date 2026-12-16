@@ -412,7 +412,7 @@ test("workspace permission rules, mode cycling, shell comment stripper, and hard
   const wsB = path.join(dir, "ws-b")
   const cfgDir = path.join(dir, "cfg")
   try {
-    assert.equal(loadWorkspacePermissions(cfgDir, wsA).mode, "accept-edits")
+    assert.equal(loadWorkspacePermissions(cfgDir, wsA).mode, "manual")
     assert.deepEqual(loadWorkspacePermissions(cfgDir, wsA).rules, [])
 
     assert.equal(nextPermissionMode("accept-edits"), "smart")
@@ -429,7 +429,7 @@ test("workspace permission rules, mode cycling, shell comment stripper, and hard
     const loadedB = loadWorkspacePermissions(cfgDir, wsB)
     assert.equal(loadedA.mode, "smart")
     assert.equal(loadedA.rules.length, 2)
-    assert.equal(loadedB.mode, "accept-edits")
+    assert.equal(loadedB.mode, "manual")
     assert.equal(loadedB.rules.length, 0)
 
     assert.equal(globMatch("npm test *", "npm test -- --watch"), true)

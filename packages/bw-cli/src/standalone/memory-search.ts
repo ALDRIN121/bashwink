@@ -11,10 +11,10 @@ import {
   type MemoryRecord,
   type RepoIdentity,
 } from "./memory.ts"
-import { retrievableMemories, enqueue, queuePath, readQueue, writeQueue } from "./memory-review.ts"
+import { retrievableMemories, enqueue, queuePath, updateQueue } from "./memory-review.ts"
 import { extractMemoryCandidates } from "./memory-candidates.ts"
 import { detectGitBranch } from "./session.ts"
-import { rankSemanticMemories } from "./memory-semantic.ts"
+import { createSemanticRankerCache, rankSemanticMemories } from "./memory-semantic.ts"
 import type { ContextProvider } from "./types.ts"
 
 /** Search a fresh, in-memory index so deleted and unapproved records cannot persist in it. */
@@ -23,10 +23,14 @@ export function searchMemories(
   identity: RepoIdentity,
   query: string,
   limit = 5,
+  eligibleSubset?: readonly MemoryRecord[],
 ): readonly MemoryRecord[] {
   const terms = (query.match(/[\p{L}\p{N}_]+/gu) ?? []).slice(0, 32)
   if (terms.length === 0 || limit <= 0) return []
-  const eligible = retrievableMemories({ version: 1, memories: records }, identity)
+  const eligible = retrievableMemories(
+    { version: 1, memories: eligibleSubset ?? records },
+    identity,
+  )
   const database = new DatabaseSync(":memory:")
   try {
     try {
@@ -96,6 +100,8 @@ export function createMemoryContextProvider(
   dataDir: string,
   semanticRanker: typeof rankSemanticMemories = rankSemanticMemories,
 ): ContextProvider {
+  // T20: one cache per provider instance, keyed by query + eligible signatures.
+  const rankedSemantic = createSemanticRankerCache(semanticRanker)
   return {
     async getWorkspaceContext(workspace, prompt) {
       const remote = spawnSync("git", ["remote", "get-url", "origin"], {
@@ -114,19 +120,25 @@ export function createMemoryContextProvider(
       const eligible = retrievableMemories(parsed.store, identity).filter((memory) =>
         memorySourceFresh(workspace, memory),
       )
-      const keyword = searchMemories(parsed.store.memories, identity, prompt).filter((memory) =>
+      const keyword = searchMemories(parsed.store.memories, identity, prompt, 5, eligible).filter((memory) =>
         memorySourceFresh(workspace, memory),
       )
       let semantic: readonly MemoryRecord[] = []
       try {
-        semantic = await semanticRanker(prompt, eligible)
+        semantic = await rankedSemantic(prompt, eligible)
       } catch {
         // Keep keyword recall available if local inference cannot start.
       }
       const combined: MemoryRecord[] = []
       for (let index = 0; index < Math.max(keyword.length, semantic.length); index += 1) {
         for (const memory of [keyword[index], semantic[index]]) {
-          if (memory && !combined.some((entry) => entry.id === memory.id)) combined.push(memory)
+          if (
+            memory &&
+            memorySourceFresh(workspace, memory) &&
+            !combined.some((entry) => entry.id === memory.id)
+          ) {
+            combined.push(memory)
+          }
         }
         if (combined.length >= 5) break
       }
@@ -167,10 +179,8 @@ export function createMemoryContextProvider(
         })
         if (candidates.length === 0) return
         const qFile = queuePath(dataDir)
-        const queue = readQueue(qFile)
         const identity = resolveProjectIdentity(record.workspace)
-        writeQueue(
-          qFile,
+        updateQueue(qFile, (queue) =>
           enqueue(queue, candidates, new Date().toISOString(), {
             projectKey: identity.key,
             workspace: record.workspace,

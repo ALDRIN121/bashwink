@@ -211,14 +211,52 @@ export interface GeneratedCheckInput {
  * Registering over an existing check is refused: generation never replaces a
  * declared check, it fills a gap.
  */
-export function registerGeneratedCheck(plan: CheckPlan, input: GeneratedCheckInput): CheckPlan {
+export function registerGeneratedCheck(
+  plan: CheckPlan,
+  input: GeneratedCheckInput,
+  treeDir?: string,
+): CheckPlan {
   if (input.command.length === 0) throw new Error("generated check requires a command")
   if (!input.command.some((t) => t === input.path)) {
     throw new Error(`generated check command must name '${input.path}'`)
   }
   if (input.content.trim() === "") throw new Error("generated check requires test content")
+  if (
+    input.path.trim() === "" ||
+    input.path.startsWith("/") ||
+    input.path.includes("\\") ||
+    input.path.split("/").some((seg) => seg === "" || seg === "." || seg === "..")
+  ) {
+    throw new Error(
+      `generated check path '${input.path}' must be a normalized workspace-relative path`,
+    )
+  }
+  if (input.caseIds !== undefined) {
+    if (
+      input.caseIds.length === 0 ||
+      input.caseIds.some((id) => typeof id !== "string" || id.trim() === "")
+    ) {
+      throw new Error("generated check declares malformed expected case identities")
+    }
+  }
   if (plan.checks.some((c) => c.criterionId === input.criterionId)) {
     throw new Error(`criterion '${input.criterionId}' already has a planned check`)
+  }
+  if (!plan.missing.some((m) => m.criterionId === input.criterionId)) {
+    throw new Error(
+      `criterion '${input.criterionId}' is not a declared missing criterion; generated checks only fill declared gaps`,
+    )
+  }
+  if (treeDir !== undefined) {
+    const full = path.join(treeDir, input.path)
+    if (!existsSync(full)) {
+      throw new Error(`generated check path '${input.path}' does not exist in the tree`)
+    }
+    if (readFileSync(full, "utf8") !== input.content) {
+      throw new Error(
+        `generated check content for '${input.path}' does not match the tree bytes; re-read the authored file`,
+      )
+    }
   }
   // Generation fills a declared gap: the criterion's own `missing` entry is
   // resolved by the authored test. Silent overwrite of an existing check is

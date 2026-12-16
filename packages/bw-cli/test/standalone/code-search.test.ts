@@ -1,0 +1,129 @@
+import assert from "node:assert/strict"
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import path from "node:path"
+import test from "node:test"
+import type { BoundaryContext } from "../../src/standalone/security.ts"
+import { searchWorkspaceCode } from "../../src/standalone/code-search.ts"
+import { BUILTIN_TOOL_DEFINITIONS } from "../../src/standalone/tools.ts"
+
+function workspace(files: Record<string, string | Buffer>): { root: string; boundary: BoundaryContext; cleanup: () => void } {
+  const root = mkdtempSync(path.join(tmpdir(), "bw-search-"))
+  for (const [rel, content] of Object.entries(files)) {
+    const full = path.join(root, rel)
+    mkdirSync(path.dirname(full), { recursive: true })
+    writeFileSync(full, content)
+  }
+  return {
+    root,
+    boundary: { workspace: realpathSync(root), trusted: true, forbiddenWriteRoots: [], forbiddenReadRoots: [] },
+    cleanup: () => rmSync(root, { recursive: true, force: true }),
+  }
+}
+
+test("T18: search_code is a registered built-in tool", () => {
+  const def = BUILTIN_TOOL_DEFINITIONS.find((d) => d.name === "search_code")
+  assert.ok(def)
+  assert.ok(def!.description.includes("Read-only"))
+})
+
+test("T18: literal matches report path, line, column and bounded excerpt in sorted order", () => {
+  const ws = workspace({
+    "b.ts": "const x = 1\nconst needle = 2\n",
+    "a.ts": "needle at line one\nplain\n",
+    "sub/c.md": "text needle here\n",
+  })
+  try {
+    const result = searchWorkspaceCode(ws.boundary, { query: "needle" })
+    assert.equal(result.ok, true)
+    assert.equal(result.matches?.length, 3)
+    assert.deepEqual(result.matches?.map((m) => m.path), ["a.ts", "b.ts", "sub/c.md"])
+    assert.deepEqual(result.matches?.[0], { path: "a.ts", line: 1, column: 1, excerpt: "needle at line one" })
+    assert.equal(result.matches?.[1]?.line, 2)
+    assert.match(result.output, /a\.ts:1:1/)
+  } finally {
+    ws.cleanup()
+  }
+})
+
+test("T18: root escape and empty query are refused", () => {
+  const ws = workspace({ "a.ts": "needle\n" })
+  try {
+    const empty = searchWorkspaceCode(ws.boundary, { query: "   " })
+    assert.equal(empty.ok, false)
+    const escaped = searchWorkspaceCode(ws.boundary, { query: "needle", root: ".." })
+    assert.equal(escaped.ok, false)
+    assert.match(escaped.output, /outside workspace/)
+    const missing = searchWorkspaceCode(ws.boundary, { query: "needle", root: "does-not-exist" })
+    assert.equal(missing.ok, false)
+  } finally {
+    ws.cleanup()
+  }
+})
+
+test("T18: include filters narrow files and binary files are skipped", () => {
+  const ws = workspace({
+    "src/a.ts": "needle in ts\n",
+    "docs/a.md": "needle in md\n",
+    "bin/blob.bin": Buffer.from([0x6e, 0x65, 0x65, 0x64, 0x6c, 0x65, 0x00, 0x01]),
+  })
+  try {
+    const result = searchWorkspaceCode(ws.boundary, { query: "needle", include: [".ts"] })
+    assert.equal(result.ok, true)
+    assert.deepEqual(result.matches?.map((m) => m.path), ["src/a.ts"])
+  } finally {
+    ws.cleanup()
+  }
+})
+
+test("T18: cursor continues after the match limit with an incomplete reason", () => {
+  const ws = workspace({
+    "a.ts": "needle\n",
+    "b.ts": "needle\n",
+    "c.ts": "needle\n",
+  })
+  try {
+    const first = searchWorkspaceCode(ws.boundary, { query: "needle", maxMatches: 1 })
+    assert.equal(first.ok, true)
+    assert.equal(first.matches?.length, 1)
+    assert.equal(first.matches?.[0]?.path, "a.ts")
+    assert.match(first.incomplete ?? "", /match limit/)
+    assert.match(first.cursor ?? "", /^v1:[0-9a-f]{16}:1:[0-9a-f]{12}$/)
+    assert.match(first.output, /cursor: v1:/)
+    const second = searchWorkspaceCode(ws.boundary, { query: "needle", maxMatches: 1, cursor: first.cursor })
+    assert.equal(second.matches?.[0]?.path, "b.ts")
+    const badCursor = searchWorkspaceCode(ws.boundary, { query: "needle", cursor: "bogus" })
+    assert.equal(badCursor.ok, false)
+  } finally {
+    ws.cleanup()
+  }
+})
+
+test("T18: cursors are bound to request and tree identity", () => {
+  const ws = workspace({ "a.ts": "needle\n", "b.ts": "needle\n" })
+  try {
+    const first = searchWorkspaceCode(ws.boundary, { query: "needle", maxMatches: 1 })
+    assert.ok(first.cursor !== undefined)
+    const changedRequest = searchWorkspaceCode(ws.boundary, {
+      query: "other",
+      maxMatches: 1,
+      cursor: first.cursor,
+    })
+    assert.equal(changedRequest.ok, false)
+    assert.match(changedRequest.output, /request changed/)
+    writeFileSync(path.join(ws.root, "z-new.ts"), "added later\n")
+    const changedTree = searchWorkspaceCode(ws.boundary, {
+      query: "needle",
+      maxMatches: 1,
+      cursor: first.cursor,
+    })
+    assert.equal(changedTree.ok, false)
+    assert.match(changedTree.output, /workspace tree changed/)
+    // Restart after the change works without a cursor.
+    const restarted = searchWorkspaceCode(ws.boundary, { query: "needle", maxMatches: 1 })
+    assert.equal(restarted.ok, true)
+    assert.notEqual(restarted.cursor, first.cursor)
+  } finally {
+    ws.cleanup()
+  }
+})

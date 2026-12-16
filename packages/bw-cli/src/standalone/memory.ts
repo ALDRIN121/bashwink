@@ -598,6 +598,47 @@ export function findConflicts(store: MemoryStore, identity: RepoIdentity): reado
   )
 }
 
+/**
+ * T14: a verified passing check repairs the advice recorded by earlier failures
+ * of the same check. Retire live verified-failure memories for that subject in
+ * the same project by marking them superseded; other subjects and other
+ * projects are untouched. Returns the retired ids for audit/notification.
+ */
+export function retireVerifiedFailures(
+  store: MemoryStore,
+  identity: RepoIdentity,
+  subject: string,
+  now: string,
+): {
+  readonly store: MemoryStore
+  readonly retired: readonly string[]
+  readonly auditEvents: readonly MemoryAuditEvent[]
+} {
+  const retired: string[] = []
+  const auditEvents: MemoryAuditEvent[] = []
+  const memories = store.memories.map((memory) => {
+    if (
+      memory.kind !== "verified-failure" ||
+      memory.superseded === true ||
+      memory.subject !== subject ||
+      !scopeMatches(memory.scope, identity)
+    ) {
+      return memory
+    }
+    retired.push(memory.id)
+    auditEvents.push({
+      at: now,
+      kind: "superseded",
+      subject: memory.subject,
+      memoryId: memory.id,
+      detail: "retired by verified repair",
+    })
+    return { ...memory, superseded: true, updatedAt: now }
+  })
+  if (retired.length === 0) return { store, retired, auditEvents }
+  return { store: { version: store.version, memories }, retired, auditEvents }
+}
+
 export function memoriesForScope(
   store: MemoryStore,
   identity: RepoIdentity,

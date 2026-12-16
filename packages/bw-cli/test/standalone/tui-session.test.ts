@@ -7,7 +7,11 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import test from "node:test"
 import { paths } from "../../src/paths.ts"
-import { createBoundaryContext, grantWorkspaceTrust } from "../../src/standalone/security.ts"
+import {
+  createBoundaryContext,
+  grantWorkspaceTrust,
+  setWorkspacePermissionMode,
+} from "../../src/standalone/security.ts"
 import {
   appendPromptHistory,
   appendTurnToSession,
@@ -513,6 +517,7 @@ test("real PTY interactive TUI supports multi-turn history, Ctrl+P palette, Ctrl
       "utf8",
     )
     grantWorkspaceTrust(resolved.config, ws, "pty-tester")
+    setWorkspacePermissionMode(resolved.config, ws, "accept-edits")
 
     const steps = [
       { wait: "❯ ", send: "change note\r" },
@@ -889,6 +894,7 @@ test("real PTY bottom-pinned composer, Shift+Tab mode cycling, Always allow pers
       "utf8",
     )
     grantWorkspaceTrust(resolved.config, ws, "tester")
+    setWorkspacePermissionMode(resolved.config, ws, "accept-edits")
 
     const steps = [
       { wait: "❯ " },

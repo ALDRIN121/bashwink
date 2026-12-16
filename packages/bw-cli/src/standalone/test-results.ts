@@ -8,6 +8,11 @@
  * failures. Unrecognized output shapes return `null` (unparsed) and keep the
  * pre-existing exit-code-only semantics — nothing is loosened by this module;
  * it only ever makes a passing claim harder for known runner vocabularies.
+ *
+ * T01: Node 22's default `--test` reporter printed TAP; Node 24's default prints
+ * the `spec` reporter (`ℹ tests N` / `ℹ pass N` / `ℹ fail N` ...). Both are
+ * parsed here, along with the existing TAP / Jest / Vitest / pytest / Bun
+ * vocabularies, so one parser answers for every runtime the CLI supports.
  */
 export interface ObservedTestResults {
   readonly passes: number
@@ -15,59 +20,299 @@ export interface ObservedTestResults {
   readonly skipped: number
 }
 
+export type ObservedTestOutcome = "pass" | "fail" | "skip" | "todo"
+export type ObservedTestReporter = "tap" | "spec" | "jest" | "vitest" | "pytest" | "bun" | "unknown"
+
+export interface ObservedTestCase {
+  readonly id: string
+  readonly outcome: ObservedTestOutcome
+}
+
+export interface ObservedTestOutput {
+  readonly runner: string
+  readonly reporter: ObservedTestReporter
+  readonly complete: boolean
+  readonly passes: number
+  readonly failures: number
+  readonly skipped: number
+  readonly todo: number
+  readonly cancelled: number
+  readonly cases: readonly ObservedTestCase[]
+  readonly reason?: string
+}
+
+/** Parser-only view: strip ANSI colour sequences and normalise CRLF. */
+export function stripTestFormatting(output: string): string {
+  return output
+    .replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, "")
+    .replace(/\r\n?/g, "\n")
+}
+
 function lastMatchGroup(output: string, pattern: RegExp, group: number): number | undefined {
   let last: number | undefined
   for (const match of output.matchAll(pattern)) {
     const value = Number(match[group])
-    if (Number.isFinite(value)) last = value
+    if (Number.isSafeInteger(value)) last = value
   }
   return last
 }
 
-function countLineMatches(output: string, pattern: RegExp): number {
-  let count = 0
-  for (const _match of output.matchAll(pattern)) count += 1
-  return count
+function caseNameOf(raw: string): string {
+  return raw.replace(/\s+#.*$/, "").trim()
+}
+
+interface TapWalk {
+  readonly okLines: number
+  readonly cases: readonly ObservedTestCase[]
 }
 
 /**
- * Parse the summary vocabulary a test runner printed. Returns counts only when a
- * recognizable summary was present; `null` means "no affirmative evidence either
- * way in the output text".
+ * TAP case walk (shared by the summary parser and by verification-plan's
+ * `caseIdentities`). Identity: `<file-subtest>#<tap-number>:<title>`; duplicate
+ * titles stay distinct by TAP number within their file subtest.
  */
-export function parseObservedTestResults(output: string): ObservedTestResults | null {
-  if (!output) return null
+function walkTapCases(clean: string): TapWalk {
+  const cases: ObservedTestCase[] = []
+  let currentFile = ""
+  let okLines = 0
+  for (const line of clean.split("\n")) {
+    const subtest = /^# Subtest:\s*(.+?)\s*$/.exec(line)
+    if (subtest !== null) {
+      currentFile = subtest[1]!
+      continue
+    }
+    const match = /^\s*(not\s+ok|ok)\s+(\d+)\s+-\s*(.+?)\s*$/.exec(line)
+    if (match === null) continue
+    okLines += 1
+    const isOk = match[1] === "ok"
+    const rawName = match[3]!
+    const name = caseNameOf(rawName)
+    if (name === "") continue
+    const directive = /\s+#\s*(SKIP|TODO)\b/i.exec(rawName)
+    const outcome: ObservedTestOutcome =
+      directive?.[1]?.toUpperCase() === "SKIP"
+        ? "skip"
+        : directive
+          ? "todo"
+          : isOk
+            ? "pass"
+            : "fail"
+    cases.push({ id: `${currentFile}#${match[2]}:${name}`, outcome })
+  }
+  return { okLines, cases }
+}
 
-  // Node --test TAP summary: "# pass N", "# fail N", "# skipped N", "# todo N".
-  // Skipped and todo are independent lines — never let one overwrite the other.
-  const tapPass = lastMatchGroup(output, /^#\s*pass\s+(\d+)\s*$/gm, 1)
+function specSummary(clean: string): Record<string, number> | undefined {
+  const counts: Record<string, number> = {}
+  let sawInfoLine = false
+  for (const line of clean.split("\n")) {
+    const match =
+      /^\s*(?:ℹ|i)\uFE0F?\s+(tests|suites|pass|fail|cancelled|skipped|todo|duration_ms)\s+(-?\d+(?:\.\d+)?)\s*$/.exec(
+        line,
+      )
+    if (match === null) continue
+    sawInfoLine = true
+    if (match[1] === "duration_ms") continue
+    const value = Number(match[2])
+    if (!Number.isSafeInteger(value) || value < 0) return undefined
+    // "tests 6" — Node prints the counts once; a repeated key is not a coherent final summary.
+    if (Object.prototype.hasOwnProperty.call(counts, match[1]!)) return undefined
+    counts[match[1]!] = value
+  }
+  return sawInfoLine ? counts : undefined
+}
+
+function specSummaryCoherent(counts: Record<string, number>): boolean {
+  if (counts["tests"] === undefined || counts["pass"] === undefined || counts["fail"] === undefined) {
+    return false
+  }
+  const cancelled = counts["cancelled"] ?? 0
+  const skipped = counts["skipped"] ?? 0
+  const todo = counts["todo"] ?? 0
+  return counts["pass"] + counts["fail"] + cancelled + skipped + todo === counts["tests"]
+}
+
+interface SpecCases {
+  readonly cases: readonly ObservedTestCase[]
+}
+
+const SPEC_RESULT =
+  /^( *)(✔|✖|✗|﹣|−)\s+(.+?)\s+\(\d+(?:\.\d+)?\s?ms\)(?:\s+#\s*(SKIP|TODO|CANCELLED)\b.*)?\s*$/
+const SPEC_HEADER = /^( *)(?:▶|▶\uFE0F)\s+(.+?)\s*$/
+
+/**
+ * Case identities from Node's `spec` reporter body (before the `ℹ` summary
+ * block). Container suites print `▶ name` then a closing `✔/✖ name (ms)` row;
+ * that closing row is the container's own counted result (tests=N includes
+ * it), so it is recorded as a case and never counted twice. If duplicate ids
+ * arise, attribution is withheld (empty list) — ambiguous names never certify
+ * or blame a case.
+ */
+function walkSpecCases(clean: string): SpecCases {
+  const lines = clean.split("\n")
+  const summaryIndex = lines.findIndex((line) => /^\s*(?:ℹ|i)\uFE0F?\s+tests\s+\d+\s*$/.test(line))
+  const body = summaryIndex >= 0 ? lines.slice(0, summaryIndex) : lines
+  const suites: { readonly depth: number; readonly name: string }[] = []
+  const cases: ObservedTestCase[] = []
+  const seen = new Set<string>()
+  const counters = new Map<string, number>()
+  let ambiguous = false
+  let cancelledSeen = false
+
+  for (const line of body) {
+    const header = SPEC_HEADER.exec(line)
+    if (header !== null) {
+      const depth = Math.floor((header[1]?.length ?? 0) / 2)
+      while (suites.length > 0 && suites[suites.length - 1]!.depth >= depth) suites.pop()
+      suites.push({ depth, name: header[2]! })
+      continue
+    }
+    const result = SPEC_RESULT.exec(line)
+    if (result === null) continue
+    const depth = Math.floor((result[1]?.length ?? 0) / 2)
+    const glyph = result[2]!
+    const name = result[3]!
+    const directive = result[4]?.toUpperCase()
+
+    while (suites.length > 0 && suites[suites.length - 1]!.depth > depth) suites.pop()
+    const sameSuiteIdx = suites.findIndex((s) => s.depth === depth && s.name === name)
+    const isSuiteClosing = sameSuiteIdx >= 0 && (glyph === "✔" || glyph === "✖" || glyph === "✗")
+    const ancestry = suites.slice(0, isSuiteClosing ? sameSuiteIdx : undefined).filter((s) => s.depth < depth)
+
+    // TAP-compatible identity: TAP prints `# Subtest: <title>` per top-level item and numbers
+    // siblings within their immediate parent scope; spec rows are mapped onto the same scheme so
+    // comparisons stay identical across reporters. Top-level: `<name>#<n>:<name>`.
+    const scopeKey = ancestry.length > 0 ? ancestry.map((s) => s.name).join("›") : "root"
+    const ordinal = (counters.get(scopeKey) ?? 0) + 1
+    counters.set(scopeKey, ordinal)
+    const topName = ancestry[0]?.name ?? name
+    const id = `${topName}#${ordinal}:${name}`
+
+    let outcome: ObservedTestOutcome
+    if (isSuiteClosing) {
+      outcome = glyph === "✔" ? "pass" : "fail"
+      suites.splice(sameSuiteIdx)
+    } else {
+      if (directive === "SKIP") outcome = "skip"
+
+      else if (directive === "TODO") outcome = "todo"
+      else if (directive === "CANCELLED") {
+        cancelledSeen = true
+        outcome = "fail"
+      } else if (glyph === "✔") outcome = "pass"
+      else if (glyph === "﹣" || glyph === "−") outcome = "skip"
+      else outcome = "fail"
+    }
+    if (seen.has(id)) ambiguous = true
+    seen.add(id)
+    cases.push({ id, outcome })
+  }
+  if (ambiguous || cancelledSeen) return { cases: [] }
+  return { cases }
+}
+
+/**
+ * Rich parse: reporter, completeness, observed totals, case identities and a
+ * reason. `null` means no recognized summary vocabulary was present.
+ */
+export function parseObservedTestOutput(output: string): ObservedTestOutput | null {
+  if (!output) return null
+  const clean = stripTestFormatting(output)
+
+  // Node --test TAP summary. Skipped and todo are independent lines; cancelled
+  // cases are non-executed and make the summary non-affirmative.
+  const tapPass = lastMatchGroup(clean, /^#\s*pass\s+(\d+)\s*$/gm, 1)
   if (tapPass !== undefined) {
-    const tapFail = lastMatchGroup(output, /^#\s*fail\s+(\d+)\s*$/gm, 1) ?? 0
-    const tapSkipped = lastMatchGroup(output, /^#\s*skipped\s+(\d+)\s*$/gm, 1) ?? 0
-    const tapTodo = lastMatchGroup(output, /^#\s*todo\s+(\d+)\s*$/gm, 1) ?? 0
+    const tapFail = lastMatchGroup(clean, /^#\s*fail\s+(\d+)\s*$/gm, 1) ?? 0
+    const tapSkipped = lastMatchGroup(clean, /^#\s*skipped\s+(\d+)\s*$/gm, 1) ?? 0
+    const tapTodo = lastMatchGroup(clean, /^#\s*todo\s+(\d+)\s*$/gm, 1) ?? 0
+    const tapCancelled = lastMatchGroup(clean, /^#\s*cancelled\s+(\d+)\s*$/gm, 1) ?? 0
+    const tapTests = lastMatchGroup(clean, /^#\s*tests\s+(\d+)\s*$/gm, 1)
+    const coherent =
+      tapTests === undefined || tapTests === tapPass + tapFail + tapCancelled + tapSkipped + tapTodo
+    if (!coherent) return null
+    const tapCases = walkTapCases(clean).cases
+    const countBy = (outcome: ObservedTestOutcome): number =>
+      tapCases.filter((c) => c.outcome === outcome).length
+    const casesValid =
+      tapCases.length > 0 &&
+      countBy("pass") === tapPass &&
+      countBy("fail") === tapFail &&
+      countBy("skip") + countBy("todo") === tapSkipped + tapTodo
     return {
+      runner: "node-test",
+      reporter: "tap",
+      complete: true,
       passes: tapPass,
       failures: tapFail,
-      skipped: tapSkipped + tapTodo,
+      skipped: tapSkipped,
+      todo: tapTodo,
+      cancelled: tapCancelled,
+      cases: casesValid ? tapCases : [],
+      ...(casesValid
+        ? {}
+        : { reason: "TAP summary and case rows disagree; case attribution withheld" }),
     }
   }
 
-  // TAP ok-lines without a summary (e.g. truncated reporter): count ok/not-ok.
-  const okCount = countLineMatches(output, /^ok\s+\d+\s+-/gm)
-  const notOkCount = countLineMatches(output, /^not\s+ok\s+\d+\s+-/gm)
-  const skipCount = countLineMatches(output, /^ok\s+\d+\s+-.*#\s*(?:SKIP|TODO)\b/gim)
-  if (okCount > 0 || notOkCount > 0) {
-    // `# SKIP` lines still print `ok` in TAP; exclude them from passes.
+  // Node --test spec summary (Node 24's default reporter).
+  const specCounts = specSummary(clean)
+  if (specCounts !== undefined) {
+    if (!specSummaryCoherent(specCounts)) return null
+    const passes = specCounts["pass"]!
+    const failures = specCounts["fail"]!
+    const cancelled = specCounts["cancelled"] ?? 0
+    const skipped = specCounts["skipped"] ?? 0
+    const todo = specCounts["todo"] ?? 0
+    let cases = walkSpecCases(clean).cases
+    if (cases.length > 0) {
+      const countBy = (outcome: ObservedTestOutcome): number =>
+        cases.filter((c) => c.outcome === outcome).length
+      const casesValid =
+        cancelled === 0 &&
+        countBy("pass") === passes &&
+        countBy("fail") === failures &&
+        countBy("skip") === skipped &&
+        countBy("todo") === todo
+      if (!casesValid) cases = []
+    }
     return {
-      passes: okCount - skipCount,
-      failures: notOkCount,
-      skipped: skipCount,
+      runner: "node-test",
+      reporter: "spec",
+      complete: true,
+      passes,
+      failures,
+      skipped,
+      todo,
+      cancelled,
+      cases,
+      ...(cases.length === 0 && passes + failures > 0
+        ? { reason: "spec case rows could not be attributed unambiguously" }
+        : {}),
     }
   }
 
-  // Jest summary: "Tests:  1 skipped, 3 passed, 4 total" — read each segment
-  // independently; capture-group positions vary with segment order.
-  const jestLines = output.match(/Tests?:[^\n]*/g)
+  // TAP ok-lines without a summary (e.g. truncated reporter): diagnostic only,
+  // never complete observation.
+  const tapWalk = walkTapCases(clean)
+  if (tapWalk.okLines > 0) {
+    const cases = tapWalk.cases
+    return {
+      runner: "node-test",
+      reporter: "tap",
+      complete: false,
+      passes: cases.filter((c) => c.outcome === "pass").length,
+      failures: cases.filter((c) => c.outcome === "fail").length,
+      skipped: cases.filter((c) => c.outcome === "skip" || c.outcome === "todo").length,
+      todo: 0,
+      cancelled: 0,
+      cases,
+      reason: "TAP summary line was not present (truncated or partial output)",
+    }
+  }
+
+  // Jest summary: "Tests:  1 skipped, 3 passed, 4 total".
+  const jestLines = clean.match(/Tests?:[^\n]*/g)
   if (jestLines !== null) {
     const line = jestLines[jestLines.length - 1]!
     const seg = (label: string): number => {
@@ -78,12 +323,23 @@ export function parseObservedTestResults(output: string): ObservedTestResults | 
     const failures = seg("failed")
     const skipped = seg("skipped")
     if (passes > 0 || failures > 0 || skipped > 0 || /\btotal\b/.test(line)) {
-      return { passes, failures, skipped }
+      return {
+        runner: "jest",
+        reporter: "jest",
+        complete: true,
+        passes,
+        failures,
+        skipped,
+        todo: 0,
+        cancelled: 0,
+        cases: [],
+        reason: "Jest summary reports totals only; cases are not bound",
+      }
     }
   }
 
   // Vitest summary: "Tests  2 passed (3)" / "Tests  1 failed | 2 passed (3)".
-  const vitestLines = output.match(/Tests\s[^\n]*/g)
+  const vitestLines = clean.match(/Tests\s[^\n]*/g)
   if (vitestLines !== null) {
     const line = vitestLines[vitestLines.length - 1]!
     const seg = (label: string): number => {
@@ -94,35 +350,73 @@ export function parseObservedTestResults(output: string): ObservedTestResults | 
     const failures = seg("failed")
     const skipped = seg("skipped")
     if (passes > 0 || failures > 0 || skipped > 0) {
-      return { passes, failures, skipped }
+      return {
+        runner: "vitest",
+        reporter: "vitest",
+        complete: true,
+        passes,
+        failures,
+        skipped,
+        todo: 0,
+        cancelled: 0,
+        cases: [],
+        reason: "Vitest summary reports totals only; cases are not bound",
+      }
     }
   }
 
   // Pytest summary: "=== 2 passed in 0.10s ===" / "1 failed, 2 passed".
-  const pytestPass = lastMatchGroup(output, /(\d+)\s+passed\b/gis, 1)
-  const pytestFail = lastMatchGroup(output, /(\d+)\s+failed\b/gis, 1)
-  const pytestSkip = lastMatchGroup(output, /(\d+)\s+skipped\b/gis, 1)
+  const pytestPass = lastMatchGroup(clean, /(\d+)\s+passed\b/gis, 1)
+  const pytestFail = lastMatchGroup(clean, /(\d+)\s+failed\b/gis, 1)
+  const pytestSkip = lastMatchGroup(clean, /(\d+)\s+skipped\b/gis, 1)
   if (pytestPass !== undefined || pytestFail !== undefined) {
     return {
+      runner: "pytest",
+      reporter: "pytest",
+      complete: true,
       passes: pytestPass ?? 0,
       failures: pytestFail ?? 0,
       skipped: pytestSkip ?? 0,
+      todo: 0,
+      cancelled: 0,
+      cases: [],
     }
   }
 
   // Bun test summary footer: " 3 pass" / " 1 fail" / " 2 skip" on their own lines.
-  const bunPass = lastMatchGroup(output, /^\s*(\d+)\s+pass\s*$/gm, 1)
-  const bunFail = lastMatchGroup(output, /^\s*(\d+)\s+fail\s*$/gm, 1)
-  const bunSkip = lastMatchGroup(output, /^\s*(\d+)\s+skip\s*$/gm, 1)
+  const bunPass = lastMatchGroup(clean, /^\s*(\d+)\s+pass\s*$/gm, 1)
+  const bunFail = lastMatchGroup(clean, /^\s*(\d+)\s+fail\s*$/gm, 1)
+  const bunSkip = lastMatchGroup(clean, /^\s*(\d+)\s+skip\s*$/gm, 1)
   if (bunPass !== undefined || bunFail !== undefined) {
     return {
+      runner: "bun-test",
+      reporter: "bun",
+      complete: true,
       passes: bunPass ?? 0,
       failures: bunFail ?? 0,
       skipped: bunSkip ?? 0,
+      todo: 0,
+      cancelled: 0,
+      cases: [],
     }
   }
 
   return null
+}
+
+/**
+ * Compatibility adapter for existing callers: counts only, `null` when the
+ * output carried no recognized summary. An incoherent summary is `null`;
+ * cancelled cases fold into failures so a cancelled run can never affirm a pass.
+ */
+export function parseObservedTestResults(output: string): ObservedTestResults | null {
+  const parsed = parseObservedTestOutput(output)
+  if (parsed === null) return null
+  return {
+    passes: parsed.passes,
+    failures: parsed.failures + parsed.cancelled,
+    skipped: parsed.skipped + parsed.todo,
+  }
 }
 
 /**

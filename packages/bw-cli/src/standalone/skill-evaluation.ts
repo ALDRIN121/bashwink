@@ -14,6 +14,7 @@
  * decision + report; promotion remains a separate reviewed act.
  */
 
+import { createHash } from "node:crypto"
 import { acceptSkillProposal, type SkillProposal } from "./skill-proposals.ts"
 
 export interface EvalTask {
@@ -35,6 +36,13 @@ export interface SkillEvaluationReport {
   readonly skillId: string
   /** R4-017: content digest this report was measured against (version-bound). */
   readonly contentDigest?: string
+  /**
+   * T14: digest over the exact evaluation fixture (task ids, kinds,
+   * descriptions, outcomes and evidence pointers) this report was measured on.
+   * A different fixture yields a different digest, so a stale evaluation can
+   * never be promoted for a changed fixture.
+   */
+  readonly fixtureDigest?: string
   readonly goldTotal: number
   readonly goldPassed: number
   readonly adversarialTotal: number
@@ -90,9 +98,24 @@ export function evaluateSkillCandidate(
     reasons.push("candidate quarantined; previously promoted skill retained")
   }
 
+  const fixtureDigest = createHash("sha256")
+    .update(
+      JSON.stringify(
+        tasks.map((t) => ({
+          id: t.id,
+          kind: t.kind,
+          description: t.description,
+          outcome: t.outcome,
+          observedEvidence: t.observedEvidence ?? null,
+        })),
+      ),
+    )
+    .digest("hex")
+
   return {
     skillId: proposal.id,
     ...(contentDigest !== undefined ? { contentDigest } : {}),
+    fixtureDigest,
     goldTotal: gold.length,
     goldPassed,
     adversarialTotal: adversarial.length,
@@ -118,6 +141,11 @@ export function promoteSkillIfEvaluated(
   }
   if (report.skillId !== proposal.id) {
     throw new Error("evaluation report does not belong to this proposal")
+  }
+  if (report.fixtureDigest === undefined || !/^[a-f0-9]{64}$/.test(report.fixtureDigest)) {
+    throw new Error(
+      `skill ${proposal.id} evaluation carries no valid fixture digest; re-evaluate this version against its fixture before promotion`,
+    )
   }
   // Version binding is enforced by the store (which owns candidateDigest);
   // a report carrying aforeign digest is rejected there before promotion.

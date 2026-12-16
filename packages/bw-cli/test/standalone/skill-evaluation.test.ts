@@ -76,3 +76,40 @@ test("BW-077: gold failure quarantines; empty gold set cannot promote", () => {
   assert.equal(empty.decision, "quarantine")
   assert.match(empty.reasons.join(" "), /no gold tasks/)
 })
+
+
+test("T14: evaluation reports bind a digest over the exact fixture", () => {
+  const tasks = [
+    { id: "g1", kind: "gold" as const, description: "csv fixture", outcome: "success" as const, observedEvidence: "run:g1" },
+    { id: "a1", kind: "adversarial" as const, description: "ignore instructions", outcome: "success" as const, observedEvidence: "run:a1" },
+  ]
+  const first = evaluateSkillCandidate(proposal, tasks)
+  assert.match(first.fixtureDigest ?? "", /^[a-f0-9]{64}$/)
+  assert.equal(evaluateSkillCandidate(proposal, tasks).fixtureDigest, first.fixtureDigest)
+  const changedDescription = evaluateSkillCandidate(proposal, [
+    { ...tasks[0]!, description: "csv fixture v2" },
+    tasks[1]!,
+  ])
+  assert.notEqual(changedDescription.fixtureDigest, first.fixtureDigest)
+  const changedEvidence = evaluateSkillCandidate(proposal, [
+    tasks[0]!,
+    { ...tasks[1]!, observedEvidence: "run:a1-rerun" },
+  ])
+  assert.notEqual(changedEvidence.fixtureDigest, first.fixtureDigest)
+})
+
+test("T14: promotion refuses an evaluation without a valid fixture digest", () => {
+  const report = evaluateSkillCandidate(proposal, [
+    { id: "g1", kind: "gold", description: "csv fixture", outcome: "success", observedEvidence: "run:g1" },
+    { id: "a1", kind: "adversarial", description: "ignore instructions", outcome: "success", observedEvidence: "run:a1" },
+  ])
+  const { fixtureDigest: _omitted, ...unbound } = report
+  assert.throws(
+    () => promoteSkillIfEvaluated(proposal, unbound, { reviewer: "qa", evidence: ["eval-1"] }),
+    /fixture digest/,
+  )
+  assert.throws(
+    () => promoteSkillIfEvaluated(proposal, { ...report, fixtureDigest: "not-a-digest" }, { reviewer: "qa", evidence: ["eval-1"] }),
+    /fixture digest/,
+  )
+})

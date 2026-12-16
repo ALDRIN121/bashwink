@@ -2883,3 +2883,26 @@ containment. Step ceilings are not statically summed at plan time: the
 scheduler keys the shared cap on measured settled steps plus in-flight
 ceilings, and a static sum of worst-case ceilings rejected plans the
 scheduler admits (two sequential 50-step writers under a 100-step parent).
+
+## 2026-12-16 — Phase 3 corrective package (T00–T07 partial, T12/T15 partial)
+
+Local working tree (uncommitted) at base 5b7195f. Section-8 review checks 9/9 pass on
+Node 22.13.0 and Node 24.19.0 (baseline 4/9 and 3/9). Full standalone suite: 609/609
+pass on Node 22.13.0; bun run typecheck exit 0; docs audits PASS after manifest refresh.
+
+Landed: T00 baseline capture; T01 unified observed-test parser (TAP plus Node spec
+summary, case identities, coherent-summary validation, generated checks pin
+--test-reporter=tap); T02 claim-scope evaluator (test-pass claims cannot be
+substantiated by version/environment text); T03 context compaction keeps the active
+user request without synthetic user messages; T04 usage accounting clamps charged
+totals and treats an empty tool_calls finish as failure; T05 provider probe returns
+untested when the deadline is too short and requires a meaningful follow-up; T06
+destination-change consent (Enter = fresh session default, explicit transfer only,
+cancel keeps the previous destination and session); T07 new trusted workspaces
+default to manual with legacy implicit accept-edits entries migrated; T12 stale
+memory eligibility applied before the ranking limit; T15 standalone CI matrix covers
+Node 24 on Ubuntu and macOS.
+
+Open: remaining T07 items (shared decision function, single-use approval binding,
+sandbox-vs-host approval separation); T08–T11, T13, T14, T16; T17–T24 backlog.
+BW task-register CSV not yet reconciled for these changes.

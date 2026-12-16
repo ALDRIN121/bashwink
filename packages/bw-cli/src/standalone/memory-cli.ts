@@ -35,7 +35,7 @@ import {
   readQueue,
   retrievableMemories,
   reviewBatch,
-  writeQueue,
+  updateQueue,
   type QueuedCandidate,
 } from "./memory-review.ts"
 import {
@@ -251,7 +251,18 @@ export function runMemoryCommand(argv: readonly string[], deps: MemoryCliDeps): 
         io.writeError(`bashwink memory: no candidate '${id}' in this project\n`)
         return 2
       }
-      writeQueue(qFile, editCandidate(queue, id, { content }, { projectKey: identity.key }))
+      try {
+        updateQueue(qFile, (current) => {
+          const fresh = current.candidates.find((c) => c.id === id)
+          if (fresh === undefined || !ownsCandidate(fresh, identity)) {
+            throw new Error(`no candidate '${id}' in this project`)
+          }
+          return editCandidate(current, id, { content }, { projectKey: identity.key })
+        })
+      } catch (error) {
+        io.writeError(`bashwink memory: ${error instanceof Error ? error.message : String(error)}\n`)
+        return 2
+      }
       io.write(`Edited candidate ${id}.\n`)
       return 0
     }
@@ -266,23 +277,42 @@ export function runMemoryCommand(argv: readonly string[], deps: MemoryCliDeps): 
         io.writeError(`bashwink memory: no candidate '${id}' in this project\n`)
         return 2
       }
-      const outcome = applyDecision(
-        queue,
-        store,
-        { id, action: "reject" },
-        {
-          scope: identity.key,
-          provenance: provenanceFor(cwd),
-          approvedBy: "cli",
-          evidence: [],
-          projectKey: identity.key,
-        },
-      )
-      if (outcome.reason !== undefined) {
-        io.writeError(`bashwink memory: ${outcome.reason}\n`)
+      let rejected = false
+      let rejectionReason: string | undefined
+      try {
+        updateQueue(qFile, (current) => {
+          const fresh = current.candidates.find((c) => c.id === id)
+          if (fresh === undefined || !ownsCandidate(fresh, identity)) {
+            rejectionReason = `no candidate '${id}' in this project`
+            return current
+          }
+          const outcome = applyDecision(
+            current,
+            store,
+            { id, action: "reject" },
+            {
+              scope: identity.key,
+              provenance: provenanceFor(cwd),
+              approvedBy: "cli",
+              evidence: [],
+              projectKey: identity.key,
+            },
+          )
+          if (outcome.reason !== undefined) {
+            rejectionReason = outcome.reason
+            return current
+          }
+          rejected = true
+          return outcome.queue
+        })
+      } catch (error) {
+        io.writeError(`bashwink memory: ${error instanceof Error ? error.message : String(error)}\n`)
         return 2
       }
-      writeQueue(qFile, outcome.queue)
+      if (!rejected) {
+        io.writeError(`bashwink memory: ${rejectionReason ?? "reject failed"}\n`)
+        return 2
+      }
       io.write(`Rejected ${id}; it is not retrievable.\n`)
       return 0
     }
@@ -310,10 +340,10 @@ export function runMemoryCommand(argv: readonly string[], deps: MemoryCliDeps): 
       store = deleteMemory(store, id)
       writeMemoryStore(storeFile, store)
       if (inQueue) {
-        writeQueue(qFile, {
-          version: queue.version,
-          candidates: queue.candidates.filter((candidate) => candidate.id !== id),
-        })
+        updateQueue(qFile, (current) => ({
+          version: current.version,
+          candidates: current.candidates.filter((candidate) => candidate.id !== id),
+        }))
       }
       io.write(`Deleted ${id}; it is not retrievable.\n`)
       return 0
@@ -408,6 +438,7 @@ export function runMemoryCommand(argv: readonly string[], deps: MemoryCliDeps): 
       let currentStore = store
       const acceptedAll: MemoryRecord[] = []
       const skippedAll: { id: string; reason: string }[] = []
+      const removedIds = new Set<string>()
       const auditAll: import("./memory.ts").MemoryAuditEvent[] = []
       for (const id of decidable) {
         const candidate = currentQueue.candidates.find((c) => c.id === id)!
@@ -417,6 +448,7 @@ export function runMemoryCommand(argv: readonly string[], deps: MemoryCliDeps): 
             .filter((s) => typeof s === "object" && s !== null && "ref" in s)
             .map((s) => String((s as { ref: unknown }).ref)),
         ].join("\n")
+        const beforeIds = new Set(currentQueue.candidates.map((c) => c.id))
         const batch = reviewBatch(currentQueue, currentStore, [{ id, action: "accept" }], {
           scope: candidate.projectKey ?? identity.key,
           projectKey: identity.key,
@@ -425,6 +457,9 @@ export function runMemoryCommand(argv: readonly string[], deps: MemoryCliDeps): 
           evidence,
         })
         currentQueue = batch.queue
+        for (const beforeId of beforeIds) {
+          if (!batch.queue.candidates.some((c) => c.id === beforeId)) removedIds.add(beforeId)
+        }
         currentStore = batch.store
         acceptedAll.push(...batch.accepted)
         skippedAll.push(...batch.skipped)
@@ -432,7 +467,13 @@ export function runMemoryCommand(argv: readonly string[], deps: MemoryCliDeps): 
       }
       store = currentStore
       writeMemoryStore(storeFile, store)
-      writeQueue(qFile, currentQueue)
+      // T13: queue removal runs under the shared cross-process lock and removes
+      // only the accepted ids, so a concurrent queue writer's other changes are
+      // never overwritten by this command's earlier snapshot.
+      updateQueue(qFile, (latest) => ({
+        version: latest.version,
+        candidates: latest.candidates.filter((c) => !removedIds.has(c.id)),
+      }))
       // BW-025: persist the supersession/conflict audit trail durably.
       if (auditAll.length > 0) {
         appendFileSync(

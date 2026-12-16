@@ -25,7 +25,7 @@ export type PolicyDecision = "allow" | "review" | "ask" | "block"
 export interface PreparedAction {
   readonly actor: string
   readonly origin: "model" | "runtime" | "human" | "worker"
-  readonly tool: "read_file" | "list_files" | "edit_file" | "run_command" | "execute_code"
+  readonly tool: "read_file" | "list_files" | "search_code" | "edit_file" | "run_command" | "execute_code"
   /** Normalized workspace-relative target for file tools; empty for commands. */
   readonly target?: string
   /** Hash of the proposed diff (edits) or of the command line (commands). */
@@ -204,7 +204,8 @@ function commandRisk(executable: string, argv: readonly string[]): RiskLevel {
 export function assessAction(action: PreparedAction, context: PolicyContext): Assessment {
   const fingerprint = fingerprintAction(action, context)
   const reasons: string[] = []
-  const isRead = action.tool === "read_file" || action.tool === "list_files"
+  const isRead = action.tool === "read_file" || action.tool === "list_files" || action.tool === "search_code"
+
   const isEdit = action.tool === "edit_file"
   // execute_code is effect-equivalent to run_command for authority purposes (BW-098): it runs
   // generated code, confined by the qualified native backend, and needs the same fresh decision.

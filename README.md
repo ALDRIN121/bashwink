@@ -163,7 +163,7 @@ Zero outbound network requests are sent during install, startup, or setup. Cance
 
 ### 4. Complete your first coding task
 
-After accepting workspace trust (`y` to permit edits/commands; `N` for read-only mode), type a prompt such as `fix the failing test`. Bashwink exposes four built-in tools (`list_files`, `read_file`, `edit_file`, `run_command`), previews diffs before edits, asks before running commands (warning that approved commands run with host access, not an OS sandbox), records a hash-chained evidence log (`bashwink evidence verify`), and reports changed files and actual command exit codes.
+After accepting workspace trust (`y` to permit edits/commands; `N` for read-only mode), type a prompt such as `fix the failing test`. Bashwink exposes six built-in tools (`list_files`, `read_file`, `search_code`, `edit_file`, `run_command`, `execute_code`), previews diffs before edits, asks before running commands (warning that approved commands run with host access, not an OS sandbox), records a hash-chained evidence log (`bashwink evidence verify`), and reports changed files and actual command exit codes.
 
 ### Memory Engine
 
@@ -200,7 +200,7 @@ The earlier fork-based `0.1.0-alpha.1` build artifacts remain pinned as the roll
 
 ```text
 bashwink/
-  packages/bw-cli/src/standalone/  Standalone Node >=22.13.0 CLI, setup, HTTP provider, 4-tool loop, terminal UI, Phase 4 coordinator/team/board/budget/handoff/skills/debug modules and the macOS Seatbelt native backend
+  packages/bw-cli/src/standalone/  Standalone Node >=22.13.0 CLI, setup, HTTP provider, 6-tool loop, terminal UI, Phase 4 coordinator/team/board/budget/handoff/skills/debug modules and the macOS Seatbelt native backend
   packages/bw-cli/src/{paths,trust,test-changes}.ts
                                    Reused workspace trust, XDG/`BASHWINK_HOME` path resolution, test-path detection
   packages/bw-evidence/src/        Hash-chained evidence recorder (`recorder.ts`) and physical path boundary (`scope.ts`)

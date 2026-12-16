@@ -1527,7 +1527,7 @@ export async function testProviderConnection(
       return "accepted_text_only"
     }
     const afterProbeRem = deadline - Date.now()
-    if (afterProbeRem <= 50) return "supported"
+    if (afterProbeRem <= 50) return "untested"
     try {
       const followUp = await complete({
         config: req.config,
@@ -1549,7 +1549,12 @@ export async function testProviderConnection(
         timeoutMs: afterProbeRem,
         ...(req.fetchImpl ? { fetchImpl: req.fetchImpl } : {}),
       })
-      return followUp.finishReason === "stop" || followUp.finishReason === "tool_calls"
+      const followUpText = followUp.text.trim()
+      const meaningful =
+        followUp.toolInputErrors.length === 0 &&
+        (followUpText.length > 0 || followUp.toolCalls.length > 0)
+      return meaningful &&
+        (followUp.finishReason === "stop" || followUp.finishReason === "tool_calls")
         ? "supported"
         : "accepted_text_only"
     } catch {
@@ -1557,7 +1562,7 @@ export async function testProviderConnection(
     }
   }
 
-  let toolSupport: ToolSupportStatus = checkTools ? "accepted_text_only" : "untested"
+  let toolSupport: ToolSupportStatus = "untested"
   try {
     const completion = await runTextSample(remainingMs)
     if (checkTools) {

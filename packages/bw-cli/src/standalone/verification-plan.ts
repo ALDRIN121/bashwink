@@ -51,7 +51,10 @@ import { createBoundaryContext, isWorkspaceTrusted } from "./security.ts"
 import {
   isTestRunnerInvocation,
   observedResultsAffirmPass,
+  parseObservedTestOutput,
   parseObservedTestResults,
+  stripTestFormatting,
+  type ObservedTestOutcome,
   type ObservedTestResults,
 } from "./test-results.ts"
 import { prepareRunCommand, type CommandRunResult } from "./tools.ts"
@@ -250,24 +253,12 @@ const EXCEPTION_PATTERNS: readonly RegExp[] = [
  * `# Subtest: <file>` headers are attributed to that file.
  */
 export function caseIdentities(output: string, kind: "pass" | "fail"): readonly string[] {
+  const parsed = parseObservedTestOutput(output)
+  if (parsed === null) return []
+  const wanted: ObservedTestOutcome = kind === "pass" ? "pass" : "fail"
   const names = new Set<string>()
-  let currentFile = ""
-  for (const line of output.split("\n")) {
-    const subtest = /^# Subtest:\s*(.+?)\s*$/.exec(line)
-    if (subtest !== null) {
-      currentFile = subtest[1]!
-      continue
-    }
-    const match = /^\s*(not\s+ok|ok)\s+(\d+)\s+-\s*(.+?)\s*$/.exec(line)
-    if (match === null) continue
-    const isOk = match[1] === "ok"
-    if (kind === "pass" && !isOk) continue
-    if (kind === "fail" && isOk) continue
-    // Skipped/TODO cases print `ok` with a directive — they did not pass.
-    if (isOk && /#\s*(?:SKIP|TODO)\b/i.test(match[3]!)) continue
-    const name = caseNameOf(match[3]!)
-    if (name === "") continue
-    names.add(`${currentFile}#${match[2]}:${name}`)
+  for (const item of parsed.cases) {
+    if (item.outcome === wanted) names.add(item.id)
   }
   return [...names].sort()
 }
@@ -278,8 +269,47 @@ export function caseIdentities(output: string, kind: "pass" | "fail"): readonly 
  * actual / not ok detail) plus the failing case set, so same-case
  * different-assertion failures never share an identity.
  */
+function specAssertionIdentityOf(lines: readonly string[]): string {
+  const start = lines.findIndex((line) => /^\s*✖\s*failing tests:\s*$/.test(line))
+  if (start < 0) return ""
+  const blocks: string[] = []
+  let name: string | undefined
+  let diag: string[] = []
+  const flush = (): void => {
+    if (name === undefined) return
+    blocks.push(`${name}=${diag.length > 0 ? diag.join(" ").slice(0, 240) : "(no diagnostic)"}`)
+  }
+  for (let i = start + 1; i < lines.length; i += 1) {
+    const line = lines[i]!
+    if (/^\s*test at\s/.test(line)) {
+      flush()
+      name = undefined
+      diag = []
+      continue
+    }
+    const header = /^\s*✖\s+(.+?)\s+\(\d+(?:\.\d+)?\s?ms\)\s*$/.exec(line)
+    if (header !== null) {
+      flush()
+      name = header[1]!
+      diag = []
+      continue
+    }
+    if (name === undefined) continue
+    if (
+      /AssertionError|ERR_ASSERTION/.test(line) ||
+      /^\s*(?:expected|actual|operator|code):/.test(line)
+    ) {
+      diag.push(line.trim())
+    }
+  }
+  flush()
+  blocks.sort()
+  return blocks.join("|")
+}
+
 function assertionIdentityOf(output: string): string {
-  const lines = output.split("\n")
+  const lines = stripTestFormatting(output).split("\n")
+  if (!lines.some((line) => /^not ok\b/.test(line.trim()))) return specAssertionIdentityOf(lines)
   // R4-020 (round 4): identity binds the DIAGNOSTIC BLOCK OF EVERY
   // failing case (case name + its AssertionError/expected/actual/stack
   // lines), sorted by case -- a changed secondary failure can no longer

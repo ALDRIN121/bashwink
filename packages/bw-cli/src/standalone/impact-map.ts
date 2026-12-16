@@ -128,6 +128,21 @@ export function buildImpactMap(root: string, changedFiles: readonly string[]): I
 
   const isTest = (f: string): boolean => /\.(?:test|spec)\.[cm]?[jt]sx?$/.test(f)
 
+  // Reverse adjacency built once (T11): dependency -> its direct dependents in
+  // stable sorted order. Each traversal is then linear in vertices plus edges
+  // instead of rescanning every edge for every visited node.
+  const reverse = new Map<string, string[]>()
+  for (const file of files) {
+    const deps = edges.get(file)
+    if (deps === undefined) continue
+    for (const dep of deps) {
+      const list = reverse.get(dep)
+      if (list === undefined) reverse.set(dep, [file])
+      else list.push(file)
+    }
+  }
+  for (const list of reverse.values()) list.sort()
+
   const entries: ImpactEntry[] = []
   for (const changed of changedList) {
     // Reverse-reachable set: everything that transitively depends on `changed`.
@@ -136,12 +151,11 @@ export function buildImpactMap(root: string, changedFiles: readonly string[]): I
     const seen = new Set<string>([changed])
     while (queue.length > 0) {
       const current = queue.pop()!
-      for (const [file, deps] of edges) {
-        if (deps.has(current) && !seen.has(file)) {
-          seen.add(file)
-          dependents.add(file)
-          queue.push(file)
-        }
+      for (const dependent of reverse.get(current) ?? []) {
+        if (seen.has(dependent)) continue
+        seen.add(dependent)
+        dependents.add(dependent)
+        queue.push(dependent)
       }
     }
     entries.push({
@@ -159,6 +173,6 @@ export function buildImpactMap(root: string, changedFiles: readonly string[]): I
     note:
       uncertainFiles.length > 0
         ? `Uncertain (unresolved dynamic/aliased imports): ${uncertainFiles.join(", ")}. Impacted-test lists are lower bounds.`
-        : "All relative imports resolved statically; impacted-test lists are complete for the scanned graph.",
+        : "All relative imports resolved statically; impacted-test lists are lower bounds (path aliases and generated entry points are not visible to this static scan).",
   }
 }

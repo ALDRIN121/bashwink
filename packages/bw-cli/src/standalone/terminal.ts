@@ -211,6 +211,10 @@ import type {
   TaskResult,
   ToolDispatchResult,
 } from "./types.ts"
+import {
+  planDestinationTransition,
+  resolveTransitionChoice,
+} from "./profile-transition.ts"
 
 export const STANDALONE_VERSION = "0.2.0-alpha.4"
 
@@ -663,6 +667,32 @@ async function askYesNo(
     return await io.askConfirm(prompt, signal)
   }
   return await io.ask(prompt, signal)
+}
+
+export async function confirmDestinationTransition(
+  io: TerminalIO,
+  previous: StandaloneConfig | undefined,
+  next: StandaloneConfig,
+  session: SessionRecord,
+): Promise<{ readonly proceed: boolean; readonly session: SessionRecord }> {
+  const plan = planDestinationTransition(previous, next, session)
+  if (!plan.changed) return { proceed: true, session }
+  const hasHistory =
+    plan.summary.turns > 0 || session.messages.length > 0 || session.historyArchive !== undefined
+  if (!hasHistory) return { proceed: true, session }
+  const choice = await resolveTransitionChoice(
+    { write: (t) => io.write(t), askText: (p) => io.ask(p) },
+    plan.comparison,
+    plan.summary,
+  )
+  if (choice === "cancel") {
+    io.write("Destination switch cancelled; the previous destination and session are unchanged.\n")
+    return { proceed: false, session }
+  }
+  if (choice === "fresh") {
+    return { proceed: true, session: createSession(session.workspace, session.gitBranch) }
+  }
+  return { proceed: true, session }
 }
 
 /**
@@ -2873,8 +2903,11 @@ async function handleProofCli(
         criterionId,
         path: rel,
         content: readFileSync(full, "utf8"),
-        command: ["node", "--test", rel],
-      })
+        // T01: the runtime constructs this invocation before approval, fingerprinting and
+        // plan sealing; pin TAP so Node 24's default spec reporter cannot make a real
+        // passing check unreadable to the case-identity comparator.
+        command: ["node", "--test", "--test-reporter=tap", rel],
+      }, cwd)
     }
     const drift = verifyCheckPlan(plan, cwd)
     const outPath = flag("--out")
@@ -3405,8 +3438,8 @@ export async function runStandalone(
         const boundary = createBoundaryContext(targetDir, resolved, loaded.config, env)
         trustedParent = {
           tools: boundary.trusted
-            ? ["list_files", "read_file", "edit_file", "run_command", "execute_code"]
-            : ["list_files", "read_file"],
+            ? ["list_files", "read_file", "search_code", "edit_file", "run_command", "execute_code"]
+            : ["list_files", "read_file", "search_code"],
           writablePaths: boundary.trusted ? ["."] : [],
           readablePaths: ["."],
           network: false,
@@ -3963,7 +3996,7 @@ export async function runStandalone(
                   value: m,
                   display:
                     m === "accept-edits"
-                      ? `${m}${m === permissionMode ? " (active)" : ""} — Auto-apply workspace edits; confirm commands (default)`
+                      ? `${m}${m === permissionMode ? " (active)" : ""} — Auto-apply workspace edits; confirm commands`
                       : m === "smart"
                         ? `${m}${m === permissionMode ? " (active)" : ""} — Guardian LLM security reviewer + breaker (Hermes style)`
                         : m === "auto"
@@ -4005,8 +4038,12 @@ export async function runStandalone(
           }
           const picked = await runModelPicker(io, resolved.config, env, activeConfig)
           if (picked.status === "saved") {
-            activeConfig = picked.config
-            renderSessionEntry(welcomeSessionId === activeSession.id)
+            const transition = await confirmDestinationTransition(io, activeConfig, picked.config, activeSession)
+            if (transition.proceed) {
+              activeConfig = picked.config
+              activeSession = transition.session
+              renderSessionEntry(welcomeSessionId === activeSession.id)
+            }
             return "continue"
           }
           if (picked.status !== "switch") return "continue"
@@ -4018,23 +4055,14 @@ export async function runStandalone(
           cmdName === "model" ||
           cmdName === "models"
         ) {
-          const prevDest = activeConfig
-            ? `${activeConfig.endpointType}:${formatDestination(activeConfig.baseURL)}`
-            : undefined
           const res = await guardedSetup(resolved.config, activeConfig)
           if (res.status === "saved") {
-            const nextDest = `${res.config.endpointType}:${formatDestination(res.config.baseURL)}`
-            if (prevDest && prevDest !== nextDest && activeSession.turns.length > 0) {
-              const splitSession = await askYesNo(
-                io,
-                `Destination changed (${prevDest} -> ${nextDest}) with ${activeSession.turns.length} prior turn(s). Start a fresh session instead of sharing history? [y/N] `,
-              )
-              if (isYes(splitSession)) {
-                activeSession = createSession(canonical, detectGitBranch(canonical))
-              }
+            const transition = await confirmDestinationTransition(io, activeConfig, res.config, activeSession)
+            if (transition.proceed) {
+              activeConfig = res.config
+              activeSession = transition.session
+              renderSessionEntry(welcomeSessionId === activeSession.id)
             }
-            activeConfig = res.config
-            renderSessionEntry(welcomeSessionId === activeSession.id)
           }
           return "continue"
         }
@@ -5378,22 +5406,13 @@ export async function runStandalone(
                 "Provider rejected request. Run /setup to repair? [y/N] ",
               )
               if (isYes(repair)) {
-                const prevDest = activeConfig
-                  ? `${activeConfig.endpointType}:${formatDestination(activeConfig.baseURL)}`
-                  : undefined
                 const res = await guardedSetup(resolved.config, activeConfig)
                 if (res.status === "saved") {
-                  const nextDest = `${res.config.endpointType}:${formatDestination(res.config.baseURL)}`
-                  if (prevDest && prevDest !== nextDest && activeSession.turns.length > 0) {
-                    const splitSession = await askYesNo(
-                      io,
-                      `Destination changed (${prevDest} -> ${nextDest}). Start a fresh session instead of sharing history? [y/N] `,
-                    )
-                    if (isYes(splitSession)) {
-                      activeSession = createSession(canonical, detectGitBranch(canonical))
-                    }
+                  const transition = await confirmDestinationTransition(io, activeConfig, res.config, activeSession)
+                  if (transition.proceed) {
+                    activeConfig = res.config
+                    activeSession = transition.session
                   }
-                  activeConfig = res.config
                 }
               }
               turn.resume()

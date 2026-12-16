@@ -1,10 +1,11 @@
 /**
- * Fixed 5-tool registry and executor for standalone Bashwink:
+ * Fixed 6-tool registry and executor for standalone Bashwink:
  *   1. `list_files`  — bounded workspace directory listing
  *   2. `read_file`   — bounded UTF-8 text read inside readable workspace scope
- *   3. `edit_file`   — unique-match diff preview, stale check, atomic same-dir write
- *   4. `run_command` — argv-based command execution with scrubbed env, timeout & tree termination
- *   5. `execute_code` — isolated generated-program execution (BW-098): the program runs under the
+ *   3. `search_code` — bounded read-only literal text search with continuation cursors (T18)
+ *   4. `edit_file`   — unique-match diff preview, stale check, atomic same-dir write
+ *   5. `run_command` — argv-based command execution with scrubbed env, timeout & tree termination
+ *   6. `execute_code` — isolated generated-program execution (BW-098): the program runs under the
  *      qualified native sandbox backend with a measured policy, timeout and digested evidence;
  *      on a platform without a qualified backend it reports unavailable instead of running free.
  */
@@ -127,6 +128,27 @@ export const BUILTIN_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
         endLine: { type: "integer", description: "1-based inclusive end line." },
       },
       required: ["path"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "search_code",
+    description:
+      "Read-only literal text search inside the workspace: returns path, line, column, bounded excerpt and continuation cursor. No shell, no regex, no writes.",
+    parameters: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "Literal text to search for (non-empty, max 1024 bytes)." },
+        root: { type: "string", description: "Relative directory inside the workspace (default '.')." },
+        include: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional path substrings that files must contain to be searched.",
+        },
+        cursor: { type: "string", description: "Continuation cursor from a previous search_code result." },
+        maxMatches: { type: "integer", description: "Match cap (default 50, max 200)." },
+      },
+      required: ["query"],
       additionalProperties: false,
     },
   },

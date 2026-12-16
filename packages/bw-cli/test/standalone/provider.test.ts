@@ -141,7 +141,7 @@ test("provider sends exact chat-completions framing and tool schemas to configur
     assert.equal(parsed.model, "test-coder-1")
     assert.deepEqual(
       parsed.tools.map((t) => t.function.name),
-      ["list_files", "read_file", "edit_file", "run_command", "execute_code"],
+      ["list_files", "read_file", "search_code", "edit_file", "run_command", "execute_code"],
     )
   } finally {
     await srv.close()

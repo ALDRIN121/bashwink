@@ -241,6 +241,22 @@ export interface ManualReviewRecord {
   readonly evidenceHash?: string
 }
 
+/**
+ * T02: one claim the run's evidence is bound to. `tests` claims are derived from
+ * the request or the final text ("all tests pass") and may only be satisfied by
+ * a fresh, affirmative, unfiltered test-runner observation on the final state.
+ */
+export interface ClaimEvaluationRecord {
+  readonly id: string
+  readonly kind: "tests" | "command" | "manual" | "change"
+  readonly scope: "observed" | "criterion" | "suite"
+  readonly source: "prompt" | "final_text" | "contract"
+  readonly required: boolean
+  readonly satisfied: boolean
+  readonly checkIds: readonly string[]
+  readonly reason?: string
+}
+
 export interface ProofPackManifest {
   readonly version: 1 | 2
   readonly runId: string
@@ -268,6 +284,8 @@ export interface ProofPackManifest {
   readonly evidenceEntries: number
   readonly evidenceChainOk: boolean
   readonly manualReviews?: readonly ManualReviewRecord[]
+  /** T02 claim bindings; additive, absent on proofs produced before this field existed. */
+  readonly claimEvaluations?: readonly ClaimEvaluationRecord[]
   readonly binding?: {
     readonly contract?: import("../contract.ts").TaskContract
     readonly finalTreeDigest?: string

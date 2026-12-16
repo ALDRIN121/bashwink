@@ -710,7 +710,12 @@ async function executeSandboxed(
   // child appears that we cannot attribute, containment is unproven and
   // the run fails closed (surfaced as a failed result, never silent).
   const runPolicyPath = uniqueRunPolicyPath(options.policyPath, options.policyDigest)
-  const tracker = process.platform === "darwin" ? new DescendantTracker(runPolicyPath) : undefined
+  // R4-007 (Node 24 load race): an environment marker inherited by every
+  // descendant (including detached grandchildren) lets retirement adopt a
+  // process even if the root timed out and was killed before a linked ps
+  // snapshot could observe its ancestry.
+  const envMarker = `${process.pid}-${Date.now()}-${Math.floor(Math.random() * 1e9)}`
+  const tracker = process.platform === "darwin" ? new DescendantTracker(runPolicyPath, process.pid, envMarker) : undefined
   tracker?.captureBaseline()
   tracker?.sample()
   if (tracker !== undefined && tracker.enumerationFailed)
@@ -723,7 +728,7 @@ async function executeSandboxed(
     result = await executePreparedCommand(sandboxedCommand(request, runPolicyPath), config, {
       timeoutMs: options.timeoutMs ?? 2_147_483_647,
       signal,
-      ...(options.baseEnv !== undefined ? { baseEnv: options.baseEnv } : {}),
+      baseEnv: { ...(options.baseEnv ?? {}), BW_R4_RUN_MARKER: envMarker },
       ...(options.activeSecret !== undefined ? { activeSecret: options.activeSecret } : {}),
       // R4-007 (round 3): the spawned pid is the workload root -- exact
       // ownership, no marker-window inference.
@@ -734,6 +739,7 @@ async function executeSandboxed(
   }
   if (sampler !== undefined) clearInterval(sampler)
   tracker?.sample()
+  tracker?.sampleEnvironmentMarker()
   tracker?.reap()
   rmSync(runPolicyPath, { force: true })
   if (tracker !== undefined && tracker.enumerationFailed)
@@ -768,6 +774,29 @@ function listProcesses(): ProcessRow[] | null {
       rows.push({ pid: Number(m[1]), ppid: Number(m[2]), started: m[3]!, command: m[4]! })
     }
     // Incomplete enumeration is UNCERTAINTY, never an empty success.
+    return rows.length > 0 ? rows : null
+  } catch {
+    return null
+  }
+}
+
+/** Environment-inclusive listing, used only at retirement to find our marker. */
+function listProcessesWithEnv(): ProcessRow[] | null {
+  try {
+    const listing = spawnSync("ps", ["eww", "-axo", "pid,ppid,lstart,command"], {
+      encoding: "utf8",
+      maxBuffer: 64 * 1024 * 1024,
+    })
+    if (listing.status !== 0 || !listing.stdout) return null
+    const rows: ProcessRow[] = []
+    for (const line of listing.stdout.split("\n")) {
+      const m =
+        /^\s*(\d+)\s+(\d+)\s+((?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) [ \d]\d \d{2}:\d{2}:\d{2} \d{4})\s+(.*)$/.exec(
+          line,
+        )
+      if (m === null) continue
+      rows.push({ pid: Number(m[1]), ppid: Number(m[2]), started: m[3]!, command: m[4]! })
+    }
     return rows.length > 0 ? rows : null
   } catch {
     return null
@@ -820,12 +849,35 @@ class DescendantTracker {
   }
   readonly marker: string
   readonly coordinatorPid: number
+  readonly envMarker: string
   /** Direct-child pids present before this run launched (siblings/sentinels). */
   readonly baselineChildren = new Set<number>()
   enumerationFailed = false
-  constructor(markerPolicyPath: string, coordinatorPid: number = process.pid) {
+  constructor(
+    markerPolicyPath: string,
+    coordinatorPid: number = process.pid,
+    envMarker = "",
+  ) {
     this.marker = markerPolicyPath
     this.coordinatorPid = coordinatorPid
+    this.envMarker = envMarker
+  }
+
+  /** Adopt owned descendants whose inherited environment carries our marker. */
+  sampleEnvironmentMarker(): void {
+    if (this.envMarker === "") return
+    const rows = listProcessesWithEnv()
+    if (rows === null) {
+      this.enumerationFailed = true
+      return
+    }
+    const needle = `BW_R4_RUN_MARKER=${this.envMarker}`
+    for (const row of rows) {
+      if (row.pid === process.pid || !row.command.includes(needle)) continue
+      this.seen.add(row.pid)
+      if (!this.seenIdentity.has(row.pid)) this.seenIdentity.set(row.pid, row.command)
+      if (!this.seenStarted.has(row.pid)) this.seenStarted.set(row.pid, row.started)
+    }
   }
 
   captureBaseline(): void {

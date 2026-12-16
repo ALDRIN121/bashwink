@@ -1,7 +1,7 @@
-# T24 release-candidate qualification matrix (clean candidate dc9d6ed)
+# T24 release-candidate qualification matrix (clean candidate db16e54)
 
 Date: 2026-12-17 · Host: macOS (`darwin`) · Node 22.13.0 and 24.19.0 · Repository
-`~/Developer/bashwink`, commit **`dc9d6ed`** (clean working tree at build time; kit folders untracked).
+`~/Developer/bashwink`, commit **`db16e54`** (clean working tree at build time; kit folders untracked).
 This supersedes the 2026-12-16 dirty-worktree matrix.
 
 **Release recommendation: BLOCKED for general release** (hosted CI unobserved,
@@ -14,8 +14,8 @@ signing-key use or a remote release.
 
 | Item | Status | Evidence |
 |---|---|---|
-| Immutable candidate from exact clean revision | **PASS (local)** | Built from committed tree `dc9d6ed` with no tracked modifications (`git status` only the untracked kit folders). |
-| Artifact hash | **PASS (local observation)** | `bashwink-0.2.0-alpha.4.tgz` sha256 `fdf458f9f600090c31eb97487175a9621bacdde7cb8165401ea47d953f8cd744`, 71 TS sources compiled (Node 22.13.0), 0 runtime deps. |
+| Immutable candidate from exact clean revision | **PASS (local)** | Built from committed tree `db16e54` with no tracked modifications (`git status` only the untracked kit folders). |
+| Artifact hash | **PASS (local observation)** | `bashwink-0.2.0-alpha.4.tgz` sha256 `eb9a3e04d84bb3eabd90327f72cf651a30ee2e0dccdfcfc8d738c178dcb67632`, 71 TS sources compiled (Node 22.13.0), 0 runtime deps. |
 | Packaged digest/audit checks | **PASS** | `test-install.mjs` runs `auditStagedPackage` (zero deps, forbidden imports): PASS. |
 
 ## Support matrix
@@ -53,7 +53,7 @@ signing-key use or a remote release.
 
 | Item | Status | Evidence |
 |---|---|---|
-| Hosted verify workflow on this candidate | **OBSERVED — green except known Windows CLI** | Run `49915015085` (head `dc9d6ed`): secret scan, lint, docs integrity, change scope, ubuntu standalone ×3, windows standalone ×3, macos standalone node 22 + 22.13.0, cli ubuntu + macos, evidence ubuntu + macos, runtime health, fixtures all **success**. `full CLI suite on Windows (informational, not a gate)` **failure** — the known R09 item delegated to #140. `standalone (macos-15, node 24)` **cancelled** twice by runner scheduling before steps started; Node 24 verified locally 705/705. |
+| Hosted verify workflow on this candidate | **PASS — run green** | Run `49922063088` (head `db16e54`): **completed / success** — 23 jobs success (secret scan, lint, docs integrity, change scope, license scope, scope statement, ubuntu standalone ×3, windows standalone ×3, macos-15 standalone ×3, cli ubuntu + macos, evidence ubuntu + macos, runtime health ubuntu + macos, fixtures ubuntu + macos), `legacy npm package` skipped, and `full CLI suite on Windows (informational, not a gate)` failed as known (non-gate, tracked in #140/#135). |
 
 ## Documentation / licensing / packaging
 
@@ -66,5 +66,5 @@ signing-key use or a remote release.
 
 ## Release decision
 
-- **Blocked** on: cross-host qualification (#140), Windows full CLI (#140), fresh security review, notices verification, full data-format matrix, seven BW rows. Hosted CI is now observed: run `49915015085` is green everywhere except the known informational Windows CLI job and one runner-cancelled macOS node-24 job.
-- Passing checks come from clean committed `dc9d6ed`; the rebuilt artifact hash above belongs to that commit only (docs metadata commits after it are not part of the artifact).
+- **Blocked** on: cross-host qualification (#140), Windows full CLI (#140), fresh security review, notices verification, full data-format matrix, seven BW rows. Hosted CI is now green: run `49922063088` completed/success (23/23 gate jobs; the informational Windows full-CLI job is the only red, non-gate, #140).
+- Passing checks come from clean committed `db16e54`; the rebuilt artifact hash above belongs to that commit only (docs metadata commits after it are not part of the artifact). Includes the Windows lock-contention fix (EPERM/EACCES/EBUSY on open-O_EXCL treated as contention in file-lock.ts and session withFileLock), which turned the hosted Windows node-24 standalone job green.

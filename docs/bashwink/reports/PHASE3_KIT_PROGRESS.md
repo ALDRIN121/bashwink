@@ -83,7 +83,7 @@ install/e2e (13/13 PTY)/independence exit 0, evidence suite 89/89.
 | R09 | done (darwin-arm64) | UUID reservation ids (C17); Windows path diagnosis/fixes and runner evidence handed to device owners in #140 |
 | R10 | measured + decision | five-run host benchmark (T19 report): median append p50 18.56 ms, open 95.8 ms, verify 89.8 ms, 10,025 verified every run; segments-v2 explicitly deferred with revisit triggers documented |
 | R11 | partial | exact tuple validation; failure-inclusive efficiency; rates in [0,1] (C12); `bootstrapPairedDeltaCI` task-level resampling with recorded seed. No real held-out corpus; two-model corpus test remains |
-| R12 | partial | this ledger + TEST_EVIDENCE addendum; register rows unchanged (see below); clean-commit candidate built (commit dc9d6ed, archive sha256 fdf458f9f600090c31eb97487175a9621bacdde7cb8165401ea47d953f8cd744, macOS verified; hosted run 49915015085 green except known informational Windows CLI + one runner-cancelled macOS node-24 job). Linux/Windows lifecycle qualification delegated to #140 |
+| R12 | partial | this ledger + TEST_EVIDENCE addendum; register rows unchanged (see below); clean-commit candidate built (commit db16e54, archive sha256 eb9a3e04d84bb3eabd90327f72cf651a30ee2e0dccdfcfc8d738c178dcb67632, macOS verified; hosted run 49922063088 completed/success with 23 gate jobs green (only the informational Windows full CLI job failed, non-gate → #140)). Linux/Windows lifecycle qualification delegated to #140 |
 
 Recorder benchmark (dkit script, Node 22.13.0, darwin-arm64, this pass):
 append p50 4.91 / 5.95 / 11.34 / 18.70 ms at 0 / 1k / 5k / 10k events
@@ -106,8 +106,10 @@ performed on this host and is delegated to device owners in
 https://github.com/ALDRIN121/bashwink/issues/140 (child of the #121
 device-owner track; #135 covers the informational Windows CLI red).
 2026-12-17 second continuation: R03/R04/R05/R06/R07/R08/R10/R11 landed in
-a2b43a3; CI hygiene fixes in dc66585/fe04d74/dc9d6ed; final candidate
-dc9d6ed. Hosted run 49915015085 (dc9d6ed): every gate green; only the
-informational Windows full CLI job failed (known R09 → #140) and
-standalone (macos-15, node 24) was cancelled twice by runner scheduling
-before starting (Node 24 verified locally 705/705).
+a2b43a3; CI hygiene fixes in dc66585/fe04d74/dc9d6ed; Windows lock-contention fix
+in db16e54; final candidate db16e54 (artifact sha256 eb9a3e04…).
+Hosted run 49922063088 (db16e54): completed/success — 23 jobs success
+(ubuntu/windows/macos standalone ×3 each, cli, evidence, runtime health,
+fixtures, secret scan, lint, docs); only the informational Windows full
+CLI job failed (non-gate, #140/#135). Local standalone 708/708 on Node
+22.13; installed follow-up 20/20, rollback drill PASS, successor 13/13.

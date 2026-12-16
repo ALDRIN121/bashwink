@@ -40,7 +40,11 @@ test("R04: five-mode tool registry — untrusted workspaces stay read-only witho
   for (const mode of ["accept-edits", "smart", "auto", "manual"] as const) {
     assert.deepEqual(names(mode, false), READ_ONLY, `mode=${mode} untrusted`)
     // Explicit unlock (user granted trust in this process) exposes the full action set.
-    assert.deepEqual(names(mode, false, true), names("manual", true), `mode=${mode} untrusted+unlock`)
+    assert.deepEqual(
+      names(mode, false, true),
+      names("manual", true),
+      `mode=${mode} untrusted+unlock`,
+    )
   }
 })
 
@@ -49,7 +53,10 @@ test("R04: advertised registry always is a subset of the dispatchable registry",
     for (const trusted of [true, false]) {
       const advertised = new Set(names(mode, trusted))
       for (const name of advertised) {
-        assert.ok(CORE_ACTION.includes(name) || name === "execute_code", `${name} is not a known tool`)
+        assert.ok(
+          CORE_ACTION.includes(name) || name === "execute_code",
+          `${name} is not a known tool`,
+        )
       }
     }
   }

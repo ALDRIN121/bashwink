@@ -1,7 +1,7 @@
-# T24 release-candidate qualification matrix (clean candidate a2b43a3)
+# T24 release-candidate qualification matrix (clean candidate dc9d6ed)
 
 Date: 2026-12-17 · Host: macOS (`darwin`) · Node 22.13.0 and 24.19.0 · Repository
-`~/Developer/bashwink`, commit **`a2b43a3`** (clean working tree at build time; kit folders untracked).
+`~/Developer/bashwink`, commit **`dc9d6ed`** (clean working tree at build time; kit folders untracked).
 This supersedes the 2026-12-16 dirty-worktree matrix.
 
 **Release recommendation: BLOCKED for general release** (hosted CI unobserved,
@@ -14,8 +14,8 @@ signing-key use or a remote release.
 
 | Item | Status | Evidence |
 |---|---|---|
-| Immutable candidate from exact clean revision | **PASS (local)** | Built from committed tree `a2b43a3` with no tracked modifications (`git status` only the untracked kit folders). |
-| Artifact hash | **PASS (local observation)** | `bashwink-0.2.0-alpha.4.tgz` sha256 `8e176ac315d3c14be5c51d209de1272ae619f2f1be570408769bee1b3316c9fb`, 71 TS sources compiled (Node 22.13.0), 0 runtime deps. |
+| Immutable candidate from exact clean revision | **PASS (local)** | Built from committed tree `dc9d6ed` with no tracked modifications (`git status` only the untracked kit folders). |
+| Artifact hash | **PASS (local observation)** | `bashwink-0.2.0-alpha.4.tgz` sha256 `fdf458f9f600090c31eb97487175a9621bacdde7cb8165401ea47d953f8cd744`, 71 TS sources compiled (Node 22.13.0), 0 runtime deps. |
 | Packaged digest/audit checks | **PASS** | `test-install.mjs` runs `auditStagedPackage` (zero deps, forbidden imports): PASS. |
 
 ## Support matrix
@@ -53,7 +53,7 @@ signing-key use or a remote release.
 
 | Item | Status | Evidence |
 |---|---|---|
-| Hosted verify workflow on this candidate | **OPEN** | Runs on `f8e86ca` were cancelled and later runs sat queued (billing-block pattern); no hosted run observed to completion. |
+| Hosted verify workflow on this candidate | **OBSERVED — green except known Windows CLI** | Run `49915015085` (head `dc9d6ed`): secret scan, lint, docs integrity, change scope, ubuntu standalone ×3, windows standalone ×3, macos standalone node 22 + 22.13.0, cli ubuntu + macos, evidence ubuntu + macos, runtime health, fixtures all **success**. `full CLI suite on Windows (informational, not a gate)` **failure** — the known R09 item delegated to #140. `standalone (macos-15, node 24)` **cancelled** twice by runner scheduling before steps started; Node 24 verified locally 705/705. |
 
 ## Documentation / licensing / packaging
 
@@ -66,5 +66,5 @@ signing-key use or a remote release.
 
 ## Release decision
 
-- **Blocked** on: hosted CI not observed, cross-host qualification (#140), fresh security review, notices verification, full data-format matrix, seven BW rows.
-- Passing checks come from clean committed `a2b43a3`; the rebuilt artifact hash above belongs to that commit only.
+- **Blocked** on: cross-host qualification (#140), Windows full CLI (#140), fresh security review, notices verification, full data-format matrix, seven BW rows. Hosted CI is now observed: run `49915015085` is green everywhere except the known informational Windows CLI job and one runner-cancelled macOS node-24 job.
+- Passing checks come from clean committed `dc9d6ed`; the rebuilt artifact hash above belongs to that commit only (docs metadata commits after it are not part of the artifact).

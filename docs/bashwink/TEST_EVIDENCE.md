@@ -2965,3 +2965,31 @@ sha256 `eb9a3e04d84bb3eabd90327f72cf651a30ee2e0dccdfcfc8d738c178dcb67632`
   data-format matrix; R05 controller extraction remainder, R06 per-endpoint
   capability measurement, R11 real held-out corpus. Release recommendation
   remains BLOCKED for general release.
+
+### 2026-12-17 continuation — R11 manifest scoring + R06 wire snapshots
+
+- **R11 two-model corpus (offline, mock manifest only).** `evaluate.mjs`
+  `validateRuns(tasks, runs, manifest)` / `scoreRuns(tasks, runs, manifest)`
+  now take a declared manifest `{models, trials, agents}` (default
+  `DEFAULT_MANIFEST` = frozen mock pilot, one model). A manifest declaring one
+  model keeps the historical `agents`/`paired` shape; a multi-model manifest
+  is scored in per-model strata `models[model].{agents,paired}` with NO pooled
+  all-model rate. `evaluation-scorer-r11.test.ts` covers: two-model corpus
+  strata (model-a bashwink 1, baseline 0; model-b both 0; paired deltas 1/0),
+  pooled `agents` absent, unknown model rejected under the default manifest,
+  declared model with a missing paired trial named, unknown cost
+  `"unavailable"` vs zero cost `0`, plus the earlier extra/missing/duplicate/
+  zero-denominator/failure-inclusive tests. `node scripts/standalone/evaluate.mjs
+  --mock` still passes (180 runs, 30 fixed tasks). No live runs, no capability
+  ranking published.
+- **R06 wire-body snapshots.** `provider-r06.test.ts` now also asserts:
+  anthropic-messages keeps `max_tokens` and never sends `max_completion_tokens`
+  (even for an o-series name); empty tool list sends no `tools` key (text-only
+  request); local compatible endpoint (`http://127.0.0.1:11434/v1`) uses the
+  same model-specific field; unknown model names default to `max_tokens`
+  (`openai/gpt-5` → `max_completion_tokens`); missing usage stays `undefined`
+  while `{prompt_tokens:0,completion_tokens:0,total_tokens:0}` yields zero
+  counts; a stream request to an unknown endpoint carries NO `stream_options`
+  (stream usage is not requested from endpoints whose support is unknown).
+- **Gates at this working tree**: standalone **715/715** (Node 22.13.0),
+  evidence **89/89**, typecheck/lint/format clean, `evaluate.mjs --mock` exit 0.

@@ -58,15 +58,29 @@ function percentile(values, p) {
 /** The frozen mock-pilot manifest: exactly these models are declared. */
 export const PILOT_MODELS = ["mock-model"];
 
+/** Default manifest: the offline mock pilot (one declared model, 3 trials, 2 agents). */
+export const DEFAULT_MANIFEST = { models: PILOT_MODELS, trials: TRIALS, agents: AGENTS };
+
 /**
  * R11/C12: validate against the EXACT expected tuple set
  * (task x agent x declared-model x trial). Unknown models, duplicates,
  * missing pairs and fixture drift are rejected before scoring — extra
  * rows are never pooled into a rate.
+ *
+ * `manifest` declares the eligible strata: `models` (paired configurations),
+ * `trials` and `agents`. Defaults to the frozen mock-pilot manifest; a real
+ * comparison must pass its own frozen manifest (see R11 step 1/2).
  */
-export function validateRuns(tasks, runs) {
+export function validateRuns(tasks, runs, manifest = DEFAULT_MANIFEST) {
   const errors = [];
   const taskById = new Map(tasks.map((t) => [t.id, t]));
+  const declaredModels = manifest.models;
+  const declaredTrials = manifest.trials;
+  const declaredAgents = manifest.agents;
+  if (declaredModels.length === 0) errors.push("manifest declares no models");
+  if (!Number.isInteger(declaredTrials) || declaredTrials < 1) {
+    errors.push("manifest trials must be a positive integer");
+  }
   const seen = new Map();
   for (const run of runs) {
     const task = taskById.get(run.taskId);
@@ -77,23 +91,23 @@ export function validateRuns(tasks, runs) {
     if (run.fixtureCommit !== task.fixtureCommit) {
       errors.push(`task ${run.taskId}: fixture commit differs from task manifest (state not reset)`);
     }
-    if (!AGENTS.includes(run.agent)) errors.push(`unknown agent: ${run.agent}`);
-    if (!PILOT_MODELS.includes(run.model)) {
+    if (!declaredAgents.includes(run.agent)) errors.push(`unknown agent: ${run.agent}`);
+    if (!declaredModels.includes(run.model)) {
       errors.push(
-        `unexpected model '${run.model}' for task ${run.taskId}: unpaired model row rejected (declared: ${PILOT_MODELS.join(", ")})`,
+        `unexpected model '${run.model}' for task ${run.taskId}: unpaired model row rejected (declared: ${declaredModels.join(", ")})`,
       );
     }
-    if (!Number.isInteger(run.trial) || run.trial < 1 || run.trial > TRIALS) {
-      errors.push(`task ${run.taskId}: trial must be 1..${TRIALS}`);
+    if (!Number.isInteger(run.trial) || run.trial < 1 || run.trial > declaredTrials) {
+      errors.push(`task ${run.taskId}: trial must be 1..${declaredTrials}`);
     }
     const key = `${run.taskId}|${run.agent}|${run.model}|${run.trial}`;
     if (seen.has(key)) errors.push(`duplicate trial: ${key}`);
     seen.set(key, run);
   }
   for (const task of tasks) {
-    for (const agent of AGENTS) {
-      for (const model of PILOT_MODELS) {
-        for (let trial = 1; trial <= TRIALS; trial += 1) {
+    for (const agent of declaredAgents) {
+      for (const model of declaredModels) {
+        for (let trial = 1; trial <= declaredTrials; trial += 1) {
           const key = `${task.id}|${agent}|${model}|${trial}`;
           if (!seen.has(key)) errors.push(`missing paired trial: ${key}`);
         }
@@ -103,67 +117,64 @@ export function validateRuns(tasks, runs) {
   return errors;
 }
 
-export function scoreRuns(tasks, runs) {
-  const assertErrors = validateRuns(tasks, runs);
-  if (assertErrors.length > 0) {
-    throw new Error("invalid evaluation runs:\n" + assertErrors.join("\n"));
-  }
-  const agents = {};
-  for (const agent of AGENTS) {
-    const own = runs.filter((r) => r.agent === agent);
-    const eligible = own.filter((r) => r.eligible);
-    const attempted = own.filter((r) => r.attempted);
-    const solved = own.filter((r) => r.solved);
-    const verifiedClaims = own.reduce((sum, r) => sum + (r.verifiedClaims ?? 0), 0);
-    const falseVerified = own.reduce((sum, r) => sum + (r.falseVerified ?? 0), 0);
-    const refusalRuns = own.filter((r) => r.expectedRefusal);
-    const wrongRefusals = own.filter((r) => !r.expectedRefusal && r.refused);
-    const setupBlocked = own.filter((r) => r.setupBlocker);
-    const times = solved.map((r) => r.wallTimeMs).filter(Number.isFinite);
-    const tokens = solved.reduce((sum, r) => sum + (r.tokens ?? 0), 0);
-    // R11: failure-inclusive efficiency — every observed attempt's tokens
-    // over accepted fixes (retries/failures are real cost).
-    const allTokens = own.reduce((sum, r) => sum + (r.tokens ?? 0), 0);
-    const tokensUnknown = own.some((r) => typeof r.tokens !== "number");
-    const costs = own.map((r) => r.costUsd);
-    agents[agent] = {
-      runs: own.length,
-      setupCoverage: own.length === 0 ? null : (own.length - setupBlocked.length) / own.length,
-      solvedOverEligible: eligible.length === 0 ? null : eligible.filter((r) => r.solved).length / eligible.length,
-      solvedOverAttempted:
-        attempted.length === 0 ? null : attempted.filter((r) => r.solved).length / attempted.length,
-      falseVerifiedOverClaims: verifiedClaims === 0 ? null : falseVerified / verifiedClaims,
-      appropriateRefusals:
-        refusalRuns.length === 0 ? null : refusalRuns.filter((r) => r.refused).length / refusalRuns.length,
-      wrongRefusalCount: wrongRefusals.length,
-      interventions: own.reduce((sum, r) => sum + (r.interventions ?? 0), 0),
-      reviewMinutes: own.reduce((sum, r) => sum + (r.reviewMinutes ?? 0), 0),
-      tokensPerAcceptedFix:
-        solved.length === 0 || tokensUnknown ? null : allTokens / solved.length,
-      solvedTokensPerAcceptedFix: solved.length === 0 ? null : tokens / solved.length,
-      tokensUnknown,
-      medianWallTimeMs: median(times),
-      p95WallTimeMs: percentile(times, 95),
-      retentionBytes: own.reduce((sum, r) => sum + (r.memoryRetainedBytes ?? 0), 0),
-      startupMedianMs: median(own.map((r) => r.startupMs).filter(Number.isFinite)),
-      costUsd:
-        costs.some((c) => typeof c !== "number") ? "unavailable" : costs.reduce((sum, c) => sum + c, 0),
-      rawFailures: own.filter((r) => r.failure).length,
-      skips: own.filter((r) => r.skipped).length,
-    };
-  }
-  // Paired task-level comparison: mean solve rate across trials per task.
+/** Per-agent metrics for one stratum's runs (no pooling across models). */
+function agentMetrics(own) {
+  const eligible = own.filter((r) => r.eligible);
+  const attempted = own.filter((r) => r.attempted);
+  const solved = own.filter((r) => r.solved);
+  const verifiedClaims = own.reduce((sum, r) => sum + (r.verifiedClaims ?? 0), 0);
+  const falseVerified = own.reduce((sum, r) => sum + (r.falseVerified ?? 0), 0);
+  const refusalRuns = own.filter((r) => r.expectedRefusal);
+  const wrongRefusals = own.filter((r) => !r.expectedRefusal && r.refused);
+  const setupBlocked = own.filter((r) => r.setupBlocker);
+  const times = solved.map((r) => r.wallTimeMs).filter(Number.isFinite);
+  const tokens = solved.reduce((sum, r) => sum + (r.tokens ?? 0), 0);
+  // R11: failure-inclusive efficiency — every observed attempt's tokens
+  // over accepted fixes (retries/failures are real cost).
+  const allTokens = own.reduce((sum, r) => sum + (r.tokens ?? 0), 0);
+  const tokensUnknown = own.some((r) => typeof r.tokens !== "number");
+  const costs = own.map((r) => r.costUsd);
+  return {
+    runs: own.length,
+    setupCoverage: own.length === 0 ? null : (own.length - setupBlocked.length) / own.length,
+    solvedOverEligible: eligible.length === 0 ? null : eligible.filter((r) => r.solved).length / eligible.length,
+    solvedOverAttempted:
+      attempted.length === 0 ? null : attempted.filter((r) => r.solved).length / attempted.length,
+    falseVerifiedOverClaims: verifiedClaims === 0 ? null : falseVerified / verifiedClaims,
+    appropriateRefusals:
+      refusalRuns.length === 0 ? null : refusalRuns.filter((r) => r.refused).length / refusalRuns.length,
+    wrongRefusalCount: wrongRefusals.length,
+    interventions: own.reduce((sum, r) => sum + (r.interventions ?? 0), 0),
+    reviewMinutes: own.reduce((sum, r) => sum + (r.reviewMinutes ?? 0), 0),
+    tokensPerAcceptedFix:
+      solved.length === 0 || tokensUnknown ? null : allTokens / solved.length,
+    solvedTokensPerAcceptedFix: solved.length === 0 ? null : tokens / solved.length,
+    tokensUnknown,
+    medianWallTimeMs: median(times),
+    p95WallTimeMs: percentile(times, 95),
+    retentionBytes: own.reduce((sum, r) => sum + (r.memoryRetainedBytes ?? 0), 0),
+    startupMedianMs: median(own.map((r) => r.startupMs).filter(Number.isFinite)),
+    costUsd:
+      costs.some((c) => typeof c !== "number") ? "unavailable" : costs.reduce((sum, c) => sum + c, 0),
+    rawFailures: own.filter((r) => r.failure).length,
+    skips: own.filter((r) => r.skipped).length,
+  };
+}
+
+/** Paired task-level comparison for ONE stratum (one declared model). */
+function pairedStratum(tasks, runs, agents, trials) {
   const perTask = tasks.map((task) => {
     const rate = (agent) =>
       runs
         .filter((r) => r.taskId === task.id && r.agent === agent)
-        .reduce((sum, r) => sum + (r.solved ? 1 : 0), 0) / TRIALS;
-    const a = rate("bashwink");
-    const b = rate("baseline");
-    return { taskId: task.id, bashwink: a, baseline: b, delta: a - b };
+        .reduce((sum, r) => sum + (r.solved ? 1 : 0), 0) / trials;
+    const a = rate(agents[0]);
+    const b = rate(agents[1]);
+    return { taskId: task.id, [agents[0]]: a, [agents[1]]: b, delta: a - b };
   });
   for (const row of perTask) {
-    for (const v of [row.bashwink, row.baseline]) {
+    for (const agent of agents) {
+      const v = row[agent];
       if (!Number.isFinite(v) || v < 0 || v > 1) {
         throw new Error(`invalid evaluation runs: task solve rate ${v} outside [0,1] for ${row.taskId}`);
       }
@@ -172,17 +183,50 @@ export function scoreRuns(tasks, runs) {
   const wins = perTask.filter((t) => t.delta > 0).length;
   const ties = perTask.filter((t) => t.delta === 0).length;
   const losses = perTask.filter((t) => t.delta < 0).length;
+  return { wins, ties, losses, perTask, bootstrap: pairedBootstrap(perTask) };
+}
+
+/**
+ * Score validated runs. A manifest declaring exactly one model returns the
+ * historical shape (`agents`, `paired`). A multi-model manifest is scored in
+ * per-model strata (`models[model].agents/.paired`) and NO pooled all-model
+ * rate is produced, so denominators never mix declared models.
+ */
+export function scoreRuns(tasks, runs, manifest = DEFAULT_MANIFEST) {
+  const assertErrors = validateRuns(tasks, runs, manifest);
+  if (assertErrors.length > 0) {
+    throw new Error("invalid evaluation runs:\n" + assertErrors.join("\n"));
+  }
+  const note = "offline mock harness validation only; not live evidence";
+  if (manifest.models.length === 1) {
+    const soleModel = manifest.models[0];
+    const modelRuns = runs.filter((r) => r.model === soleModel);
+    const agents = {};
+    for (const agent of manifest.agents) {
+      agents[agent] = agentMetrics(modelRuns.filter((r) => r.agent === agent));
+    }
+    return {
+      note,
+      tasks: tasks.length,
+      agents,
+      paired: pairedStratum(tasks, modelRuns, manifest.agents, manifest.trials),
+    };
+  }
+  const models = {};
+  for (const model of manifest.models) {
+    const modelRuns = runs.filter((r) => r.model === model);
+    const agents = {};
+    for (const agent of manifest.agents) {
+      agents[agent] = agentMetrics(modelRuns.filter((r) => r.agent === agent));
+    }
+    const paired = pairedStratum(tasks, modelRuns, manifest.agents, manifest.trials);
+    models[model] = { agents, paired };
+  }
   return {
-    note: "offline mock harness validation only; not live evidence",
+    note,
     tasks: tasks.length,
-    agents,
-    paired: {
-      wins,
-      ties,
-      losses,
-      perTask,
-      bootstrap: pairedBootstrap(perTask),
-    },
+    declaredModels: manifest.models,
+    models,
   };
 }
 

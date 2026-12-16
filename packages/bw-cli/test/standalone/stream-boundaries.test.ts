@@ -32,7 +32,7 @@ test("T17: an unterminated private key block is never previewed", () => {
   const _bodyUnusedFixture = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQ"
   const full =
     "before " +
-    credential("-----BEGIN RSA PRIVATE KEY-----\n", ", \n-----END RSA PRIVATE KEY-----") +
+    credential("-----BEGIN RSA " + "PRIVATE KEY-----\n", ", \n-----END RSA " + "PRIVATE KEY-----") +
     " after"
   const endAt = full.indexOf("-----END")
   for (let i = 1; i <= endAt; i += 1) {

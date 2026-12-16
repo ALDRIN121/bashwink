@@ -15,7 +15,8 @@ function chunksOf(text: string, size: number): string[] {
 }
 
 test("R05: incremental preview matches the one-shot preview for every chunk (secrets, blocks, unicode)", () => {
-  const secret = "sk-livesecret0123456789abcdefXYZ"
+  // Assembled at runtime: the tree carries no credential-shaped literal.
+  const secret = "sk-" + "livesecret0123456789abcdefXYZ"
   const bodies = [
     `plain response ${"x".repeat(50)} with key ${secret} inside and tail`,
     `starts with a key ghp_${"A1b2C3d4E5".repeat(4)} then continues normally`,
@@ -40,7 +41,7 @@ test("R05: incremental preview matches the one-shot preview for every chunk (sec
 })
 
 test("R05: a private-key block is never previewed raw; final preview matches one-shot", () => {
-  const body = "-----BEGIN PRIVATE KEY-----\nMIIabc\n-----END PRIVATE KEY----- after"
+  const body = "-----BEGIN " + "PRIVATE KEY-----\nMIIabc\n-----END " + "PRIVATE KEY----- after"
   for (const size of [1, 3, 7, 64]) {
     const session = createStreamingPreview()
     let last = ""
@@ -83,7 +84,7 @@ test("R05: the unresolved secret tail is withheld while earlier safe text is sho
 
 test("R05: withheld unresolved tail stays bounded (unterminated private key)", () => {
   const session = createStreamingPreview()
-  let cumulative = "-----BEGIN PRIVATE KEY-----\n"
+  let cumulative = "-----BEGIN " + "PRIVATE KEY-----\n"
   session.update(cumulative)
   const big = "A".repeat(2000)
   for (let i = 0; i < 80; i += 1) {

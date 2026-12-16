@@ -23,6 +23,7 @@
  * through this module, so the accounting is the same object the tests prove.
  */
 
+import { randomBytes } from "node:crypto"
 import {
   constants,
   closeSync,
@@ -506,7 +507,10 @@ export class RunLedger {
   }
 
   private persist(): void {
-    const tmp = `${RunLedger.indexPath(this.dir)}.tmp-${process.pid}-${Date.now()}`
+    // R4-002 Windows: a per-write random suffix avoids two concurrent writers
+    // in the same millisecond colliding on one temp path (rename EPERM on
+    // Windows when the destination temp is still open by the sibling).
+    const tmp = `${RunLedger.indexPath(this.dir)}.tmp-${process.pid}-${Date.now()}-${randomBytes(4).toString("hex")}`
     const fd = openSync(tmp, constants.O_CREAT | constants.O_WRONLY | constants.O_TRUNC, 0o600)
     try {
       const body = `${JSON.stringify(this.index, null, 2)}\n`

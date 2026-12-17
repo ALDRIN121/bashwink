@@ -3019,3 +3019,13 @@ sha256 `eb9a3e04d84bb3eabd90327f72cf651a30ee2e0dccdfcfc8d738c178dcb67632`
 - T24 refreshed to candidate `e87f975` / hash `5d95f3d1…`; release still
   BLOCKED for general release (cross-host #140, external security review,
   full historical data-format matrix, seven BW rows).
+
+- **Historical data-format matrix** (`historical-data-formats.test.ts` 6/6): — config v1/unversioned/future; memory JSON v0 → v1 migration
+  (scope adopted, trust unverified, not re-migrated), v1 round-trip, future
+  and version-less refused; session v1 loads, record version 2 + corrupt JSON
+  ignored; ProofPack v1 verified claim refused (legacy reason) and version 3
+  unsupported; contract active index + run-ledger index only version 1;
+  skill-candidate store only version 1. SQLite memory `user_version` 1 and 3
+  migrations remain covered in `memory-foundation.test.ts`. T24 row → PASS
+  (local); fixtures are synthetic historical shapes, not replay of released
+  installs.

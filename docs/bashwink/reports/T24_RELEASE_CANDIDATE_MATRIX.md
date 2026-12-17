@@ -6,8 +6,9 @@ This supersedes the 2026-12-16 dirty-worktree matrix and the db16e54 matrix.
 
 **Release recommendation: BLOCKED for general release** (cross-host
 qualification delegated to #140, seven Phase 3 BW rows still `In progress`,
-fresh security review not done, full historical data-format matrix open).
-Hosted CI is green on this candidate (runs `49926585716` / `49928859311`).
+fresh security review not done; full historical data-format matrix now PASS
+locally). Hosted CI is green on this candidate (runs `49926585716` /
+`49928859311`).
 Supervised alpha use on this host is supported by the evidence below. Nothing
 here authorizes publication, signing-key use or a remote release.
 
@@ -37,7 +38,7 @@ here authorizes publication, signing-key use or a remote release.
 | Real PTY end-to-end | **PASS** | `test:standalone:e2e` 13/13 Phase 2+3 scenarios (this candidate). |
 | Independence (no vendor/, node_modules/, build/, OpenCode/Hermes/Pi/Bun) | **PASS** | `test:standalone:independence` PASS. |
 | Skill promotion rollback drill (installed build) | **PASS** | `test:standalone:rollback`: last-good promoted+loadable → successor revoked by adversarial re-evaluation → rollbackTarget restores last-good; stale-fixture promotion refused. |
-| Full historical data-format matrix | **OPEN** | Only config version probe + seeded data stub exercised. |
+| Full historical data-format matrix | **PASS (local)** | `historical-data-formats.test.ts` 6/6: memory JSON v0 unversioned array migrates to v1 (scope adopted, trust `unverified`, not re-migrated; malformed v0 rejected), memory v1 round-trip, future memory version + version-less object fail closed; config v1 loads, version-less/future refused; session v1 loads, record version 2 and corrupt JSON ignored; ProofPack v1 verified claim refused with the legacy reason, version 3 unsupported; contract active index and run-ledger index accept only version 1; skill-candidate store only version 1; SQLite memory `user_version` 1 and 3 migrations in `memory-foundation.test.ts`. Fixtures are synthetic historical shapes — no sample data from released older installs exists to replay. |
 
 ## Controls (authorization, privacy, redaction, cancellation, evidence, isolation)
 
@@ -67,5 +68,5 @@ here authorizes publication, signing-key use or a remote release.
 
 ## Release decision
 
-- **Blocked** on: cross-host qualification (#140), Windows full CLI (#140), fresh security review, full historical data-format matrix, seven BW rows. Hosted CI green on `e87f975` (run `49928859311` completed/success; informational Windows full-CLI job is the only red, non-gate, #140).
+- **Blocked** on: cross-host qualification (#140), Windows full CLI (#140), fresh security review, seven BW rows. Hosted CI green on `e87f975` (run `49928859311` completed/success; informational Windows full-CLI job is the only red, non-gate, #140).
 - Passing checks come from clean committed `e87f975`; the rebuilt artifact hash above belongs to that commit only. Superseded candidate hashes: db16e54 → `eb9a3e04…`. R05/R06/R11 local remainders are documented in the ledger (T17 handler extraction; per-host endpoint measurement; live held-out corpus not run).

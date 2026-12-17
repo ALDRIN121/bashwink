@@ -3059,3 +3059,8 @@ sha256 `eb9a3e04d84bb3eabd90327f72cf651a30ee2e0dccdfcfc8d738c178dcb67632`
   `docs/bashwink/releases/v0.2.0-alpha.4/RELEASE_NOTES_DRAFT.md` (marked
   DRAFT, not released; R00–R12 changelog + limitations) and
   `CONTRIBUTOR_REPRODUCTION.md` (reproduction commands for the T24 rows).
+- Independence script diagnostics: `runNpmIn` now raises the child output cap
+  (64 MiB; the default 1 MiB would surface as status=null/ENOBUFS with no
+  failing test named) and a non-zero unit run reports `not ok` lines, TAP
+  counters, status/signal and a bounded stdout/stderr tail instead of the
+  display-truncated full TAP. Local `test:standalone:independence` still PASS.

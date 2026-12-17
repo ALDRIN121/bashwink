@@ -33,17 +33,42 @@ function runNpmIn(cwd, npmArgs, env) {
     path.join(execDir, "node_modules", "npm", "bin", "npm-cli.js"),
     path.resolve(execDir, "..", "lib", "node_modules", "npm", "bin", "npm-cli.js"),
   ].find((p) => typeof p === "string" && p.endsWith(".js") && existsSync(p));
+  // Generous output cap: the TAP output of the full suite is large; a default
+  // 1 MiB buffer turns a long run into status=null/ENOBUFS, which would look
+  // like a test failure with no failing test named.
+  const opts = { cwd, env, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 };
   if (npmCli) {
-    return spawnSync(process.execPath, [npmCli, ...npmArgs], { cwd, env, encoding: "utf8" });
+    return spawnSync(process.execPath, [npmCli, ...npmArgs], opts);
   }
   if (process.platform === "win32") {
-    return spawnSync(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", "npm", ...npmArgs], {
-      cwd,
-      env,
-      encoding: "utf8",
-    });
+    return spawnSync(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", "npm", ...npmArgs], opts);
   }
-  return spawnSync("npm", npmArgs, { cwd, env, encoding: "utf8" });
+  return spawnSync("npm", npmArgs, opts);
+}
+
+/**
+ * Compact, informative diagnostic for a failed child suite: names the failing
+ * tests and counters instead of dumping the whole (display-truncated) TAP.
+ */
+function describeSuiteFailure(label, res) {
+  const out = `${res.stdout ?? ""}`;
+  const err = `${res.stderr ?? ""}`;
+  const lines = out.split(/\r?\n/);
+  const interesting = lines.filter(
+    (line) => /^not ok /.test(line) || /^# (tests|pass|fail|cancelled|skipped) /.test(line),
+  );
+  const detail = [];
+  detail.push(
+    `${label} failed (status=${String(res.status)} signal=${String(res.signal ?? "none")} error=${res.error ? String(res.error) : "none"})`,
+  );
+  if (interesting.length > 0) {
+    detail.push(`failing/counter lines:\n${interesting.slice(0, 60).join("\n")}`);
+  } else {
+    detail.push("no 'not ok' line in stdout (process may have been killed or its output truncated)");
+  }
+  detail.push(`stdout tail:\n${out.slice(-4000)}`);
+  if (err.trim().length > 0) detail.push(`stderr tail:\n${err.slice(-2000)}`);
+  return detail.join("\n");
 }
 
 function findGit() {
@@ -229,7 +254,7 @@ async function main() {
 
     // 2. Run all unit tests in the isolated checkout using ONLY Node 22+
     const unitRes = runNpmIn(cleanRepo, ["run", "test:standalone"], scrubbedEnv);
-    assert.equal(unitRes.status, 0, `unit tests in independent checkout failed:\n${unitRes.stderr}\n${unitRes.stdout}`);
+    assert.equal(unitRes.status, 0, describeSuiteFailure("unit tests in independent checkout", unitRes));
 
     // 3. Import the built installed JS module graph directly & complete red->green coding fixture
     server.listen(0, "127.0.0.1");

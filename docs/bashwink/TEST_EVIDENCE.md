@@ -3040,3 +3040,18 @@ sha256 `eb9a3e04d84bb3eabd90327f72cf651a30ee2e0dccdfcfc8d738c178dcb67632`
   tests `task-context.test.ts` 6/6. After the change: standalone 727/727 on
   Node 22.13.0; E2E 13/13; source follow-up 20/20. Remainder of T17: tool
   dispatcher and terminal commands extraction.
+
+### 2026-12-17 continuation 4 — R05 context-builder extraction, candidate 97ca728
+
+- `task-context.ts` extracted from `task-loop.ts` (`initialTaskMessages`,
+  `contextTokenCap`, `fitContextToCap`); direct tests `task-context.test.ts`
+  6/6.
+- Clean rebuild at `97ca728`: `bashwink-0.2.0-alpha.4.tgz` sha256
+  `c1c8ff9e52e59dceb9716a5f549e75bfa510ddc6eea015917dc0ddfdcf733232`
+  (72 TS sources, 0 runtime deps). Verified: install PASS, notices PASS,
+  rollback PASS, successor 13/13, fresh-prefix installed follow-up 20/20,
+  independence PASS, E2E 13/13 on the rebuilt staged package, standalone
+  727/727 on Node 22.13.0 and 24.19.0, evidence 89/89, orig-9 9/9,
+  typecheck/lint/format clean.
+- Hosted run `50063606554` (head `97ca728`): completed/success — 23 gate
+  jobs green; informational Windows full-CLI job red (non-gate, #140/#135).

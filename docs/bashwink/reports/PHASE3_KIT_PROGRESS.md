@@ -83,7 +83,7 @@ install/e2e (13/13 PTY)/independence exit 0, evidence suite 89/89.
 | R09 | done (darwin-arm64) | UUID reservation ids (C17); Windows path diagnosis/fixes and runner evidence handed to device owners in #140 |
 | R10 | measured + decision | five-run host benchmark (T19 report): median append p50 18.56 ms, open 95.8 ms, verify 89.8 ms, 10,025 verified every run; segments-v2 explicitly deferred with revisit triggers documented |
 | R11 | done (local, mock-only) | exact tuple validation; failure-inclusive efficiency; rates in [0,1] (C12); `bootstrapPairedDeltaCI` task-level resampling with recorded seed; declared-manifest scoring (`DEFAULT_MANIFEST`) with per-model strata and NO pooled rate for a two-model corpus; acceptance tests for two-model corpus, extra/missing/duplicate rows, zero denominators, unknown cost vs zero, failure-inclusive efficiency; 180-row `--mock` exercise still passes. No real held-out corpus and no live model comparison (needs separate authorization; no capability ranking published) |
-| R12 | partial | this ledger + TEST_EVIDENCE addendum; register rows unchanged (see below); clean-commit candidate built (commit db16e54, archive sha256 eb9a3e04d84bb3eabd90327f72cf651a30ee2e0dccdfcfc8d738c178dcb67632, macOS verified; hosted run 49922063088 completed/success with 23 gate jobs green (only the informational Windows full CLI job failed, non-gate → #140)). Linux/Windows lifecycle qualification delegated to #140 |
+| R12 | partial (local candidate qualified; release blocked) | this ledger + TEST_EVIDENCE addendum + T24 matrix refreshed; register rows unchanged (see below); clean-commit candidate built at commit e87f975, archive sha256 5d95f3d185ee25ac20855834051fe97dd1483e691222f11ea11a57a473a7b168, macOS verified (standalone 715/715 on 22.13 + 24.19, evidence 89/89, orig-9 9/9, follow-up 20/20 source + installed, successor 13/13, rollback + notices + E2E 13/13 PASS); hosted run 49928859311 completed/success (23 gate jobs green; only informational Windows full CLI red, non-gate → #140; two standalone flakes passed on rerun). Linux/Windows lifecycle qualification delegated to #140; fresh security review and full historical data-format matrix remain open |
 
 Recorder benchmark (dkit script, Node 22.13.0, darwin-arm64, this pass):
 append p50 4.91 / 5.95 / 11.34 / 18.70 ms at 0 / 1k / 5k / 10k events
@@ -116,3 +116,13 @@ Hosted run 49922063088 (db16e54): completed/success — 23 jobs success
 fixtures, secret scan, lint, docs); only the informational Windows full
 CLI job failed (non-gate, #140/#135). Local standalone 708/708 on Node
 22.13; installed follow-up 20/20, rollback drill PASS, successor 13/13.
+
+2026-12-17 third step (test+tooling commits 76a1049, e87f975): BW-064
+proof-level acceptance test, notices verification script, R11 declared-manifest
+two-model strata, R06 wire-body snapshots. Rebuilt candidate at clean e87f975:
+archive sha256 5d95f3d185ee25ac20855834051fe97dd1483e691222f11ea11a57a473a7b168.
+Local: standalone 715/715 (Node 22.13.0 and 24.19.0), evidence 89/89,
+orig-9 9/9, follow-up 20/20 (source + fresh installed prefix), successor 13/13,
+rollback PASS, notices PASS, E2E 13/13, independence PASS. Hosted runs
+49926585716 (76a1049) and 49928859311 (e87f975): completed/success (23 gate
+jobs; informational Windows CLI red; two standalone flakes passed on rerun).

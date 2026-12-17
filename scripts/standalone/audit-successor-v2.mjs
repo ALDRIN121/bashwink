@@ -67,7 +67,8 @@ function freezeViaInstalledBinary({baseDir, baselineFile, candidateDir}) {
     '--role', 'a.test.cjs=test',
     '--role', 'expected.cjs=assertion-helper',
   ], candidateDir)
-  if (r.status !== 0) return {ok: false, status: r.status, detail: (r.stdout + r.stderr).trim()}
+  const output = `${r.stdout ?? ''}${r.stderr ?? ''}${r.error ? String(r.error) : ''}`.trim()
+  if (r.status !== 0) return {ok: false, status: r.status, detail: output || 'installed binary did not run'}
   const snapshot = JSON.parse(readFileSync(baselineFile, 'utf8'))
   const expectedTreeDigest = captureWorkspaceTreeDigest(baseDir).digest
   const rolesOk = snapshot.files?.['a.test.cjs']?.role === 'test' &&

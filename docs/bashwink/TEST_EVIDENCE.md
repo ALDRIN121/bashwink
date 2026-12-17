@@ -2993,3 +2993,29 @@ sha256 `eb9a3e04d84bb3eabd90327f72cf651a30ee2e0dccdfcfc8d738c178dcb67632`
   (stream usage is not requested from endpoints whose support is unknown).
 - **Gates at this working tree**: standalone **715/715** (Node 22.13.0),
   evidence **89/89**, typecheck/lint/format clean, `evaluate.mjs --mock` exit 0.
+
+### 2026-12-17 continuation 3 — candidate e87f975 rebuilt and re-verified
+
+- Clean tree `e87f975`; `build/standalone/bashwink-0.2.0-alpha.4.tgz` sha256
+  `5d95f3d185ee25ac20855834051fe97dd1483e691222f11ea11a57a473a7b168`
+  (71 TS sources, 0 runtime deps).
+- `test:standalone:install` PASS (space-containing prefix, upgrade preserved
+  profile, corrupt tarball safe, uninstall clean); `test:standalone:notices`
+  PASS on staged build; `test:standalone:rollback` PASS (staged build);
+  `test:standalone:successor` 13/13 on staged binary (measured positive
+  enforcement on this host); fresh temp-prefix install follow-up checks 20/20
+  and source follow-up 20/20; `test:standalone:e2e` 13/13 PASS; evidence
+  89/89; orig-9 9/9; standalone 715/715 on Node 22.13.0 and 715/715 on Node
+  24.19.0; independence PASS.
+- Tooling fix: `test:standalone:successor` now passes the staged binary path
+  (previously `resolve('')` pointed at the repo directory and the failure
+  path crashed on `(null+null).trim`; output extraction made null-safe).
+- Hosted CI: run `49928859311` (head `e87f975`) completed/success — 23 gate
+  jobs green, `legacy npm package` skipped, informational Windows full-CLI job
+  red as known (#140/#135). Two standalone jobs failed first pass and passed
+  on rerun (Windows node 22: `R4-002` concurrent ledger lock exceeded 10 s;
+  macOS 22.13: independence-step unit re-run). Run `49926585716` (`76a1049`)
+  also completed/success.
+- T24 refreshed to candidate `e87f975` / hash `5d95f3d1…`; release still
+  BLOCKED for general release (cross-host #140, external security review,
+  full historical data-format matrix, seven BW rows).

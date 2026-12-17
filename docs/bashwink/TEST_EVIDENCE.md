@@ -3029,3 +3029,8 @@ sha256 `eb9a3e04d84bb3eabd90327f72cf651a30ee2e0dccdfcfc8d738c178dcb67632`
   migrations remain covered in `memory-foundation.test.ts`. T24 row → PASS
   (local); fixtures are synthetic historical shapes, not replay of released
   installs.
+- HEAD `45aa5c1` (historical-format matrix + docs): standalone **721/721** on
+  Node 22.13.0 and 24.19.0; hosted run `50058515278` completed/success
+  (23 gate jobs; informational Windows full-CLI red). Candidate artifact
+  remains the clean `e87f975` build, sha256 `5d95f3d1…`.
+

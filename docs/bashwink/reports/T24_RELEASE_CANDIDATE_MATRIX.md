@@ -24,8 +24,8 @@ here authorizes publication, signing-key use or a remote release.
 
 | Item | Status | Evidence |
 |---|---|---|
-| macOS darwin-arm64 Node 22.13.0 | **PASS** | standalone 715/715; evidence 89/89; orig-9 9/9; follow-up 20/20 source + installed; r4-native 6/6. |
-| macOS darwin-arm64 Node 24.19.0 | **PASS** | standalone 715/715; orig-9 9/9; follow-up 20/20. |
+| macOS darwin-arm64 Node 22.13.0 | **PASS** | standalone 715/715 at candidate `e87f975`, 721/721 at HEAD `45aa5c1` (adds historical matrix test); evidence 89/89; orig-9 9/9; follow-up 20/20 source + installed; r4-native 6/6. |
+| macOS darwin-arm64 Node 24.19.0 | **PASS** | standalone 715/715 at `e87f975`, 721/721 at HEAD `45aa5c1`; orig-9 9/9; follow-up 20/20. |
 | macOS darwin-arm64 Node 22.23.2 | **PASS (kit checks)** | orig-9 9/9; follow-up 20/20. |
 | Linux / Windows host qualification | **DELEGATED → #140** | Not run on this host; R08 positive controls, R09 Windows full CLI, R12 exact-archive lifecycle tracked for device owners. |
 | Endpoint capability measurement (R06) | **NOT MEASURED** | No loopback OpenAI-compatible endpoint exists on this host (only macOS system listeners on 5000/7000/50975; checked 2026-12-17); probing needs a user-supplied endpoint and consent. `providerCapabilityProfile` records `unknown`/`text-only`/`supported`/`failed` explicitly; wire bodies verified by snapshot tests for both families, local preset, text-only and unknown models. |
@@ -45,7 +45,7 @@ here authorizes publication, signing-key use or a remote release.
 
 | Item | Status | Evidence |
 |---|---|---|
-| Source-level control suites | **PASS** | standalone 715/715 (Node 22.13.0 and 24.19.0); evidence 89/89; typecheck/lint/format clean. |
+| Source-level control suites | **PASS** | standalone 721/721 at HEAD `45aa5c1` (715/715 at candidate `e87f975`) on Node 22.13.0 and 24.19.0; evidence 89/89; typecheck/lint/format clean. |
 | Memory review transaction integrity | **PASS (local test)** | journaled transaction, crash replay, torn-audit rewind, stale-approval refusal, prune preview tests (8/8). No fault-injection at every crash point. |
 | Usage accounting | **PASS (local test)** | reserve/settle-once/uncertain/anomaly/restart reconciliation (7/7) + role-level usage tests. |
 | Independent-verifier tree binding | **PASS** | cross-policy comparison refused explicitly; measured enforcement 13/13 on darwin-arm64. |
@@ -56,7 +56,7 @@ here authorizes publication, signing-key use or a remote release.
 
 | Item | Status | Evidence |
 |---|---|---|
-| Hosted verify workflow on this candidate | **PASS — run green** | Run `49928859311` (head `e87f975`): **completed / success** — 23 gate jobs success, `legacy npm package` skipped, `full CLI suite on Windows (informational, not a gate)` failed as known (non-gate, tracked in #140/#135). Two standalone jobs flaked and passed on rerun (Windows node 22: `R4-002` ledger lock 10 s timeout; macOS 22.13: independence-step re-run of the unit suite). Earlier green runs: `49922063088` (db16e54), `49924267311` (557f23a), `49926585716` (76a1049). Run `50056581132` on current HEAD `08000c5` (= `e87f975` + historical data-format matrix test + docs/tooling only, no packaged source change): **completed / success**, 23 gate jobs green, same single informational Windows full-CLI failure; run `50055874903` (`ee2c254`) was superseded/cancelled by the next push. |
+| Hosted verify workflow on this candidate | **PASS — run green** | Run `49928859311` (head `e87f975`): **completed / success** — 23 gate jobs success, `legacy npm package` skipped, `full CLI suite on Windows (informational, not a gate)` failed as known (non-gate, tracked in #140/#135). Two standalone jobs flaked and passed on rerun (Windows node 22: `R4-002` ledger lock 10 s timeout; macOS 22.13: independence-step re-run of the unit suite). Earlier green runs: `49922063088` (db16e54), `49924267311` (557f23a), `49926585716` (76a1049). Runs `50056581132` (`08000c5`) and `50058515278` (current HEAD `45aa5c1`, docs only on top) are both **completed / success** — 23 gate jobs green, same single informational Windows full-CLI failure; run `50055874903` (`ee2c254`) was superseded/cancelled by the next push. |
 
 ## Documentation / licensing / packaging
 

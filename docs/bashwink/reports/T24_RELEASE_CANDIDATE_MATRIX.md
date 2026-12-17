@@ -16,7 +16,7 @@ here authorizes publication, signing-key use or a remote release.
 
 | Item | Status | Evidence |
 |---|---|---|
-| Immutable candidate from exact clean revision | **PASS (local)** | Built from committed tree `e87f975` with no tracked modifications (`git status` only the untracked kit folders). |
+| Immutable candidate from exact clean revision | **PASS (local)** | Built from committed tree `e87f975` with no tracked modifications (`git status` only the untracked kit folders). HEAD `08000c5` adds only a test file and docs/tooling; no packaged source or template changed (tarball bytes can differ on rebuild via mtimes even with identical content). |
 | Artifact hash | **PASS (local observation)** | `bashwink-0.2.0-alpha.4.tgz` sha256 `5d95f3d185ee25ac20855834051fe97dd1483e691222f11ea11a57a473a7b168`, 71 TS sources compiled (Node 22.13.0), 0 runtime deps. |
 | Packaged digest/audit checks | **PASS** | `test-install.mjs` runs `auditStagedPackage` (zero deps, forbidden imports): PASS. |
 
@@ -28,6 +28,7 @@ here authorizes publication, signing-key use or a remote release.
 | macOS darwin-arm64 Node 24.19.0 | **PASS** | standalone 715/715; orig-9 9/9; follow-up 20/20. |
 | macOS darwin-arm64 Node 22.23.2 | **PASS (kit checks)** | orig-9 9/9; follow-up 20/20. |
 | Linux / Windows host qualification | **DELEGATED → #140** | Not run on this host; R08 positive controls, R09 Windows full CLI, R12 exact-archive lifecycle tracked for device owners. |
+| Endpoint capability measurement (R06) | **NOT MEASURED** | No loopback OpenAI-compatible endpoint exists on this host (only macOS system listeners on 5000/7000/50975; checked 2026-12-17); probing needs a user-supplied endpoint and consent. `providerCapabilityProfile` records `unknown`/`text-only`/`supported`/`failed` explicitly; wire bodies verified by snapshot tests for both families, local preset, text-only and unknown models. |
 | Installed-package controls | **PASS (local)** | installed `Bashwink_Followup_Checks` 20/20 (fresh temp prefix, this artifact); successor audit 13/13 (staged binary, measured positive enforcement on this host); rollback drill PASS (staged build, this artifact; installed-prefix drill PASS at db16e54). |
 
 ## Lifecycle / migration / rollback
@@ -55,7 +56,7 @@ here authorizes publication, signing-key use or a remote release.
 
 | Item | Status | Evidence |
 |---|---|---|
-| Hosted verify workflow on this candidate | **PASS — run green** | Run `49928859311` (head `e87f975`): **completed / success** — 23 gate jobs success, `legacy npm package` skipped, `full CLI suite on Windows (informational, not a gate)` failed as known (non-gate, tracked in #140/#135). Two standalone jobs flaked and passed on rerun (Windows node 22: `R4-002` ledger lock 10 s timeout; macOS 22.13: independence-step re-run of the unit suite). Earlier green runs: `49922063088` (db16e54), `49924267311` (557f23a), `49926585716` (76a1049). |
+| Hosted verify workflow on this candidate | **PASS — run green** | Run `49928859311` (head `e87f975`): **completed / success** — 23 gate jobs success, `legacy npm package` skipped, `full CLI suite on Windows (informational, not a gate)` failed as known (non-gate, tracked in #140/#135). Two standalone jobs flaked and passed on rerun (Windows node 22: `R4-002` ledger lock 10 s timeout; macOS 22.13: independence-step re-run of the unit suite). Earlier green runs: `49922063088` (db16e54), `49924267311` (557f23a), `49926585716` (76a1049). Run `50056581132` on current HEAD `08000c5` (= `e87f975` + historical data-format matrix test + docs/tooling only, no packaged source change): **completed / success**, 23 gate jobs green, same single informational Windows full-CLI failure; run `50055874903` (`ee2c254`) was superseded/cancelled by the next push. |
 
 ## Documentation / licensing / packaging
 

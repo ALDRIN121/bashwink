@@ -63,7 +63,7 @@ here authorizes publication, signing-key use or a remote release.
 | Item | Status | Evidence |
 |---|---|---|
 | THIRD_PARTY_NOTICES verification and licensing decisions | **PASS (standalone package)** | `test:standalone:notices` PASS on staged build of this artifact (and installed prefix at db16e54): 0 npm runtime deps; 4 referenced license files and 4 bundled semantic assets present and non-empty; sha256 quoted in TEST_EVIDENCE 2026-12-17. Legacy npm/OpenCode bundle notices are outside this standalone alpha and remain OPEN. |
-| Changelog / support docs / contributor reproduction | **OPEN** | Not completed for this candidate; T22 provenance verdicts recorded separately. |
+| Changelog / support docs / contributor reproduction | **PASS (local, draft)** | `docs/bashwink/releases/v0.2.0-alpha.4/RELEASE_NOTES_DRAFT.md` (R00–R12 changelog, verification summary, known limitations, marked DRAFT — not released) and `CONTRIBUTOR_REPRODUCTION.md` (exact commands for build gates, lifecycle, follow-up + regression kits, offline mock scorer, and what cannot be reproduced locally). T22 provenance verdicts recorded separately. |
 | Phase 3 register rows (BW-062/063/064/065/071/077/095) | **In progress** | Partial acceptance met; full acceptance text not claimed. |
 | Optional evidence attestation / CI adapter (Phase 7 optional) | **BLOCKED / optional** | Independently gated; not promoted by this matrix. |
 

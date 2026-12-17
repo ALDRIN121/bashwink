@@ -3055,3 +3055,7 @@ sha256 `eb9a3e04d84bb3eabd90327f72cf651a30ee2e0dccdfcfc8d738c178dcb67632`
   typecheck/lint/format clean.
 - Hosted run `50063606554` (head `97ca728`): completed/success — 23 gate
   jobs green; informational Windows full-CLI job red (non-gate, #140/#135).
+- Draft release notes and contributor reproduction added for the candidate:
+  `docs/bashwink/releases/v0.2.0-alpha.4/RELEASE_NOTES_DRAFT.md` (marked
+  DRAFT, not released; R00–R12 changelog + limitations) and
+  `CONTRIBUTOR_REPRODUCTION.md` (reproduction commands for the T24 rows).

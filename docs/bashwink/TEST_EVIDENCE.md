@@ -3033,3 +3033,10 @@ sha256 `eb9a3e04d84bb3eabd90327f72cf651a30ee2e0dccdfcfc8d738c178dcb67632`
   Node 22.13.0 and 24.19.0; hosted run `50058515278` completed/success
   (23 gate jobs; informational Windows full-CLI red). Candidate artifact
   remains the clean `e87f975` build, sha256 `5d95f3d1…`.
+- R05/T17 context-builder extraction (behavior-preserving): new
+  `task-context.ts` exports `initialTaskMessages`, `contextTokenCap` and
+  `fitContextToCap`; `task-loop.ts` uses them for the initial message array
+  and the per-turn system refresh/compaction/over-cap visible stop. Direct
+  tests `task-context.test.ts` 6/6. After the change: standalone 727/727 on
+  Node 22.13.0; E2E 13/13; source follow-up 20/20. Remainder of T17: tool
+  dispatcher and terminal commands extraction.

@@ -41,7 +41,7 @@ import {
   parseObservedTestResults,
 } from "./test-results.ts"
 import { requestedTestFilesFromPrompt } from "./claim-evaluator.ts"
-import { compactContextWindow } from "./context-window.ts"
+import { contextTokenCap, fitContextToCap, initialTaskMessages } from "./task-context.ts"
 import { HypothesisLedger, PersistentDebugLedger } from "./phase4-audit.ts"
 import { complete as defaultComplete, ProviderRequestError } from "./provider.ts"
 import { loadPlan, planScopePaths, verifyPlanForContract, type PlanDraft } from "./planner.ts"
@@ -700,16 +700,6 @@ function diffWorkspaceMutationSnapshots(
     mutatedFiles: [...changed].sort(),
     partial: before.partial || after.partial,
   }
-}
-
-function compactContextMessagesIfNeeded(
-  messages: ChatMessage[],
-  maxContextTokens: number,
-): { beforeTokens: number; afterTokens: number } | undefined {
-  const result = compactContextWindow(messages, maxContextTokens, estimateRequestInputTokens)
-  if (result === undefined) return undefined
-  messages.splice(0, messages.length, ...result.messages)
-  return { beforeTokens: result.beforeTokens, afterTokens: result.afterTokens }
 }
 
 async function waitRetryDelayMs(ms: number, signal?: AbortSignal): Promise<boolean> {
@@ -1389,7 +1379,6 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
     syncUsageTotals()
   }
 
-  const priorHistory = (input.history ?? []).filter((msg) => msg.role !== "system")
   const gitBaselineContext =
     baseline.mode === "git"
       ? [
@@ -1410,17 +1399,14 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
       Boolean(deps.requestWorkspaceTrust),
       input.contract,
     )
-  const messages: ChatMessage[] = [
-    {
-      role: "system",
-      content: buildCurrentSystemPrompt(),
-    },
-    ...priorHistory,
-    // R05/C11: pin the true task by stable identity so compaction protects
-    // it ahead of any later system-generated user-role notice. Diagnosis
-    // retry reminders deliberately carry NO messageId (see below).
-    { role: "user", content: input.prompt, messageId: `task:${runId}` },
-  ]
+  // R05/C11: the task is pinned by stable identity (`task:<runId>`) inside the
+  // extracted context builder so compaction protects it ahead of system notices.
+  const messages: ChatMessage[] = initialTaskMessages({
+    systemPrompt: buildCurrentSystemPrompt(),
+    history: input.history,
+    prompt: input.prompt,
+    runId,
+  })
   const guardianCache = new Map<string, GuardianVerdict>()
 
   const evaluateGuardian = async (
@@ -1916,12 +1902,10 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
       }
       // Refresh dynamic system guidance (trust / permission mode changes) and bound context size.
       messages[0] = { role: "system", content: buildCurrentSystemPrompt() }
-      const contextWindow = configuredContextWindow ?? input.config.contextWindow
-      const contextCap =
-        contextWindow === undefined ? 256_000 : Math.max(1, Math.floor(contextWindow * 0.6))
-      const compaction = compactContextMessagesIfNeeded(messages, contextCap)
-      if (compaction) deps.onEvent?.({ type: "context_compacted", ...compaction })
-      if (estimateRequestInputTokens(messages) > contextCap) {
+      const contextCap = contextTokenCap(configuredContextWindow, input.config.contextWindow)
+      const fitted = fitContextToCap({ messages, contextCap, estimate: estimateRequestInputTokens })
+      if (fitted.compaction) deps.onEvent?.({ type: "context_compacted", ...fitted.compaction })
+      if (fitted.overCap) {
         outcome = "budget_stopped"
         stopReason = `Estimated context exceeds the ${contextCap}-token target after compaction. Reduce the prompt or start a new session.`
         break

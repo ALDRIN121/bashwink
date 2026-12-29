@@ -4118,7 +4118,7 @@ export async function runStandalone(
                       : m === "smart"
                         ? `${m}${m === permissionMode ? " (active)" : ""} — Guardian LLM security reviewer + breaker (Hermes style)`
                         : m === "auto"
-                          ? `${m}${m === permissionMode ? " (active)" : ""} — Auto-allow edits & safe checks; guardian reviews risky commands`
+                          ? `${m}${m === permissionMode ? " (active)" : ""} — Auto-allow edits, reads & tests on an unchanged tree; guardian reviews other commands; risky ones ask`
                           : m === "manual"
                             ? `${m}${m === permissionMode ? " (active)" : ""} — Confirm edits & commands [Allow once / Accept-edits / Always / Reject]`
                             : `${m}${m === permissionMode ? " (active)" : ""} — Read-only Q&A mode (edits & commands disabled)`,

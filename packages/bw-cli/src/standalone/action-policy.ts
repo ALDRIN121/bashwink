@@ -17,6 +17,7 @@
 
 import { createHash, randomBytes } from "node:crypto"
 import path from "node:path"
+import { gitRisk, hasInlineCode, isPlainCheck, readerHasEffects } from "./command-risk.ts"
 import type { PermissionMode } from "./types.ts"
 
 export type RiskLevel = "low" | "medium" | "high"
@@ -63,6 +64,8 @@ export interface PolicyContext {
   readonly cumulativePaths?: readonly string[]
   readonly maxFiles?: number
   readonly savedRuleMatches?: boolean
+  /** Known to be exactly the committed tree. Left out when it is not, or cannot be told. */
+  readonly treeUnchanged?: boolean
 }
 
 export interface Assessment {
@@ -125,21 +128,22 @@ const NETWORK_TOKENS = new Set([
 ])
 const PRIVILEGE_TOKENS = new Set(["sudo", "su", "doas", "chmod", "chown", "chgrp"])
 
-function commandRisk(executable: string, argv: readonly string[]): RiskLevel {
-  const base = path
+function programName(executable: string): string {
+  return path
     .basename(executable.trim())
     .toLowerCase()
     .replace(/\.(?:exe|cmd|bat)$/i, "")
+}
+
+function commandRisk(executable: string, argv: readonly string[]): RiskLevel {
+  // The names below describe the programs on PATH. A path means that this is not one of them.
+  if (/[\\/]/.test(executable)) return "high"
+  const base = programName(executable)
   const joined = argv.join(" ").toLowerCase()
   if (DESTRUCTIVE_TOKENS.has(base)) return "high"
   if (NETWORK_TOKENS.has(base)) return "high"
   if (PRIVILEGE_TOKENS.has(base)) return "high"
-  if (base === "git") {
-    const sub = (argv[0] ?? "").toLowerCase()
-    if (["push", "reset", "clean", "rebase", "checkout", "switch", "merge", "commit"].includes(sub))
-      return "high"
-    return "low"
-  }
+  if (base === "git") return gitRisk(argv)
   if (/\b(?:--force|-f\b.*--force)\b/.test(joined) && /\b(?:rm|push|reset|clean)\b/.test(joined))
     return "high"
   if (/\|\s*(?:sh|bash|zsh|python|node|pwsh|powershell)\b/.test(joined)) return "high"
@@ -155,9 +159,11 @@ function commandRisk(executable: string, argv: readonly string[]): RiskLevel {
       base === "deno" ||
       base === "python" ||
       base === "python3") &&
-    argv.some((a) => a === "-e" || a === "-c" || a.startsWith("--eval"))
+    (hasInlineCode(base, argv) ||
+      argv.some((a) => a === "-e" || a === "-c" || a.startsWith("--eval")))
   )
     return "high"
+  if (readerHasEffects(base, argv)) return "high"
   const READ_ONLY = new Set([
     "ls",
     "pwd",
@@ -293,7 +299,7 @@ export function assessAction(action: PreparedAction, context: PolicyContext): As
       "Isolated generated-program execution (qualified native sandbox); fresh decision required",
     )
   else if (risk === "medium") reasons.push("Known local command; inspects project code paths")
-  else reasons.push("Destructive, network, privilege or inline-code effect")
+  else reasons.push("Destructive, network, privilege, inline-code or unknown effect")
 
   // ---- Mode matrix (authority). Hard blocks above always win. ----
   const mode = context.mode
@@ -334,10 +340,26 @@ export function assessAction(action: PreparedAction, context: PolicyContext): As
     return { risk, decision: "ask", level: levelFor(risk, "ask"), reasons, fingerprint }
   }
   if (mode === "smart") {
+    if (isCommand && programName(action.executable ?? "") === "git") {
+      // Smart mode has always put these to the user. Only auto mode hands them to Guardian.
+      reasons.push("Smart mode asks before git changes the repository or contacts a remote")
+      return { risk, decision: "ask", level: levelFor(risk, "ask"), reasons, fingerprint }
+    }
     reasons.push("Smart mode uses a matching scoped grant or Guardian review; ambiguity asks")
     return { risk, decision: "review", level: levelFor(risk, "review"), reasons, fingerprint }
   }
-  // auto
+  // auto: edits, and the project's own checks on a tree that nobody has changed. After an edit the
+  // same checks run code that no human has seen, so they are reviewed like any other command.
+  if (
+    isCommand &&
+    !(
+      context.treeUnchanged === true &&
+      isPlainCheck(programName(action.executable ?? ""), action.argv ?? [])
+    )
+  ) {
+    reasons.push("Auto mode sends commands that can run project code to Guardian review")
+    return { risk, decision: "review", level: levelFor(risk, "review"), reasons, fingerprint }
+  }
   reasons.push("Auto mode allows explicitly classified eligible medium actions")
   return { risk, decision: "allow", level: levelFor(risk, "allow"), reasons, fingerprint }
 }

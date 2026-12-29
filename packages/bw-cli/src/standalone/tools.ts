@@ -40,6 +40,7 @@ import {
   scrubbedChildEnv,
   type BoundaryContext,
 } from "./security.ts"
+import { policyExecutable } from "./command-risk.ts"
 import type { StandaloneConfig, ToolDefinition } from "./types.ts"
 
 const MAX_LIST_ENTRIES = 200
@@ -1141,6 +1142,8 @@ export function applyPreparedEdit(
 export interface PreparedCommand {
   readonly command: string
   readonly resolvedExecutable: string
+  /** Bare name when it is the program that PATH gives for it; otherwise the full path. */
+  readonly policyExecutable?: string
   readonly args: readonly string[]
   readonly cwd: string
   readonly isWindowsCmdShim: boolean
@@ -1390,6 +1393,15 @@ export function prepareRunCommand(
     prepared: {
       command: command.trim(),
       resolvedExecutable: canonicalExe,
+      policyExecutable: policyExecutable({
+        command: exeName,
+        canonical: canonicalExe,
+        onPath: resolveExecutable(path.basename(exeName), env["PATH"] ?? "", cwdCheck.resolvedPath)
+          .path,
+        workspace: boundary.workspace,
+        cwd: cwdCheck.resolvedPath,
+        args,
+      }),
       args,
       cwd: cwdCheck.resolvedPath,
       isWindowsCmdShim: found.isCmdShim,

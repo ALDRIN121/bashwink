@@ -552,7 +552,7 @@ export class ProgramBroker {
       case "command":
         return {
           ...base,
-          executable: effect.prepared.resolvedExecutable,
+          executable: effect.prepared.policyExecutable ?? effect.prepared.resolvedExecutable,
           argv: [...effect.prepared.args],
           contentHash: guestContentHash(tool, {
             executable: effect.prepared.resolvedExecutable,

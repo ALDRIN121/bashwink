@@ -130,6 +130,21 @@ export function windowsArgumentPath(input: string): string | undefined {
   )
 }
 
+const NETWORK_URL =
+  /(?:^|[^a-z0-9+.-])(?:https?|wss?|ftps?|sftp|ssh|git(?:\+[a-z]+)?|[a-z]*sql|postgres|mongodb(?:\+srv)?|rediss?|amqps?|tcp|udp)$/i
+
+/**
+ * What the text after a colon names on Windows, given the text before it. `http://host/x` is a
+ * network address and not the share `//host/x`. In program text such as `open("C:\\dir\\file")` the
+ * doubled backslash belongs to the drive path, so the drive letter is put back. The letter in
+ * `-o:\\host\share` is an option and stays off. Exported for tests.
+ */
+export function windowsColonTail(before: string, tail: string): string | undefined {
+  if (NETWORK_URL.test(before) && /^\/\/[^\\/]/.test(tail)) return undefined
+  const drive = /(?:^|[^a-z0-9/-])([a-z])$/i.exec(before)?.[1]
+  return drive === undefined ? tail : `${drive}:${tail}`
+}
+
 /** Every spelling inside one argument that could name a file. */
 function pathCandidates(arg: string, cwd: string): string[] {
   const separator = WINDOWS ? /[\\/]/ : /\//
@@ -155,10 +170,12 @@ function pathCandidates(arg: string, cwd: string): string[] {
   const firstEquals = arg.indexOf("=")
   if (firstEquals > 0) consider(arg.slice(firstEquals + 1))
   for (const match of arg.matchAll(/[=:,@]/g)) {
-    const tail = arg.slice(match.index + 1)
+    let tail: string | undefined = arg.slice(match.index + 1)
     if (!rooted.test(tail)) continue
+    if (WINDOWS && match[0] === ":") tail = windowsColonTail(arg.slice(0, match.index), tail)
+    if (tail === undefined) continue
     found.add(tail)
-    found.add(tail.split(/[=:,@]/)[0]!)
+    found.add(/^(?:[a-z]:)?[^=:,@]*/i.exec(tail)![0])
     if (found.size > MAX_CANDIDATES_PER_ARGUMENT) break
   }
   return [...found]

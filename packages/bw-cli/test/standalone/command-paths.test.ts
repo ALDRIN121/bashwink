@@ -13,7 +13,7 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import test from "node:test"
 import { paths } from "../../src/paths.ts"
-import { windowsArgumentPath } from "../../src/standalone/command-paths.ts"
+import { windowsArgumentPath, windowsColonTail } from "../../src/standalone/command-paths.ts"
 import { createBoundaryContext, grantWorkspaceTrust } from "../../src/standalone/security.ts"
 import { runTask } from "../../src/standalone/task-loop.ts"
 import { prepareRunCommand } from "../../src/standalone/tools.ts"
@@ -437,7 +437,58 @@ test("Windows spellings are reduced to the file they open, or refused", () => {
   assert.equal(windowsArgumentPath("fix a/b."), "fix a\\b")
 })
 
+test("on Windows a colon can end a URL scheme, a drive letter or an option", () => {
+  for (const url of ["--base-url=http", 'fetch("https', "git+ssh", "postgres"]) {
+    assert.equal(windowsColonTail(url, "//localhost:3000/v1"), undefined, url)
+  }
+  // Doubled backslashes inside program text are one separator, not a network share.
+  const drive = windowsColonTail('readFileSync("C', '\\\\Users\\\\u\\\\.ssh\\\\config")')
+  assert.equal(path.win32.normalize(windowsArgumentPath(drive!)!), 'C:\\Users\\u\\.ssh\\config")')
+  // These still name a share, which is refused.
+  for (const before of ["-o", "/o", "--log", "file", "phar", "host1"]) {
+    const share = "//localhost/c$/Users/u/.ssh/config"
+    assert.equal(windowsColonTail(before, share), share, before)
+    assert.equal(windowsArgumentPath(share), undefined)
+  }
+  assert.equal(windowsColonTail("http", "///localhost/c$/x"), "///localhost/c$/x")
+})
+
 const windowsOnly = { skip: process.platform === "win32" ? false : "needs native Windows" }
+
+test("on Windows every spelling of a credential is refused", windowsOnly, () => {
+  const f = fixture()
+  try {
+    // A junction needs no special right, unlike a symbolic link.
+    symlinkSync(path.join(f.home, ".ssh"), path.join(f.workspace, "docs"), "junction")
+    const slashes = f.key.replaceAll("\\", "/")
+    for (const spelling of [
+      f.key,
+      f.key.toUpperCase(),
+      slashes,
+      `/${slashes[0]!.toLowerCase()}${slashes.slice(2)}`,
+      `${f.key}::$DATA`,
+      `${f.key}.`,
+      "docs\\id_test",
+      "docs/id_test",
+      "..\\..\\.ssh\\id_test",
+      "~\\.ssh\\id_test",
+    ]) {
+      for (const arg of [spelling, `--file=${spelling}`, `-f${spelling}`]) {
+        assertRefused(f.prepare("cat", [arg]), /protected configuration\/credential path/, arg)
+      }
+    }
+    assertRefused(f.prepare("cat", [`list:${f.key}`]), /protected configuration/, "after a colon")
+    for (const hidden of [`\\\\?\\${f.key}`, `//localhost/${slashes.replace(":", "$")}`]) {
+      assertRefused(f.prepare("cat", [hidden]), /unsupported Windows path form/, hidden)
+    }
+    const source = `require("node:fs").readFileSync(${JSON.stringify(f.key)}, "utf8")`
+    assertRefused(f.prepare(process.execPath, ["-e", source]), /protected configuration/, source)
+    assertRefused(f.prepare("grep", ["-r", "x", "docs"]), /protected configuration/, "junction")
+    assertRefused(f.prepare("grep", ["-r", "x", f.home]), /read everything under/, "parent folder")
+  } finally {
+    f.cleanup()
+  }
+})
 
 test("a short (8.3) name of a protected folder is refused", windowsOnly, (t) => {
   const f = fixture()

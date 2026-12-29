@@ -16,6 +16,7 @@ import {
 import {
   askHybridChoice,
   runInteractiveComposer,
+  SLASH_COMMANDS,
   type ComposerTurnContext,
   type RawTerminalSession,
 } from "../../src/standalone/tui-widgets.ts"
@@ -422,6 +423,40 @@ test("TUI-13: cancelling a turn aborts it and returns to editing without exiting
   harness.ctrl("c")
   harness.ctrl("c")
   await settled
+})
+
+test("#122: the cancelling notice goes away once the turn has ended", async () => {
+  const screen = new Screen(80, 24)
+  const { harness, settled } = startComposer(screen, {
+    runTurn: async (ctx) => {
+      ctx.setActivity("Waiting for slow-model")
+      await new Promise<void>((resolve) => {
+        ctx.signal.addEventListener("abort", () => setTimeout(resolve, 5))
+      })
+    },
+  })
+  const notice = () => screen.lines().some((line) => line.includes("Cancelling current task"))
+  harness.type("hi")
+  harness.press("enter")
+  await flush()
+  harness.ctrl("c")
+  assert.ok(notice(), "the notice shows while the turn unwinds")
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  assert.ok(!notice(), "the notice must not outlive the turn")
+  assert.ok(screen.lines().includes("ready"), "the session footer must come back")
+  harness.ctrl("c")
+  await settled
+})
+
+test("#122: Enter on a command typed in full runs that command", async () => {
+  for (const { name } of SLASH_COMMANDS) {
+    const { harness, settled } = startComposer(new Screen(100, 30))
+    harness.type(`/${name}`)
+    harness.press("enter")
+    const action = await settled
+    assert.equal(action.kind, "command")
+    assert.equal(action.kind === "command" ? action.name : undefined, name, `/${name} + Enter`)
+  }
 })
 
 test("TUI-13: a cancelled first prompt restores the draft instead of losing it", async () => {

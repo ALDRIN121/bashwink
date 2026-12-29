@@ -1,35 +1,26 @@
 name: verify
-# Throwaway probe for #118. This branch is deleted after the run.
+# Throwaway probe for #121. This branch is deleted after the run.
 on:
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   probe:
-    name: probe 118 (node ${{ matrix.node }})
-    runs-on: windows-latest
+    name: probe 121 (node ${{ matrix.node }})
+    runs-on: macos-15-intel
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        node: ["24.22.2", "22.13.0"]
+        node: ["22.13.0"]
     steps:
       - uses: actions/checkout@v5
-        with: { path: main }
-      - uses: actions/checkout@v5
-        with: { path: fixed, ref: test/setup-repair-terminal }
       - uses: actions/setup-node@v4
         with: { node-version: "${{ matrix.node }}" }
-      - name: Build
-        shell: bash
-        run: for d in main fixed; do (cd $d && npm run build:standalone > build.log 2>&1 || (tail -20 build.log; exit 1)); done
-      - name: Rounds
-        shell: powershell
+      - run: node --experimental-strip-types --no-warnings scripts/standalone/probe-r4.mjs
+      - name: Later gates, whatever the first one said
+        if: ${{ !cancelled() }}
         run: |
-          foreach ($v in @("main", "fixed")) {
-            $js = "$PWD\$v\build\standalone\package\bin\bashwink.js"
-            foreach ($k in @("esc,ctrld,cancel", "esc,ctrld,esc,ctrld,cancel,esc,ctrlc,ctrld", "cancel,esc,ctrlc,cancel,ctrld")) {
-              powershell -NoProfile -ExecutionPolicy Bypass -File main/scripts/standalone/probe-118b.ps1 -Js $js -Name $v -Keys $k
-            }
-          }
-          exit 0
+          for g in install independence e2e; do
+            npm run "test:standalone:$g" > "$g.log" 2>&1 && echo "RESULT gate $g PASS" || { echo "RESULT gate $g FAIL"; tail -60 "$g.log"; }
+          done

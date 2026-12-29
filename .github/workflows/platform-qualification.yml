@@ -41,6 +41,7 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
       - name: Host details for the report
+        id: host
         env:
           EXPECTED: ${{ matrix.target }}
         run: |
@@ -53,11 +54,15 @@ jobs:
           echo "target: $target, commit: $(git rev-parse HEAD)"
           # A runner label can change what it points to. Never record a row for another platform.
           test "$target" = "$EXPECTED"
+      # A report needs a result for every gate, so a failed one does not stop the rest.
       - name: Standalone unit & loop tests
         run: npm run test:standalone
       - name: Tarball build, audit, install, upgrade & uninstall
+        if: ${{ !cancelled() && steps.host.outcome == 'success' }}
         run: npm run test:standalone:install
       - name: Independence check (no vendor/, Bun, OpenCode, Hermes, Pi)
+        if: ${{ !cancelled() && steps.host.outcome == 'success' }}
         run: npm run test:standalone:independence
       - name: Interactive PTY end-to-end
+        if: ${{ !cancelled() && steps.host.outcome == 'success' }}
         run: npm run test:standalone:e2e

@@ -13,6 +13,7 @@ import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
@@ -206,6 +207,8 @@ test(
       // Detached descendant that writes late, in each workload.
       // A: parent hangs, detached descendant owes a late write; A times
       // out at 400ms and A-side retirement must kill that descendant.
+      // The write is owed after 4s, not sooner: on a busy Intel Mac,
+      // retirement alone can take more than a second.
       // B (the sibling): a DIRECT write at +900ms -- after A's retirement
       // -- then exit 0. B's own effect must land (unaffected by A), while
       // B's descendant (if any) would be retired on B's normal exit, so
@@ -214,7 +217,7 @@ test(
         const inner =
           "setTimeout(()=>{require('node:fs').writeFileSync(" +
           JSON.stringify(file) +
-          ",'late')},1200)"
+          ",'late')},4000)"
         return (
           "const {spawn}=require('node:child_process');" +
           `spawn(process.execPath,['-e',${JSON.stringify(inner)}],{stdio:'ignore',detached:true});` +
@@ -233,7 +236,8 @@ test(
       // promise -- await it and require its OWN effect to land.
       const resultB = await runB
       assert.equal(resultB.exitCode, 0, `B should complete normally: ${resultB.output}`)
-      await new Promise((r) => setTimeout(r, 1400))
+      // Longer than the 4s that A's descendant would need for its write.
+      await new Promise((r) => setTimeout(r, 4600))
       assert.equal(existsSync(lateB), true, "sibling B never produced its own direct effect")
       // Liveness by signal, not exitCode alone (a zombie/exited child can
       // pin exitCode null until reaped in some runtimes).
@@ -266,6 +270,84 @@ test(
       disposeProbePolicy(evidence)
     } finally {
       sentinel.kill("SIGKILL")
+      scratch.dispose()
+    }
+  },
+)
+
+/** A folder with a `ps` that runs one shell line before the real one. */
+function slowPs(root: string, line: string): string {
+  const bin = path.join(root, "bin")
+  mkdirSync(bin)
+  writeFileSync(path.join(bin, "ps"), `#!/bin/sh\n${line}\nexec /bin/ps "$@"\n`, { mode: 0o755 })
+  return bin
+}
+
+test(
+  "R4-007: slow process listings do not block the event loop while a command runs",
+  { skip: !darwin || !isNodeRuntime },
+  async () => {
+    const scratch = createProbeScratch("bw-r4-007e-")
+    const pathBefore = process.env["PATH"]
+    try {
+      const evidence = await probeNativeBackend({ ...scratch, runtimePath: process.execPath })
+      assert.equal(evidence.enforced, true)
+      const backend = nativeCommandBackend(fixtureConfig, {
+        evidence,
+        policyPath: evidence.policyPath,
+        timeoutMs: 3000,
+      })
+      process.env["PATH"] = `${slowPs(scratch.root, "/bin/sleep 0.3")}:${pathBefore}`
+      let turns = 0
+      const counter = setInterval(() => turns++, 20)
+      const result = await runNode(backend, "setTimeout(()=>{},30000)", scratch.workDir)
+      clearInterval(counter)
+      assert.equal(result.timedOut, true, result.output)
+      // 3 s has room for 150 turns. Blocking listings of 0.3 s leave about 10.
+      assert.ok(turns >= 40, `the event loop turned only ${turns} times`)
+      disposeProbePolicy(evidence)
+    } finally {
+      process.env["PATH"] = pathBefore
+      scratch.dispose()
+    }
+  },
+)
+
+test(
+  "R4-007: a slow environment listing does not keep a known descendant alive",
+  { skip: !darwin || !isNodeRuntime },
+  async () => {
+    const scratch = createProbeScratch("bw-r4-007d-")
+    const pathBefore = process.env["PATH"]
+    try {
+      const evidence = await probeNativeBackend({ ...scratch, runtimePath: process.execPath })
+      assert.equal(evidence.enforced, true)
+      const backend = nativeCommandBackend(fixtureConfig, {
+        evidence,
+        policyPath: evidence.policyPath,
+        timeoutMs: 800,
+      })
+      // Stand in for a busy Mac: the plain listing stays fast, the environment one takes 5 s.
+      const bin = slowPs(scratch.root, '[ "$1" = eww ] && /bin/sleep 5')
+      const canonScratch = realpathSync(scratch.scratchDir)
+      const up = path.join(canonScratch, "up.txt")
+      const late = path.join(canonScratch, "late.txt")
+      const write = (file: string) =>
+        `require('node:fs').writeFileSync(${JSON.stringify(file)},'x')`
+      const inner = `${write(up)};setTimeout(()=>{${write(late)}},3000)`
+      const script =
+        "const {spawn}=require('node:child_process');" +
+        `spawn(process.execPath,['-e',${JSON.stringify(inner)}],{stdio:'ignore',detached:true});` +
+        "setTimeout(()=>{},30000)"
+      process.env["PATH"] = `${bin}:${pathBefore}`
+      const result = await runNode(backend, script, scratch.workDir)
+      assert.equal(result.timedOut, true, result.output)
+      assert.equal(existsSync(up), true, "the descendant never started")
+      await new Promise((r) => setTimeout(r, 1000))
+      assert.equal(existsSync(late), false, "a known descendant acted during the slow listing")
+      disposeProbePolicy(evidence)
+    } finally {
+      process.env["PATH"] = pathBefore
       scratch.dispose()
     }
   },

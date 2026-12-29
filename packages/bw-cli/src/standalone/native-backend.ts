@@ -10,7 +10,7 @@
  * It is not a general-purpose security boundary for arbitrary hostile code, and it is not the
  * qualified program runner BW-098 requires.
  */
-import { spawn, spawnSync } from "node:child_process"
+import { execFile, spawn, spawnSync } from "node:child_process"
 import { createHash, randomBytes } from "node:crypto"
 import {
   existsSync,
@@ -723,7 +723,22 @@ async function executeSandboxed(
   tracker?.sample()
   if (tracker !== undefined && tracker.enumerationFailed)
     throw new Error("descendant containment unproven: process enumeration failed before launch")
-  const sampler = tracker === undefined ? undefined : setInterval(() => tracker.sample(), 25)
+  // The listing runs beside the event loop. A blocking one every 25 ms leaves the loop no time on
+  // a slow Mac, where a listing takes 50 ms or more: the timeout and the exit are then seen late,
+  // and descendants live on until they are.
+  let listing = false
+  let finished = false
+  const sampler =
+    tracker === undefined
+      ? undefined
+      : setInterval(() => {
+          if (listing) return
+          listing = true
+          void listProcessesAsync().then((rows) => {
+            listing = false
+            if (!finished) tracker.adopt(rows)
+          })
+        }, 25)
   sampler?.unref()
   let result: Awaited<ReturnType<typeof executePreparedCommand>> | undefined
   let failure: unknown
@@ -741,9 +756,15 @@ async function executeSandboxed(
     failure = error
   }
   if (sampler !== undefined) clearInterval(sampler)
-  tracker?.sample()
-  tracker?.sampleEnvironmentMarker()
-  tracker?.reap()
+  finished = true
+  // Stop what is already known to be ours before the environment listing. That listing can take
+  // a second on a busy Mac, and a detached descendant would keep working until it was done.
+  // This first listing blocks on purpose, so that nothing can run between it and the kill.
+  // reap() still stops and verifies everything.
+  const rows = tracker?.sample()
+  if (rows != null) tracker?.killSeen(rows)
+  await tracker?.sampleEnvironmentMarker()
+  await tracker?.reap()
   rmSync(runPolicyPath, { force: true })
   if (tracker !== undefined && tracker.enumerationFailed)
     throw new Error("descendant containment unproven: process enumeration failed during run")
@@ -759,51 +780,54 @@ interface ProcessRow {
   readonly started: string
 }
 
+const LIST_ARGS = ["-axo", "pid,ppid,lstart,command"]
+
 function listProcesses(): ProcessRow[] | null {
   try {
-    const listing = spawnSync("ps", ["-axo", "pid,ppid,lstart,command"], { encoding: "utf8" })
-    if (listing.status !== 0 || !listing.stdout) return null
-    // R4-007 (round 5): parse the KNOWN lstart shape explicitly
-    // (`Www Mmm DD HH:MM:SS YYYY`, DD zero- or space-padded). The old
-    // lazy `(.+?)\s{2,}` split dropped single-space rows and truncated
-    // single-digit dates inside the start field.
-    const rows: ProcessRow[] = []
-    for (const line of listing.stdout.split("\n")) {
-      const m =
-        /^\s*(\d+)\s+(\d+)\s+((?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) [ \d]\d \d{2}:\d{2}:\d{2} \d{4})\s+(.*)$/.exec(
-          line,
-        )
-      if (m === null) continue
-      rows.push({ pid: Number(m[1]), ppid: Number(m[2]), started: m[3]!, command: m[4]! })
-    }
-    // Incomplete enumeration is UNCERTAINTY, never an empty success.
-    return rows.length > 0 ? rows : null
+    const listing = spawnSync("ps", LIST_ARGS, { encoding: "utf8" })
+    return listing.status === 0 ? parseProcessRows(listing.stdout) : null
   } catch {
     return null
   }
 }
 
-/** Environment-inclusive listing, used only at retirement to find our marker. */
-function listProcessesWithEnv(): ProcessRow[] | null {
-  try {
-    const listing = spawnSync("ps", ["eww", "-axo", "pid,ppid,lstart,command"], {
-      encoding: "utf8",
-      maxBuffer: 64 * 1024 * 1024,
-    })
-    if (listing.status !== 0 || !listing.stdout) return null
-    const rows: ProcessRow[] = []
-    for (const line of listing.stdout.split("\n")) {
-      const m =
-        /^\s*(\d+)\s+(\d+)\s+((?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) [ \d]\d \d{2}:\d{2}:\d{2} \d{4})\s+(.*)$/.exec(
-          line,
-        )
-      if (m === null) continue
-      rows.push({ pid: Number(m[1]), ppid: Number(m[2]), started: m[3]!, command: m[4]! })
+/** The same listing, without blocking the event loop. */
+function listProcessesAsync(
+  args: readonly string[] = LIST_ARGS,
+  maxBuffer = 1024 * 1024,
+): Promise<ProcessRow[] | null> {
+  return new Promise((resolve) => {
+    try {
+      execFile("ps", args, { encoding: "utf8", maxBuffer }, (error, stdout) =>
+        resolve(error === null ? parseProcessRows(stdout) : null),
+      )
+    } catch {
+      resolve(null)
     }
-    return rows.length > 0 ? rows : null
-  } catch {
-    return null
+  })
+}
+
+function parseProcessRows(stdout: string): ProcessRow[] | null {
+  // R4-007 (round 5): parse the KNOWN lstart shape explicitly
+  // (`Www Mmm DD HH:MM:SS YYYY`, DD zero- or space-padded). The old
+  // lazy `(.+?)\s{2,}` split dropped single-space rows and truncated
+  // single-digit dates inside the start field.
+  const rows: ProcessRow[] = []
+  for (const line of stdout.split("\n")) {
+    const m =
+      /^\s*(\d+)\s+(\d+)\s+((?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) [ \d]\d \d{2}:\d{2}:\d{2} \d{4})\s+(.*)$/.exec(
+        line,
+      )
+    if (m === null) continue
+    rows.push({ pid: Number(m[1]), ppid: Number(m[2]), started: m[3]!, command: m[4]! })
   }
+  // Incomplete enumeration is UNCERTAINTY, never an empty success.
+  return rows.length > 0 ? rows : null
+}
+
+/** Environment-inclusive listing, used only at retirement to find our marker. */
+function listProcessesWithEnv(): Promise<ProcessRow[] | null> {
+  return listProcessesAsync(["eww", ...LIST_ARGS], 64 * 1024 * 1024)
 }
 
 /**
@@ -863,9 +887,9 @@ class DescendantTracker {
   }
 
   /** Adopt owned descendants whose inherited environment carries our marker. */
-  sampleEnvironmentMarker(): void {
+  async sampleEnvironmentMarker(): Promise<void> {
     if (this.envMarker === "") return
-    const rows = listProcessesWithEnv()
+    const rows = await listProcessesWithEnv()
     if (rows === null) {
       this.enumerationFailed = true
       return
@@ -894,8 +918,15 @@ class DescendantTracker {
     }
   }
 
-  sample(): void {
+  /** Take a listing, adopt what is ours in it, and return it. */
+  sample(): ProcessRow[] | null {
     const rows = listProcesses()
+    this.adopt(rows)
+    return rows
+  }
+
+  /** Adopt what is ours in this listing. A listing that failed fails containment. */
+  adopt(rows: readonly ProcessRow[] | null): void {
     if (rows === null) {
       this.enumerationFailed = true
       return
@@ -959,29 +990,9 @@ class DescendantTracker {
     }
   }
 
-  /**
-   * R4-007 (round 3): retire the workload root's process GROUP plus every
-   * sampled descendant (including detached grandchildren that escaped the
-   * group by setsid). Identity is verified by pid + start-time (lstart),
-   * NOT argv string equality: the workload legitimately execs
-   * (sandbox-exec -> node), changing its command line. Any adopted pid
-   * that survives (or cannot be enumerated) fails containment loudly.
-   */
-  reap(): void {
-    const roots = [...this.roots]
-    for (const pid of roots) {
-      try {
-        process.kill(-pid, "SIGKILL")
-      } catch {
-        /* group already gone */
-      }
-    }
-    const current = listProcesses()
-    if (current === null) {
-      this.enumerationFailed = true
-      return
-    }
-    const byPid = new Map(current.map((r) => [r.pid, r] as const))
+  /** Kill every adopted pid that is still the same process in this listing. */
+  killSeen(rows: readonly ProcessRow[]): void {
+    const byPid = new Map(rows.map((r) => [r.pid, r] as const))
     for (const pid of this.seen) {
       if (pid === process.pid) continue
       const row = byPid.get(pid)
@@ -994,8 +1005,33 @@ class DescendantTracker {
         /* raced exit */
       }
     }
+  }
+
+  /**
+   * R4-007 (round 3): retire the workload root's process GROUP plus every
+   * sampled descendant (including detached grandchildren that escaped the
+   * group by setsid). Identity is verified by pid + start-time (lstart),
+   * NOT argv string equality: the workload legitimately execs
+   * (sandbox-exec -> node), changing its command line. Any adopted pid
+   * that survives (or cannot be enumerated) fails containment loudly.
+   */
+  async reap(): Promise<void> {
+    const roots = [...this.roots]
+    for (const pid of roots) {
+      try {
+        process.kill(-pid, "SIGKILL")
+      } catch {
+        /* group already gone */
+      }
+    }
+    const current = await listProcessesAsync()
+    if (current === null) {
+      this.enumerationFailed = true
+      return
+    }
+    this.killSeen(current)
     // Verify: no adopted pid (same start-time) may survive retirement.
-    const after = listProcesses()
+    const after = await listProcessesAsync()
     if (after === null) {
       this.enumerationFailed = true
       return

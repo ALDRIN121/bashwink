@@ -1,0 +1,63 @@
+name: platform qualification
+
+# The four standalone gates on the platforms that `verify` does not cover (#121). Run it by hand
+# on a release candidate: Actions > platform qualification > Run workflow > pick the branch or
+# tag. It also runs on pull requests that change this file, so that an edit here is tested.
+#
+# It is separate from `verify` on purpose. Hosted Intel Macs can queue for a long time, and a
+# pull request should not have to wait for one.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/platform-qualification.yml
+
+concurrency:
+  group: platform-qualification-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  standalone:
+    name: standalone (${{ matrix.target }}, node ${{ matrix.node }})
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [linux-arm64, darwin-x64]
+        # The lowest supported Node and the newest 22, as #121 asks.
+        node: ["22.13.0", "22"]
+        include:
+          - target: linux-arm64
+            runner: ubuntu-24.04-arm
+          - target: darwin-x64
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Host details for the report
+        env:
+          EXPECTED: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          uname -a
+          node -v
+          npm -v
+          python3 --version
+          target="$(node -p '`${process.platform}-${process.arch}`')"
+          echo "target: $target, commit: $(git rev-parse HEAD)"
+          # A runner label can change what it points to. Never record a row for another platform.
+          test "$target" = "$EXPECTED"
+      - name: Standalone unit & loop tests
+        run: npm run test:standalone
+      - name: Tarball build, audit, install, upgrade & uninstall
+        run: npm run test:standalone:install
+      - name: Independence check (no vendor/, Bun, OpenCode, Hermes, Pi)
+        run: npm run test:standalone:independence
+      - name: Interactive PTY end-to-end
+        run: npm run test:standalone:e2e

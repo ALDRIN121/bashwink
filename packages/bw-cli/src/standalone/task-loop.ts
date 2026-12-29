@@ -518,13 +518,17 @@ function resolveEnvTaskBudgets(env: NodeJS.ProcessEnv): {
   }
 }
 
-interface WorkspaceMutationSnapshot {
+export interface WorkspaceMutationSnapshot {
   readonly mode: "git" | "fs"
   readonly partial: boolean
+  /** False when the listing was cut short, so a path missing from `files` proves nothing. */
+  readonly complete: boolean
   readonly files: Map<string, string>
 }
 
 const MUTATION_HASH_BUDGET_BYTES = 64 * 1024 * 1024
+// Starting git can take several hundred milliseconds on a loaded Windows machine.
+const MUTATION_GIT_STATUS_TIMEOUT_MS = 2_000
 
 // Sensitive files are hashed even when Git ignores them: a shell command rewriting `.env`
 // or a key file must still be visible to ScopeFence (#89 case 2).
@@ -584,73 +588,89 @@ function fileContentSignature(
 ): { readonly signature: string; readonly contentHashed: boolean } {
   const hashed = hashFileWithinBudget(absPath, size, budget)
   if (hashed !== undefined) return { signature: hashed, contentHashed: true }
-  return { signature: `${size}:${mtimeMs}`, contentHashed: false }
+  return { signature: `stat:${size}:${mtimeMs}`, contentHashed: false }
 }
 
-function captureWorkspaceMutationSnapshot(workspace: string): WorkspaceMutationSnapshot {
-  const MAX_SNAPSHOT_MS = 300
+/** Raw `git status` output for a mutation snapshot; undefined when git failed or timed out. */
+function readGitStatus(workspace: string): string | undefined {
+  for (const gitBin of ["git", "/Library/Developer/CommandLineTools/usr/bin/git", "/usr/bin/git"]) {
+    try {
+      const res = spawnSync(
+        gitBin,
+        ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored=matching"],
+        {
+          cwd: workspace,
+          encoding: "utf8",
+          timeout: MUTATION_GIT_STATUS_TIMEOUT_MS,
+        },
+      )
+      if (res.status === 0) return res.stdout
+      if (res.status !== undefined) break
+    } catch {
+      // Try next git candidate
+    }
+  }
+  return undefined
+}
+
+/**
+ * Records what a shell command could change. Pass `mode: "fs"` for the second snapshot when the
+ * first one had to scan files, so that both are taken the same way.
+ */
+export function captureWorkspaceMutationSnapshot(
+  workspace: string,
+  options: {
+    readonly mode?: "git" | "fs"
+    readonly gitStatus?: (workspace: string) => string | undefined
+  } = {},
+): WorkspaceMutationSnapshot {
+  const MAX_SCAN_MS = 300
   const MAX_TRACKED_FILES = 1500
-  const started = Date.now()
   const hashBudget: MutationHashBudget = { remaining: MUTATION_HASH_BUDGET_BYTES }
-  if (existsSync(path.join(workspace, ".git"))) {
-    for (const gitBin of [
-      "git",
-      "/Library/Developer/CommandLineTools/usr/bin/git",
-      "/usr/bin/git",
-    ]) {
-      try {
-        const res = spawnSync(
-          gitBin,
-          ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored=matching"],
-          {
-            cwd: workspace,
-            encoding: "utf8",
-            timeout: MAX_SNAPSHOT_MS,
-          },
-        )
-        if (res.status === 0) {
-          const files = new Map<string, string>()
-          let partial = false
-          const entries = res.stdout.split("\0")
-          for (let i = 0; i < entries.length; i += 1) {
-            const entry = entries[i]
-            if (!entry || entry.length < 4) continue
-            const status = entry.slice(0, 2)
-            let rel = entry.slice(3).replace(/\\/g, "/")
-            if (status.includes("R") || status.includes("C")) {
-              i += 1
-            }
-            if (rel.endsWith("/") || rel === ".git" || rel.startsWith(".git/")) continue
-            // Ignored paths appear as `!!` in the porcelain stream. Only sensitive ones are
-            // tracked, so a repo's build caches cannot flood the snapshot.
-            if (status.includes("!") && !isSensitiveMutationPath(rel)) continue
-            const abs = path.join(workspace, rel)
-            try {
-              const st = statSync(abs)
-              if (!st.isFile()) continue
-              const sig = fileContentSignature(abs, st.size, st.mtimeMs, hashBudget)
-              if (!sig.contentHashed) partial = true
-              files.set(rel, `${status}:${sig.signature}`)
-            } catch {
-              files.set(rel, `${status}:missing`)
-            }
-          }
-          return { mode: "git", partial, files }
+  if (options.mode !== "fs" && existsSync(path.join(workspace, ".git"))) {
+    const stdout = (options.gitStatus ?? readGitStatus)(workspace)
+    if (stdout !== undefined) {
+      const files = new Map<string, string>()
+      let partial = false
+      const entries = stdout.split("\0")
+      for (let i = 0; i < entries.length; i += 1) {
+        const entry = entries[i]
+        if (!entry || entry.length < 4) continue
+        const status = entry.slice(0, 2)
+        let rel = entry.slice(3).replace(/\\/g, "/")
+        if (status.includes("R") || status.includes("C")) {
+          i += 1
         }
-        if (res.status !== undefined) break
-      } catch {
-        // Try next git candidate
+        if (rel.endsWith("/") || rel === ".git" || rel.startsWith(".git/")) continue
+        // Ignored paths appear as `!!` in the porcelain stream. Only sensitive ones are
+        // tracked, so a repo's build caches cannot flood the snapshot.
+        if (status.includes("!") && !isSensitiveMutationPath(rel)) continue
+        const abs = path.join(workspace, rel)
+        try {
+          const st = statSync(abs)
+          if (!st.isFile()) continue
+          const sig = fileContentSignature(abs, st.size, st.mtimeMs, hashBudget)
+          if (!sig.contentHashed) partial = true
+          files.set(rel, `${status}:${sig.signature}`)
+        } catch {
+          files.set(rel, `${status}:missing`)
+        }
       }
+      return { mode: "git", partial, complete: true, files }
     }
   }
 
+  // The scan has its own clock: time already spent waiting for git must not empty it.
+  const started = Date.now()
   const files = new Map<string, string>()
   const skip = new Set([".git", "node_modules", "dist", "build", ".next", ".turbo"])
   const queue: string[] = [workspace]
   let partial = false
+  let complete = true
   while (queue.length > 0) {
-    if (files.size >= MAX_TRACKED_FILES || Date.now() - started > MAX_SNAPSHOT_MS) {
+    if (files.size >= MAX_TRACKED_FILES || Date.now() - started > MAX_SCAN_MS) {
       partial = true
+      complete = false
       break
     }
     const dir = queue.shift()!
@@ -661,8 +681,9 @@ function captureWorkspaceMutationSnapshot(workspace: string): WorkspaceMutationS
       continue
     }
     for (const entry of entries) {
-      if (files.size >= MAX_TRACKED_FILES || Date.now() - started > MAX_SNAPSHOT_MS) {
+      if (files.size >= MAX_TRACKED_FILES || Date.now() - started > MAX_SCAN_MS) {
         partial = true
+        complete = false
         break
       }
       if (entry.isSymbolicLink() || skip.has(entry.name)) continue
@@ -682,23 +703,45 @@ function captureWorkspaceMutationSnapshot(workspace: string): WorkspaceMutationS
       }
     }
   }
-  return { mode: "fs", partial, files }
+  return { mode: "fs", partial, complete, files }
 }
 
-function diffWorkspaceMutationSnapshots(
+/** Compares two entries by content alone, ignoring how each snapshot labelled the file. */
+function sameSnapshotContent(before: string, after: string): boolean {
+  const a = before.slice(before.indexOf(":") + 1)
+  const b = after.slice(after.indexOf(":") + 1)
+  if (a === b) return true
+  if (a.startsWith("stat:") === b.startsWith("stat:")) return false
+  // Only one side was hashed, so the size is all that can be compared.
+  const size = (sig: string): string | undefined => sig.replace(/^stat:/, "").split(":")[0]
+  return size(a) === size(b)
+}
+
+/**
+ * Lists the files that differ between two snapshots. A path that only one snapshot holds counts
+ * as changed only when the other one is a full listing of the same kind; otherwise the result is
+ * `partial`, because the difference may come from the snapshot and not from the command.
+ */
+export function diffWorkspaceMutationSnapshots(
   before: WorkspaceMutationSnapshot,
   after: WorkspaceMutationSnapshot,
 ): { readonly mutatedFiles: string[]; readonly partial: boolean } {
   const changed = new Set<string>()
+  const sameMode = before.mode === after.mode
   for (const [rel, sig] of after.files) {
-    if (before.files.get(rel) !== sig) changed.add(rel)
+    const prior = before.files.get(rel)
+    if (prior === undefined) {
+      if (sameMode && before.complete) changed.add(rel)
+    } else if (sameMode ? prior !== sig : !sameSnapshotContent(prior, sig)) {
+      changed.add(rel)
+    }
   }
   for (const rel of before.files.keys()) {
-    if (!after.files.has(rel)) changed.add(rel)
+    if (!after.files.has(rel) && sameMode && after.complete) changed.add(rel)
   }
   return {
     mutatedFiles: [...changed].sort(),
-    partial: before.partial || after.partial,
+    partial: before.partial || after.partial || !sameMode,
   }
 }
 
@@ -2918,7 +2961,9 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
           }
           const durationMs = performance.now() - commandStartedAt
 
-          const afterMutationSnapshot = captureWorkspaceMutationSnapshot(boundary.workspace)
+          const afterMutationSnapshot = captureWorkspaceMutationSnapshot(boundary.workspace, {
+            mode: beforeMutationSnapshot.mode,
+          })
           const afterTree = input.contract
             ? captureWorkspaceTreeDigest(boundary.workspace)
             : undefined

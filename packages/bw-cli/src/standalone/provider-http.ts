@@ -1,8 +1,25 @@
 import dns from "node:dns"
 import { request as httpRequest, type IncomingMessage } from "node:http"
 import { request as httpsRequest } from "node:https"
+import {
+  getDefaultAutoSelectFamilyAttemptTimeout,
+  setDefaultAutoSelectFamilyAttemptTimeout,
+} from "node:net"
 import { Readable, pipeline, type Transform } from "node:stream"
 import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib"
+
+/**
+ * Node gives each address of a host 250 ms to finish the TCP handshake and then moves on to the
+ * next one. When the round trip to the provider takes longer than that, every address but the
+ * last is dropped, so each request waits 250 ms per address before it connects (#122). One
+ * second covers intercontinental and satellite links and still skips a dead address quickly.
+ * It is set for the process because `fetch` (model discovery) has no per-request option, and a
+ * higher value from `--network-family-autoselection-attempt-timeout` is kept.
+ */
+const CONNECT_ATTEMPT_TIMEOUT_MS = 1_000
+if (getDefaultAutoSelectFamilyAttemptTimeout() < CONNECT_ATTEMPT_TIMEOUT_MS) {
+  setDefaultAutoSelectFamilyAttemptTimeout(CONNECT_ATTEMPT_TIMEOUT_MS)
+}
 
 function responseBody(message: IncomingMessage): ReadableStream<Uint8Array> {
   const encodings = (message.headers["content-encoding"] ?? "").toLowerCase().split(/\s*,\s*/)

@@ -132,6 +132,7 @@ function main() {
     const ver = runInstalled(bin, ["--version"], env, workspace);
     assert.equal(ver.status, 0, ver.stderr);
     assert.equal(ver.stdout.trim(), "bashwink 0.2.0-alpha.4");
+    assert.equal(ver.stderr, "", "The installed command must not print Node warnings");
 
     const doc = runInstalled(bin, ["doctor"], env, workspace);
     assert.equal(doc.status, 0, `doctor failed:\n${doc.stderr}\n${doc.stdout}`);

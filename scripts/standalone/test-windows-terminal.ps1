@@ -9,7 +9,8 @@
     3. Workspace trust approval, diff preview + edit approval, command execution with host warning,
        and independent `node --test` verification
     4. Ctrl+C (`\x03`) task cancellation inside ConPTY
-    5. Clean `/exit` and `npm uninstall -g bashwink` preserving user profile data
+    5. Rejected key -> setup repair -> provider list, left with Esc, Ctrl+D and 'cancel' (#118)
+    6. Clean `/exit` and `npm uninstall -g bashwink` preserving user profile data
 #>
 param(
   [string]$Tarball = ""
@@ -304,7 +305,11 @@ $PsServer.Runspace = $Runspace
       $t = $State.Turn
       $s = $State.Scenario
       $json = ""
-      if ($s -eq "fix") {
+      $status = 200
+      if ($s -eq "unauthorized") {
+        $status = 401
+        $json = '{"error":{"message":"x-api-key header is required"}}'
+      } elseif ($s -eq "fix") {
         if ($t -eq 1) {
           $json = '{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[{"id":"e1","type":"function","function":{"name":"edit_file","arguments":"{\"path\":\"sum.js\",\"oldText\":\"a - b\",\"newText\":\"a + b\"}"}}]}}]}'
         } elseif ($t -eq 2) {
@@ -320,7 +325,7 @@ $PsServer.Runspace = $Runspace
         }
       }
       $Bytes = [Text.Encoding]::UTF8.GetBytes($json)
-      $Ctx.Response.StatusCode = 200
+      $Ctx.Response.StatusCode = $status
       $Ctx.Response.ContentType = "application/json"
       $Ctx.Response.OutputStream.Write($Bytes, 0, $Bytes.Length)
       $Ctx.Response.OutputStream.Close()
@@ -414,7 +419,33 @@ try {
     Start-Sleep -Milliseconds 300
     $s2.Send([string][char]3)
     $s2.WaitFor("Status    cancelled", 15000)
-    $s2.WaitFor($ComposerPrompt, 15000)
+
+    # Rejected key -> "Run /setup to repair?" -> yes -> provider list (#118). The list must take
+    # arrow keys, and Esc, Ctrl+D and 'cancel' must each hand the keyboard back to the prompt:
+    # a token typed after each one has to be echoed.
+    $ServerState.Scenario = "unauthorized"
+    $ServerState.Turn = 0
+    $Rounds = @(
+      @{ Name = "esc"; Keys = [string][char]27 },
+      @{ Name = "ctrld"; Keys = [string][char]4 },
+      @{ Name = "cancel"; Keys = "cancel`n" }
+    )
+    foreach ($Round in $Rounds) {
+      $s2.WaitFor("Ask Bashwink anything", 15000)
+      $s2.Send("hi`n")
+      $s2.WaitFor("Run /setup to repair? [y/N]", 15000)
+      $s2.Send("y`n")
+      $s2.WaitFor("Select provider [1-48 or id] (or 'cancel'):", 15000)
+      $s2.Send([string][char]27 + "[B")
+      $s2.WaitFor("2) OpenRouter", 15000)
+      $s2.Send($Round.Keys)
+      $s2.WaitFor("Ask Bashwink anything", 15000)
+      $s2.Send("after-" + $Round.Name)
+      $s2.WaitFor("after-" + $Round.Name, 15000)
+      $s2.Send([string][char]21)
+    }
+    if ($ServerState.Turn -ne 3) { throw "Expected 3 rejected requests, got $($ServerState.Turn)" }
+    $s2.WaitFor("Ask Bashwink anything", 15000)
     $s2.Send("/exit`n")
     $c2 = $s2.WaitForExit(15000)
     if ($c2 -ne 0) { throw "Interactive ConPTY session returned exit $c2" }
@@ -436,7 +467,7 @@ try {
   if (Test-Path $BashwinkCmd) { throw "bashwink.cmd still exists after uninstall" }
   if (-not (Test-Path (Join-Path $BwHome "standalone.json"))) { throw "standalone.json missing after uninstall" }
 
-  Write-Host "PASS: Windows native ConPTY E2E verified (setup cancel, 0 pre-submit requests, edit approval, command execution, Ctrl+C cancel, uninstall)."
+  Write-Host "PASS: Windows native ConPTY E2E verified (setup cancel, 0 pre-submit requests, edit approval, command execution, Ctrl+C cancel, setup repair flow, uninstall)."
 } finally {
   $env:npm_config_prefix = $OldPrefix
   $env:BASHWINK_HOME = $OldHome

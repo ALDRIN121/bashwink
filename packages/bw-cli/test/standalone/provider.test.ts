@@ -2,8 +2,9 @@ import assert from "node:assert/strict"
 import dns from "node:dns"
 import { once } from "node:events"
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
+import { spawnSync } from "node:child_process"
 import { mkdtempSync, rmSync, writeFileSync, chmodSync } from "node:fs"
-import { createServer as createTcpServer } from "node:net"
+import { createServer as createTcpServer, getDefaultAutoSelectFamilyAttemptTimeout } from "node:net"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import test from "node:test"
@@ -57,6 +58,34 @@ function makeConfig(
     updatedAt: "2026-11-25T00:00:00.000Z",
   }
 }
+
+test("each provider address gets a full second to connect (#122)", () => {
+  // Node's 250 ms default drops every address of a provider whose round trip is longer.
+  assert.equal(getDefaultAutoSelectFamilyAttemptTimeout(), 1_000)
+})
+
+test(
+  "a longer connect limit from the command line is kept (#122)",
+  { skip: process.versions.bun ? "the flag belongs to Node" : false },
+  () => {
+    const provider = new URL("../../src/standalone/provider.ts", import.meta.url).href
+    const child = spawnSync(
+      process.execPath,
+      [
+        "--disable-warning=ExperimentalWarning",
+        "--experimental-strip-types",
+        "--network-family-autoselection-attempt-timeout=5000",
+        "--input-type=module",
+        "-e",
+        `import net from "node:net"
+         await import(${JSON.stringify(provider)})
+         console.log(net.getDefaultAutoSelectFamilyAttemptTimeout())`,
+      ],
+      { encoding: "utf8" },
+    )
+    assert.equal(child.stdout.trim(), "5000", child.stderr)
+  },
+)
 
 test("provider aborts a pending lookup before it can start a connection", async () => {
   let connections = 0

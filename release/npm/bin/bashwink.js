@@ -32,4 +32,12 @@ if (!existsSync(stagedEntry)) {
   process.exit(1);
 }
 
+// Node 22.13 warns on every launch that its built-in SQLite is experimental, which a Bashwink user
+// can do nothing about. Every other warning still prints.
+const emitWarning = process.emitWarning;
+process.emitWarning = function (warning, type, ...rest) {
+  if (type === "ExperimentalWarning" && String(warning).startsWith("SQLite ")) return;
+  emitWarning.call(process, warning, type, ...rest);
+};
+
 await import(pathToFileURL(stagedEntry).href);

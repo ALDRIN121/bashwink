@@ -361,6 +361,11 @@ async function main() {
   let cancelAbortTimer;
   const target = await startMockServer((req, res) => {
     turn += 1;
+    if (scenario === "unauthorized") {
+      res.writeHead(401, { "content-type": "application/json" });
+      res.end('{"error":{"message":"x-api-key header is required"}}');
+      return;
+    }
     res.writeHead(200, { "content-type": "application/json" });
     if (scenario === "simple") {
       res.end(completionJson({ text: "Hello from target local endpoint." }));
@@ -1223,8 +1228,39 @@ async function main() {
       "a run without an approved contract must not claim a final-tree binding",
     );
 
+    // 14. Provider rejects the key -> "Run /setup to repair?" -> yes -> provider list (#118).
+    // The list must take arrow keys, and Esc, Ctrl+D and 'cancel' must each hand the keyboard
+    // back to the prompt: a token typed after each one has to be echoed.
+    scenario = "unauthorized";
+    turn = 0;
+    const requestsBefore = target.requests.length;
+    const picker = "Select provider [1-48 or id] (or 'cancel'):";
+    const repairSteps = [
+      { name: "esc", keys: "\u001b" },
+      { name: "ctrld", keys: "\u0004" },
+      { name: "cancel", keys: "cancel\n" },
+    ].flatMap(({ name, keys }) => [
+      { wait: "Ask Bashwink anything", send: "hi\n" },
+      { wait: "Run /setup to repair? [y/N]", send: "y\n" },
+      { wait: picker, send: "\u001b[B" },
+      { wait: "❯  2) OpenRouter", send: keys },
+      { wait: "Ask Bashwink anything", send: `after-${name}` },
+      { wait: `after-${name}`, send: "\u0015" },
+    ]);
+    const repairRes = await runPtySession([bashwinkBin], gitRepo, env, [
+      ...repairSteps,
+      { wait: "Ask Bashwink anything", send: "/exit\n" },
+    ]);
+    assert.equal(repairRes.exitCode, 0, repairRes.output);
+    assert.equal(target.requests.length - requestsBefore, 3, "one rejected request per round");
+    assert.deepEqual(
+      JSON.parse(readFileSync(configPath, "utf8")),
+      cfgBefore,
+      "leaving the provider list must keep the saved configuration",
+    );
+
     process.stdout.write(
-      `PASS: real PTY E2E verified all 13/13 Phase 2+3 scenarios (incl. Phase 3 CSV generated-newline PTY) (onboarding egress=0, isolation, Git red->green + ProofPack verified, decline/exit-9, Ctrl+C PID reaped, fake-success downgrade, TestGuard block, poisoned/non-ASCII workspace, IntentLock ScopeFence, compound escapes, canary scrubbing, budget/retry stop + export/purge).\n`,
+      `PASS: real PTY E2E verified all 14/14 Phase 2+3 scenarios (incl. Phase 3 CSV generated-newline PTY and the setup repair flow) (onboarding egress=0, isolation, Git red->green + ProofPack verified, decline/exit-9, Ctrl+C PID reaped, fake-success downgrade, TestGuard block, poisoned/non-ASCII workspace, IntentLock ScopeFence, compound escapes, canary scrubbing, budget/retry stop + export/purge).\n`,
     );
   } finally {
     await decoy.close();

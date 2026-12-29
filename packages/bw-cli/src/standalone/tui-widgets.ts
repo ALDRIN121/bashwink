@@ -274,6 +274,10 @@ export interface TerminalResizeInfo {
 /**
  * Raw-mode multiplexer around `process.stdin`, `process.stdout` resize, `SIGWINCH`, and `SIGCONT`.
  * Restores cooked mode whenever idle/closed so child processes and terminal state stay clean.
+ *
+ * Windows is the exception: raw mode stays on from the first capture until `dispose()`. Turning it
+ * off and on again there can leave a console read that nothing cancels, and from then on no key
+ * reaches the process (#118).
  */
 export class RawTerminalSession {
   readonly isTTY: boolean
@@ -283,6 +287,7 @@ export class RawTerminalSession {
   private escTimer: ReturnType<typeof setTimeout> | undefined
   private pasteTimer: ReturnType<typeof setTimeout> | undefined
   private rawActive = false
+  private readonly holdRawMode: boolean
   private attached = false
   private captureDepth = 0
   private lastCols: number
@@ -293,7 +298,8 @@ export class RawTerminalSession {
   private readonly disposeListeners = new Set<() => void>()
   private exitGuardsRegistered = false
 
-  constructor() {
+  constructor(platform: NodeJS.Platform = process.platform) {
+    this.holdRawMode = platform === "win32"
     this.isTTY = Boolean(process.stdin.isTTY && process.stdout.isTTY)
     const size = this.readTerminalSize()
     this.lastCols = size.cols
@@ -498,7 +504,10 @@ export class RawTerminalSession {
     }
     const events = feedKeyParser(this.parserState, str)
     for (const ev of events) {
-      this.keyListener?.(ev)
+      if (this.keyListener) this.keyListener(ev)
+      // Between captures a cooked terminal turns Ctrl+C into SIGINT. Do the same when raw mode is
+      // held, so a wait with no prompt open can still be interrupted.
+      else if (this.holdRawMode && ev.kind === "ctrl" && ev.key === "c") process.emit("SIGINT")
     }
     if (this.parserState.inPaste) {
       this.pasteTimer = setTimeout(() => {
@@ -586,6 +595,10 @@ export class RawTerminalSession {
     this.parserState.inPaste = false
     this.parserState.pasteBuffer = ""
     this.parserState.pasteTruncated = false
+    if (!this.holdRawMode) this.leaveRawMode()
+  }
+
+  private leaveRawMode(): void {
     if (this.isTTY && this.rawActive) {
       try {
         this.write(BRACKETED_PASTE_OFF)
@@ -617,6 +630,7 @@ export class RawTerminalSession {
       }
     }
     this.endCapture()
+    this.leaveRawMode()
     if (this.attached) {
       process.stdin.off("data", this.onData)
       process.stdout.off("resize", this.onResize)
@@ -816,11 +830,14 @@ export async function runInteractiveComposer(opts: ComposerOptions): Promise<Com
     // 1. Slash command menu at start of single-line input before first whitespace
     if (beforeCursor.startsWith("/") && !/\s/.test(beforeCursor) && !buffer.includes("\n")) {
       const needle = beforeCursor.slice(1)
-      const matched = fuzzyFilter(
+      const fuzzy = fuzzyFilter(
         needle,
         SLASH_COMMANDS,
         (c) => `${c.name} ${c.aliases.join(" ")} ${c.description}`,
       )
+      // Enter runs the first match, so a command typed in full has to be that match.
+      const exact = SLASH_COMMANDS.find((c) => c.name === needle.toLowerCase())
+      const matched = exact ? [exact, ...fuzzy.filter((c) => c !== exact)] : fuzzy
       if (matched.length === 0) return undefined
       return {
         mode: "slash",
@@ -1250,6 +1267,8 @@ export async function runInteractiveComposer(opts: ComposerOptions): Promise<Com
         suspended = false
         turnAbort = undefined
         activity = undefined
+        // "Cancelling current task…" is over; left in place it hides the session footer.
+        statusMessage = ""
         if (!settled) {
           // Re-claim keyboard input: widgets opened during the turn (approvals, setup) nest
           // captures, and the composer must own the keys again once they close.

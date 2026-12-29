@@ -32,7 +32,6 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
-  renameSync,
   writeSync,
   lstatSync,
   realpathSync,
@@ -42,7 +41,11 @@ import {
   EvidenceRecorder,
   verify as verifyEvidenceFile,
 } from "../../../bw-evidence/src/recorder.ts"
-import { acquireFileLock, type FileLockHandle } from "../../../bw-evidence/src/file-lock.ts"
+import {
+  acquireFileLock,
+  replaceFileSync,
+  type FileLockHandle,
+} from "../../../bw-evidence/src/file-lock.ts"
 
 export interface ReservationAmount {
   readonly requests: number
@@ -519,7 +522,8 @@ export class RunLedger {
     } finally {
       closeSync(fd)
     }
-    renameSync(tmp, RunLedger.indexPath(this.dir))
+    // Another process may be reading the index at this moment, which blocks the rename on Windows.
+    replaceFileSync(tmp, RunLedger.indexPath(this.dir))
     try {
       const dfd = openSync(this.dir, "r")
       try {

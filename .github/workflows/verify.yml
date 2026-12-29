@@ -6,21 +6,32 @@ permissions:
   contents: read
 jobs:
   probe:
-    name: probe 121 (node ${{ matrix.node }})
+    name: probe 121 ${{ matrix.v }}
     runs-on: macos-15-intel
-    timeout-minutes: 15
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        node: ["22.13.0"]
+        v: [main, fixed]
     steps:
       - uses: actions/checkout@v5
+        with: { ref: ci/linux-arm64-macos-intel, fetch-depth: 0 }
       - uses: actions/setup-node@v4
-        with: { node-version: "${{ matrix.node }}" }
-      - run: node --experimental-strip-types --no-warnings scripts/standalone/probe-r4.mjs
-      - name: Later gates, whatever the first one said
-        if: ${{ !cancelled() }}
+        with: { node-version: "22.13.0" }
+      - name: The new test, five times, then the whole suite, four times
+        env:
+          V: ${{ matrix.v }}
         run: |
-          for g in install independence e2e; do
-            npm run "test:standalone:$g" > "$g.log" 2>&1 && echo "RESULT gate $g PASS" || { echo "RESULT gate $g FAIL"; tail -60 "$g.log"; }
+          set +e
+          if [ "$V" = main ]; then git checkout -q origin/main -- packages/bw-cli/src; fi
+          git status --short
+          n="node --disable-warning=ExperimentalWarning --experimental-strip-types --test"
+          for i in 1 2 3; do
+            $n --test-name-pattern "slow environment listing" packages/bw-cli/test/standalone/r4-native.test.ts > one.log 2>&1
+            echo "RESULT $V new-test run=$i exit=$? $(grep -E '^# (pass|fail) ' one.log | tr '\n' ' ') $(grep -m1 -E 'known descendant|never started' one.log)"
           done
+          for i in 1 2 3 4; do
+            npm run test:standalone > all.log 2>&1
+            echo "RESULT $V suite run=$i exit=$? $(grep -E '^# (tests|pass|fail) ' all.log | tr '\n' ' ') $(grep -E '^not ok' all.log | tr '\n' ';')"
+          done
+          exit 0

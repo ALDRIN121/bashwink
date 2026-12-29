@@ -16,17 +16,20 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with: { path: main }
+      - uses: actions/checkout@v5
+        with: { path: fixed, ref: test/setup-repair-terminal }
       - uses: actions/setup-node@v4
         with: { node-version: "${{ matrix.node }}" }
       - name: Build
         shell: bash
-        run: cd main && npm run build:standalone > build.log 2>&1 || (tail -20 build.log; exit 1)
+        run: for d in main fixed; do (cd $d && npm run build:standalone > build.log 2>&1 || (tail -20 build.log; exit 1)); done
       - name: Rounds
         shell: powershell
         run: |
-          $js = "$PWD\main\build\standalone\package\bin\bashwink.js"
-          $i = 0
-          foreach ($k in @("esc,ctrld,cancel", "ctrld,ctrld,ctrld,ctrld,ctrld", "esc,esc,esc,esc,esc,esc", "cancel,cancel,cancel,cancel,cancel", "ctrlc,ctrlc,ctrlc,ctrlc")) {
-            $i++; powershell -NoProfile -ExecutionPolicy Bypass -File main/scripts/standalone/probe-118b.ps1 -Js $js -Name "set$i" -Keys $k
+          foreach ($v in @("main", "fixed")) {
+            $js = "$PWD\$v\build\standalone\package\bin\bashwink.js"
+            foreach ($k in @("esc,ctrld,cancel", "esc,ctrld,esc,ctrld,cancel,esc,ctrlc,ctrld", "cancel,esc,ctrlc,cancel,ctrld")) {
+              powershell -NoProfile -ExecutionPolicy Bypass -File main/scripts/standalone/probe-118b.ps1 -Js $js -Name $v -Keys $k
+            }
           }
           exit 0

@@ -16,19 +16,17 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with: { path: main }
-      - uses: actions/checkout@v5
-        with: { path: alpha2, ref: v0.2.0-alpha.2 }
       - uses: actions/setup-node@v4
         with: { node-version: "${{ matrix.node }}" }
-      - name: Build both versions
+      - name: Build
         shell: bash
-        run: |
-          for d in main alpha2; do (cd $d && npm run build:standalone > build.log 2>&1 || (tail -20 build.log; exit 1)); done
-          ls main/build/standalone/package/bin alpha2/build/standalone/package/bin
-      - name: Walk the reported steps on both
+        run: cd main && npm run build:standalone > build.log 2>&1 || (tail -20 build.log; exit 1)
+      - name: Rounds
         shell: powershell
         run: |
-          foreach ($v in @("alpha2", "main")) { foreach ($k in @("typed-esc", "arrow-esc", "typed-ctrld")) {
-            powershell -NoProfile -ExecutionPolicy Bypass -File main/scripts/standalone/probe-118.ps1 -Js "$PWD\$v\build\standalone\package\bin\bashwink.js" -Version $v -Variant $k
-          } }
+          $js = "$PWD\main\build\standalone\package\bin\bashwink.js"
+          $i = 0
+          foreach ($k in @("esc,ctrld,cancel", "ctrld,ctrld,ctrld,ctrld,ctrld", "esc,esc,esc,esc,esc,esc", "cancel,cancel,cancel,cancel,cancel", "ctrlc,ctrlc,ctrlc,ctrlc")) {
+            $i++; powershell -NoProfile -ExecutionPolicy Bypass -File main/scripts/standalone/probe-118b.ps1 -Js $js -Name "set$i" -Keys $k
+          }
           exit 0

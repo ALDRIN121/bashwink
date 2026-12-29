@@ -28,6 +28,9 @@ const config: StandaloneConfig = {
   updatedAt: "2026-12-29T00:00:00.000Z",
 }
 
+// On Windows a bare `npm` finds the shell script beside `npm.cmd`, which Node cannot start.
+const NPM = process.platform === "win32" ? "npm.cmd" : "npm"
+
 const REAL_TEST = `import test from "node:test"
 import assert from "node:assert/strict"
 import { add } from "./src.mjs"
@@ -152,7 +155,7 @@ test("a lint or type check is reported as itself and never as a passing test", a
     const result = await scenario({
       files: { "package.json": pkg },
       ...(edit ? { edit } : {}),
-      commands: [["npm", "run", "lint"]],
+      commands: [[NPM, "run", "lint"]],
     })
     assertUnverified(result, /Lint or type checks passed; they do not show that any test ran/)
     assert.equal(result.proofPack?.checks[0]?.kind, "static")
@@ -193,7 +196,7 @@ test("a package script counts as a test only when its output shows one passing",
         "package.json": JSON.stringify({ scripts: { check: script, "test:unit": script } }),
       },
       edit: KEEP,
-      commands: [["npm", "run", "test:unit"]],
+      commands: [[NPM, "run", "test:unit"]],
     })
   const tested = await run("node --test x.test.mjs")
   assert.equal(tested.claimStatus, "verified")
@@ -206,8 +209,8 @@ test("a lint check that the user approved as the criterion still verifies", asyn
   const result = await scenario({
     files: { "package.json": JSON.stringify({ scripts: { lint: "node --version" } }) },
     edit: KEEP,
-    commands: [["npm", "run", "lint"]],
-    criterion: "npm run lint",
+    commands: [[NPM, "run", "lint"]],
+    criterion: `${NPM} run lint`,
   })
   assert.equal(result.proofPack?.criteria[0]?.status, "passed")
   assert.equal(result.claimStatus, "verified")

@@ -207,6 +207,8 @@ test(
       // Detached descendant that writes late, in each workload.
       // A: parent hangs, detached descendant owes a late write; A times
       // out at 400ms and A-side retirement must kill that descendant.
+      // The write is owed after 4s, not sooner: on a busy Intel Mac,
+      // retirement alone can take more than a second.
       // B (the sibling): a DIRECT write at +900ms -- after A's retirement
       // -- then exit 0. B's own effect must land (unaffected by A), while
       // B's descendant (if any) would be retired on B's normal exit, so
@@ -215,7 +217,7 @@ test(
         const inner =
           "setTimeout(()=>{require('node:fs').writeFileSync(" +
           JSON.stringify(file) +
-          ",'late')},1200)"
+          ",'late')},4000)"
         return (
           "const {spawn}=require('node:child_process');" +
           `spawn(process.execPath,['-e',${JSON.stringify(inner)}],{stdio:'ignore',detached:true});` +
@@ -234,7 +236,8 @@ test(
       // promise -- await it and require its OWN effect to land.
       const resultB = await runB
       assert.equal(resultB.exitCode, 0, `B should complete normally: ${resultB.output}`)
-      await new Promise((r) => setTimeout(r, 1400))
+      // Longer than the 4s that A's descendant would need for its write.
+      await new Promise((r) => setTimeout(r, 4600))
       assert.equal(existsSync(lateB), true, "sibling B never produced its own direct effect")
       // Liveness by signal, not exitCode alone (a zombie/exited child can
       // pin exitCode null until reaped in some runtimes).

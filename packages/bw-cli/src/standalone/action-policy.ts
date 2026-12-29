@@ -52,6 +52,8 @@ export interface PolicyContext {
   /** Command is hard-blocked by the destructive/privilege patterns (assessActionSafety). */
   readonly hardBlockedCommand?: boolean
   readonly hardBlockedReason?: string
+  /** The command reaches outside the workspace: no mode, rule or reviewer may decide for the user. */
+  readonly hostApprovalReason?: string
   /** Hard budget already exhausted (requests/elapsed/tokens at the run level). */
   readonly budgetExhausted?: boolean
   /** Approved plan scope: file targets outside it are out-of-plan. */
@@ -264,6 +266,10 @@ export function assessAction(action: PreparedAction, context: PolicyContext): As
     reasons.push(
       context.hardBlockedReason ?? "Command is hard-blocked by the destructive/privilege patterns",
     )
+    return { risk: "high", decision: "ask", level: "red", reasons, fingerprint }
+  }
+  if (isCommand && context.hostApprovalReason !== undefined && context.mode !== "ask") {
+    reasons.push(context.hostApprovalReason)
     return { risk: "high", decision: "ask", level: "red", reasons, fingerprint }
   }
 

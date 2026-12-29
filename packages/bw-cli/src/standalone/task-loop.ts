@@ -1574,6 +1574,7 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
     integrityFindings: readonly TestIntegrityFinding[],
     scopeAllows: boolean | undefined,
     scopeReason: string | undefined,
+    hostApprovalReason: string | undefined,
   ): Assessment => {
     const isEdit = tool === "edit_file"
     const action: PreparedAction = {
@@ -1595,6 +1596,7 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
       mode: permissionMode,
       ...(scopeAllows !== undefined ? { scopeAllows } : {}),
       ...(scopeReason !== undefined ? { scopeReason } : {}),
+      ...(hostApprovalReason !== undefined ? { hostApprovalReason } : {}),
       ...(integrityFindings.length > 0
         ? { testGuardBlocked: true, testGuardReason: formatTestGuardWarning(integrityFindings) }
         : {}),
@@ -1651,6 +1653,7 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
       fingerprint?: string
     }) => ApprovalRequest,
     integrityFindings: readonly TestIntegrityFinding[] = [],
+    hostApprovalReason?: string,
   ): Promise<{
     readonly approved: boolean
     readonly source: string
@@ -1661,14 +1664,16 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
     const baseSafety = assessActionSafety(tool, safetyTarget, safetyArgs)
     const testGuardWarning =
       integrityFindings.length > 0 ? formatTestGuardWarning(integrityFindings) : undefined
-    const safety = testGuardWarning
-      ? {
-          hardBlockedFromAuto: true,
-          autoSafeReadOnly: false,
-          allowAlways: false,
-          riskReason: testGuardWarning,
-        }
-      : baseSafety
+    const freshDecisionReason = testGuardWarning ?? baseSafety.riskReason ?? hostApprovalReason
+    const safety =
+      testGuardWarning !== undefined || hostApprovalReason !== undefined
+        ? {
+            hardBlockedFromAuto: true,
+            autoSafeReadOnly: false,
+            allowAlways: false,
+            ...(freshDecisionReason !== undefined ? { riskReason: freshDecisionReason } : {}),
+          }
+        : baseSafety
     const suggestion = suggestPermissionPattern(tool, safetyTarget, safetyArgs)
 
     // BW-094: runtime policy first. ScopeFence is already enforced by prepare* (hard deny
@@ -1683,6 +1688,7 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
       integrityFindings,
       undefined,
       undefined,
+      hostApprovalReason,
     )
     if (assessment.decision === "block") {
       // ask-mode edits/commands still surface as a prompt-free refusal with source "ask"
@@ -1783,6 +1789,7 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
       integrityFindings,
       undefined,
       undefined,
+      hostApprovalReason,
     )
     if (
       revalidated.fingerprint !== assessment.fingerprint ||
@@ -2807,6 +2814,8 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
               hostAccessWarning: hostWarning,
               ...meta,
             }),
+            [],
+            prep.prepared.hostApprovalReason,
           )
           if (auth.budgetStopped !== undefined) {
             recorder.recordTool("denied", ref, { input: call.input, note: auth.budgetStopped })
@@ -3355,6 +3364,10 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
                               "Guest program command (confined backend when wired).",
                             ...meta,
                           },
+                    [],
+                    "hostApprovalReason" in nestedPrepared
+                      ? nestedPrepared.hostApprovalReason
+                      : undefined,
                   )
                   return nestedAuth.approved
                 }

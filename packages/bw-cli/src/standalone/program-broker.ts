@@ -223,6 +223,13 @@ export class ProgramBroker {
     return typeof pc === "function" ? pc() : pc
   }
 
+  /** The live context plus what preparing this exact effect found out about it. */
+  private policyContextFor(effect: PreparedGuestEffect): PolicyContext {
+    const context = this.currentPolicyContext()
+    const reason = effect.kind === "command" ? effect.prepared.hostApprovalReason : undefined
+    return reason === undefined ? context : { ...context, hostApprovalReason: reason }
+  }
+
   /** Handle one guest request. Refusals are values, never exceptions. */
   async handle(request: BrokerRequest): Promise<BrokerResult> {
     const tool = request.tool
@@ -251,7 +258,7 @@ export class ProgramBroker {
 
     // --- 2. Assess the prepared effect. ---
     const action = this.actionFor(tool as GuestTool, prepared0.effect, input)
-    const assessment = assessAction(action, this.currentPolicyContext())
+    const assessment = assessAction(action, this.policyContextFor(prepared0.effect))
     if (assessment.decision === "block")
       return refuse(`policy block: ${assessment.reasons.join("; ")}`, "block")
 
@@ -278,7 +285,7 @@ export class ProgramBroker {
       if (!reprepared.ok) return refuse(reprepared.reason, assessment.decision)
       const reassessed = assessAction(
         this.actionFor(tool as GuestTool, reprepared.effect, input),
-        this.currentPolicyContext(),
+        this.policyContextFor(reprepared.effect),
       )
       if (reassessed.decision === "block")
         return refuse(`policy block after re-assessment: ${reassessed.reasons.join("; ")}`, "block")

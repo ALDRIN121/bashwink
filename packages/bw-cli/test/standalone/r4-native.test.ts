@@ -272,6 +272,44 @@ test(
   },
 )
 
+/** A folder with a `ps` that runs one shell line before the real one. */
+function slowPs(root: string, line: string): string {
+  const bin = path.join(root, "bin")
+  mkdirSync(bin)
+  writeFileSync(path.join(bin, "ps"), `#!/bin/sh\n${line}\nexec /bin/ps "$@"\n`, { mode: 0o755 })
+  return bin
+}
+
+test(
+  "R4-007: slow process listings do not block the event loop while a command runs",
+  { skip: !darwin || !isNodeRuntime },
+  async () => {
+    const scratch = createProbeScratch("bw-r4-007e-")
+    const pathBefore = process.env["PATH"]
+    try {
+      const evidence = await probeNativeBackend({ ...scratch, runtimePath: process.execPath })
+      assert.equal(evidence.enforced, true)
+      const backend = nativeCommandBackend(fixtureConfig, {
+        evidence,
+        policyPath: evidence.policyPath,
+        timeoutMs: 3000,
+      })
+      process.env["PATH"] = `${slowPs(scratch.root, "/bin/sleep 0.3")}:${pathBefore}`
+      let turns = 0
+      const counter = setInterval(() => turns++, 20)
+      const result = await runNode(backend, "setTimeout(()=>{},30000)", scratch.workDir)
+      clearInterval(counter)
+      assert.equal(result.timedOut, true, result.output)
+      // 3 s has room for 150 turns. Blocking listings of 0.3 s leave about 10.
+      assert.ok(turns >= 40, `the event loop turned only ${turns} times`)
+      disposeProbePolicy(evidence)
+    } finally {
+      process.env["PATH"] = pathBefore
+      scratch.dispose()
+    }
+  },
+)
+
 test(
   "R4-007: a slow environment listing does not keep a known descendant alive",
   { skip: !darwin || !isNodeRuntime },
@@ -287,13 +325,7 @@ test(
         timeoutMs: 800,
       })
       // Stand in for a busy Mac: the plain listing stays fast, the environment one takes 5 s.
-      const bin = path.join(scratch.root, "bin")
-      mkdirSync(bin)
-      writeFileSync(
-        path.join(bin, "ps"),
-        '#!/bin/sh\n[ "$1" = eww ] && /bin/sleep 5\nexec /bin/ps "$@"\n',
-        { mode: 0o755 },
-      )
+      const bin = slowPs(scratch.root, '[ "$1" = eww ] && /bin/sleep 5')
       const canonScratch = realpathSync(scratch.scratchDir)
       const up = path.join(canonScratch, "up.txt")
       const late = path.join(canonScratch, "late.txt")

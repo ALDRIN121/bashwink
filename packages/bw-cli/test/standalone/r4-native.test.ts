@@ -13,6 +13,7 @@ import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
@@ -266,6 +267,52 @@ test(
       disposeProbePolicy(evidence)
     } finally {
       sentinel.kill("SIGKILL")
+      scratch.dispose()
+    }
+  },
+)
+
+test(
+  "R4-007: a slow environment listing does not keep a known descendant alive",
+  { skip: !darwin || !isNodeRuntime },
+  async () => {
+    const scratch = createProbeScratch("bw-r4-007d-")
+    const pathBefore = process.env["PATH"]
+    try {
+      const evidence = await probeNativeBackend({ ...scratch, runtimePath: process.execPath })
+      assert.equal(evidence.enforced, true)
+      const backend = nativeCommandBackend(fixtureConfig, {
+        evidence,
+        policyPath: evidence.policyPath,
+        timeoutMs: 800,
+      })
+      // Stand in for a busy Mac: the plain listing stays fast, the environment one takes 5 s.
+      const bin = path.join(scratch.root, "bin")
+      mkdirSync(bin)
+      writeFileSync(
+        path.join(bin, "ps"),
+        '#!/bin/sh\n[ "$1" = eww ] && /bin/sleep 5\nexec /bin/ps "$@"\n',
+        { mode: 0o755 },
+      )
+      const canonScratch = realpathSync(scratch.scratchDir)
+      const up = path.join(canonScratch, "up.txt")
+      const late = path.join(canonScratch, "late.txt")
+      const write = (file: string) =>
+        `require('node:fs').writeFileSync(${JSON.stringify(file)},'x')`
+      const inner = `${write(up)};setTimeout(()=>{${write(late)}},3000)`
+      const script =
+        "const {spawn}=require('node:child_process');" +
+        `spawn(process.execPath,['-e',${JSON.stringify(inner)}],{stdio:'ignore',detached:true});` +
+        "setTimeout(()=>{},30000)"
+      process.env["PATH"] = `${bin}:${pathBefore}`
+      const result = await runNode(backend, script, scratch.workDir)
+      assert.equal(result.timedOut, true, result.output)
+      assert.equal(existsSync(up), true, "the descendant never started")
+      await new Promise((r) => setTimeout(r, 1000))
+      assert.equal(existsSync(late), false, "a known descendant acted during the slow listing")
+      disposeProbePolicy(evidence)
+    } finally {
+      process.env["PATH"] = pathBefore
       scratch.dispose()
     }
   },

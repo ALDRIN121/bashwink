@@ -741,7 +741,11 @@ async function executeSandboxed(
     failure = error
   }
   if (sampler !== undefined) clearInterval(sampler)
-  tracker?.sample()
+  // Stop what is already known to be ours before the environment listing. That listing can take
+  // a second on a busy Mac, and a detached descendant would keep working until it was done.
+  // reap() still stops and verifies everything.
+  const rows = tracker?.sample()
+  if (rows != null) tracker?.killSeen(rows)
   tracker?.sampleEnvironmentMarker()
   tracker?.reap()
   rmSync(runPolicyPath, { force: true })
@@ -894,11 +898,12 @@ class DescendantTracker {
     }
   }
 
-  sample(): void {
+  /** Adopt what is ours in a fresh listing, and return that listing. */
+  sample(): ProcessRow[] | null {
     const rows = listProcesses()
     if (rows === null) {
       this.enumerationFailed = true
-      return
+      return null
     }
     // Roots: ONLY pids whose argv carries THIS run's unique policy path
     // (the sandbox-exec launcher before/during exec — sandbox-exec execs
@@ -957,6 +962,24 @@ class DescendantTracker {
         if (!this.seenStarted.has(pid)) this.seenStarted.set(pid, row.started)
       }
     }
+    return rows
+  }
+
+  /** Kill every adopted pid that is still the same process in this listing. */
+  killSeen(rows: readonly ProcessRow[]): void {
+    const byPid = new Map(rows.map((r) => [r.pid, r] as const))
+    for (const pid of this.seen) {
+      if (pid === process.pid) continue
+      const row = byPid.get(pid)
+      if (row === undefined) continue // already exited
+      const started = this.seenStarted.get(pid)
+      if (started !== undefined && row.started !== started) continue // recycled pid; not ours
+      try {
+        process.kill(pid, "SIGKILL")
+      } catch {
+        /* raced exit */
+      }
+    }
   }
 
   /**
@@ -981,19 +1004,7 @@ class DescendantTracker {
       this.enumerationFailed = true
       return
     }
-    const byPid = new Map(current.map((r) => [r.pid, r] as const))
-    for (const pid of this.seen) {
-      if (pid === process.pid) continue
-      const row = byPid.get(pid)
-      if (row === undefined) continue // already exited
-      const started = this.seenStarted.get(pid)
-      if (started !== undefined && row.started !== started) continue // recycled pid; not ours
-      try {
-        process.kill(pid, "SIGKILL")
-      } catch {
-        /* raced exit */
-      }
-    }
+    this.killSeen(current)
     // Verify: no adopted pid (same start-time) may survive retirement.
     const after = listProcesses()
     if (after === null) {

@@ -2206,7 +2206,8 @@ function renderTaskOutcome(result: TaskResult, io: TerminalIO): void {
             ? "superseded"
             : check.status
       const name = truncatePlain(cleanTerminalLine(check.name), Math.max(24, cols - 32))
-      io.write(`  Check     ${name} — ${state}${details}\n`)
+      const note = check.kind === "static" ? " · not a test" : ""
+      io.write(`  Check     ${name} — ${state}${details}${note}\n`)
     }
   }
   if (result.diffPreviews && result.diffPreviews.length > 0) {

@@ -180,7 +180,8 @@ export interface TestIntegrityFinding {
 export interface ProofCheckRecord {
   readonly id: string
   readonly name: string
-  readonly kind: "test" | "command" | "criterion"
+  /** `static` is a lint or type check: its exit code is a result, but it never shows that a test ran. */
+  readonly kind: "test" | "static" | "command" | "criterion"
   readonly status: ProofCheckStatus
   readonly command?: string
   readonly cwd?: string
@@ -376,6 +377,8 @@ export interface CommandOutcomeRecord {
    * verification both treat this as non-affirmative.
    */
   readonly observedUnparsed?: boolean
+  /** Test files ran and exited 0, but none of them declared a test. Never test evidence. */
+  readonly noDeclaredTests?: boolean
   /** R01: executed case identities parsed from this command's output. */
   readonly observedCases?: readonly string[]
   /** R01: passing executed-case identities from this command's output. */

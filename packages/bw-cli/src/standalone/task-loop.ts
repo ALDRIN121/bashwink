@@ -37,8 +37,11 @@ import {
 import { captureWorkspaceTreeDigest } from "./workspace-digest.ts"
 import {
   isTestRunnerInvocation,
+  mayRunTests,
+  observedResultsAffirmPass,
   parseObservedTestOutput,
   parseObservedTestResults,
+  undeclaredFilePasses,
 } from "./test-results.ts"
 import { requestedTestFilesFromPrompt } from "./claim-evaluator.ts"
 import { contextTokenCap, fitContextToCap, initialTaskMessages } from "./task-context.ts"
@@ -3057,10 +3060,30 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
           const isTestRunner = isTestRunnerInvocation(prep.prepared.command, prep.prepared.args)
           // R01: parse the rich observation once; counts and case identities
           // come from the same complete-summary verdict (no adapter drift).
-          const richParsed = succeeded && isTestRunner ? parseObservedTestOutput(run.output) : null
+          const mayTest = !isTestRunner && mayRunTests(prep.prepared.command, prep.prepared.args)
+          const parsed =
+            succeeded && (isTestRunner || mayTest) ? parseObservedTestOutput(run.output) : null
+          const counted =
+            parsed !== null && parsed.complete ? parseObservedTestResults(run.output) : null
+          const fileRows =
+            parsed !== null && counted !== null
+              ? undeclaredFilePasses(parsed, (title) =>
+                  existsSync(path.resolve(prep.prepared.cwd, title)),
+                )
+              : 0
           const parsedResults =
-            richParsed !== null && richParsed.complete ? parseObservedTestResults(run.output) : null
-          const observedResults = parsedResults
+            counted === null ? null : { ...counted, passes: Math.max(0, counted.passes - fileRows) }
+          const noDeclaredTests =
+            fileRows > 0 &&
+            parsedResults !== null &&
+            parsedResults.passes + parsedResults.failures + parsedResults.skipped === 0
+          // A command that only may run tests is one when a pass is seen, and a plain command
+          // otherwise; its other output shapes say nothing about it.
+          const observedResults =
+            noDeclaredTests || (mayTest && !observedResultsAffirmPass(parsedResults))
+              ? null
+              : parsedResults
+          const richParsed = observedResults === null ? null : parsed
           const observedUnparsed = succeeded && isTestRunner && parsedResults === null
           const observedCases =
             richParsed !== null && richParsed.complete
@@ -3129,6 +3152,7 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
             ...(observedPassingCases !== undefined ? { observedPassingCases } : {}),
             ...(observedFailingCases !== undefined ? { observedFailingCases } : {}),
             ...(observedUnparsed ? { observedUnparsed: true } : {}),
+            ...(noDeclaredTests ? { noDeclaredTests: true } : {}),
             ...(beforeTree?.digest && beforeTree.digest === afterTree?.digest
               ? { treeDigest: beforeTree.digest }
               : {}),

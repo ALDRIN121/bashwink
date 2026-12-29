@@ -816,11 +816,14 @@ export async function runInteractiveComposer(opts: ComposerOptions): Promise<Com
     // 1. Slash command menu at start of single-line input before first whitespace
     if (beforeCursor.startsWith("/") && !/\s/.test(beforeCursor) && !buffer.includes("\n")) {
       const needle = beforeCursor.slice(1)
-      const matched = fuzzyFilter(
+      const fuzzy = fuzzyFilter(
         needle,
         SLASH_COMMANDS,
         (c) => `${c.name} ${c.aliases.join(" ")} ${c.description}`,
       )
+      // Enter runs the first match, so a command typed in full has to be that match.
+      const exact = SLASH_COMMANDS.find((c) => c.name === needle.toLowerCase())
+      const matched = exact ? [exact, ...fuzzy.filter((c) => c !== exact)] : fuzzy
       if (matched.length === 0) return undefined
       return {
         mode: "slash",
@@ -1250,6 +1253,8 @@ export async function runInteractiveComposer(opts: ComposerOptions): Promise<Com
         suspended = false
         turnAbort = undefined
         activity = undefined
+        // "Cancelling current task…" is over; left in place it hides the session footer.
+        statusMessage = ""
         if (!settled) {
           // Re-claim keyboard input: widgets opened during the turn (approvals, setup) nest
           // captures, and the composer must own the keys again once they close.

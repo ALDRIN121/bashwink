@@ -58,6 +58,7 @@ function fixture() {
     root,
     home,
     workspace,
+    env,
     key: path.join(home, ".ssh", "id_test"),
     prepare: (command: string, args: string[], cwd?: string) =>
       prepareRunCommand(boundary, { command, args, ...(cwd ? { cwd } : {}) }, env),
@@ -343,6 +344,15 @@ test("ordinary commands keep running without a new question", async () => {
   const f = fixture()
   try {
     symlinkSync(path.join(f.workspace, "README.md"), path.join(f.workspace, "about"))
+    if (process.platform === "win32") {
+      // Git's own tools may be missing from PATH. These are only looked up here, never started.
+      const bin = path.join(f.root, "bin")
+      mkdirSync(bin)
+      for (const name of ["cat", "echo", "git", "grep", "node", "npm"]) {
+        writeFileSync(path.join(bin, `${name}.exe`), "")
+      }
+      f.env.PATH = `${bin}${path.delimiter}${f.env.PATH}`
+    }
     for (const [command, args] of [
       ["cat", ["README.md"]],
       ["cat", ["about"]],

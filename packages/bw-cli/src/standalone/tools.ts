@@ -30,6 +30,7 @@ import {
 import path from "node:path"
 import { homedir } from "node:os"
 import { StringDecoder } from "node:string_decoder"
+import { inspectCommandPaths } from "./command-paths.ts"
 import {
   checkWorkspaceReadPath,
   checkWorkspaceWritePath,
@@ -37,9 +38,9 @@ import {
   physicalPath,
   sanitizeSecretText,
   scrubbedChildEnv,
-  toolPath,
   type BoundaryContext,
 } from "./security.ts"
+import { policyExecutable } from "./command-risk.ts"
 import type { StandaloneConfig, ToolDefinition } from "./types.ts"
 
 const MAX_LIST_ENTRIES = 200
@@ -1141,9 +1142,13 @@ export function applyPreparedEdit(
 export interface PreparedCommand {
   readonly command: string
   readonly resolvedExecutable: string
+  /** Bare name when it is the program that PATH gives for it; otherwise the full path. */
+  readonly policyExecutable?: string
   readonly args: readonly string[]
   readonly cwd: string
   readonly isWindowsCmdShim: boolean
+  /** Set when an argument reaches outside the workspace: only a fresh human decision may run it. */
+  readonly hostApprovalReason?: string
 }
 
 function isExecutableFile(filePath: string): {
@@ -1232,28 +1237,6 @@ function quoteCmdArg(arg: string): string {
   return `"${arg}"`
 }
 
-function extractCommandPathCandidates(arg: string, homeDir: string): string[] {
-  const rawCandidates = [arg]
-  if (arg.startsWith("--")) {
-    const eq = arg.indexOf("=")
-    if (eq > 0 && eq + 1 < arg.length) rawCandidates.push(arg.slice(eq + 1))
-  } else if (arg.startsWith("-") && arg.length > 2) {
-    rawCandidates.push(arg.slice(2))
-    rawCandidates.push(arg.slice(1))
-  }
-  const out: string[] = []
-  for (const cand of rawCandidates) {
-    if (cand === "~") {
-      out.push(homeDir)
-    } else if (cand.startsWith("~/") || cand.startsWith("~\\")) {
-      out.push(path.join(homeDir, cand.slice(2)))
-    } else if (cand.includes("/") || cand.includes("\\")) {
-      out.push(cand)
-    }
-  }
-  return out
-}
-
 export function prepareRunCommand(
   boundary: BoundaryContext,
   input: Record<string, unknown>,
@@ -1333,31 +1316,14 @@ export function prepareRunCommand(
   }
 
   const homeDir = env["HOME"] ?? env["USERPROFILE"] ?? homedir()
-  const scopeForbiddenRoots = boundary.scopePolicy?.forbiddenPaths ?? []
-  for (const arg of args) {
-    for (const expanded of extractCommandPathCandidates(arg, homeDir)) {
-      try {
-        const candidate = toolPath(cwdCheck.resolvedPath, expanded)
-        if (boundary.forbiddenReadRoots.some((root) => contains(root, candidate))) {
-          return {
-            ok: false,
-            reason: `Command argument '${arg}' targets protected configuration/credential path ${candidate}.`,
-          }
-        }
-        if (
-          boundary.forbiddenWriteRoots.some((root) => contains(root, candidate)) ||
-          scopeForbiddenRoots.some((root) => contains(root, candidate))
-        ) {
-          return {
-            ok: false,
-            reason: `ScopeFence: command argument '${arg}' targets forbidden path ${candidate}.`,
-          }
-        }
-      } catch {
-        // Non-path argument or unresolvable token; let executable handle it cleanly
-      }
-    }
-  }
+  const paths = inspectCommandPaths({
+    boundary,
+    cwd: cwdCheck.resolvedPath,
+    homeDir,
+    program: exeBase,
+    args,
+  })
+  if (!paths.ok) return { ok: false, reason: paths.reason }
 
   const found = resolveExecutable(command.trim(), env["PATH"] ?? "", cwdCheck.resolvedPath)
   if (!found.path) {
@@ -1427,9 +1393,21 @@ export function prepareRunCommand(
     prepared: {
       command: command.trim(),
       resolvedExecutable: canonicalExe,
+      policyExecutable: policyExecutable({
+        command: exeName,
+        canonical: canonicalExe,
+        onPath: resolveExecutable(path.basename(exeName), env["PATH"] ?? "", cwdCheck.resolvedPath)
+          .path,
+        workspace: boundary.workspace,
+        cwd: cwdCheck.resolvedPath,
+        args,
+      }),
       args,
       cwd: cwdCheck.resolvedPath,
       isWindowsCmdShim: found.isCmdShim,
+      ...(paths.hostApprovalReason === undefined
+        ? {}
+        : { hostApprovalReason: paths.hostApprovalReason }),
     },
   }
 }

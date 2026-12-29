@@ -14,7 +14,11 @@ import {
 } from "../../../bw-evidence/src/recorder.ts"
 import { validateContract, type TaskContract } from "../contract.ts"
 import { governVerification } from "./verification-governor.ts"
-import { observedResultsAffirmPass } from "./test-results.ts"
+import {
+  isStaticCheckInvocation,
+  observedResultsAffirmPass,
+  runsTestFileDirectly,
+} from "./test-results.ts"
 import {
   evaluateClaims,
   TEST_PASS_CLAIM_PATTERN,
@@ -136,7 +140,11 @@ export function tokenizeCommandLine(
   return { tokens, hasShellMeta }
 }
 
-function looksLikeVerificationCommand(cmd: CommandOutcomeRecord): boolean {
+/**
+ * A `test` is a runner that must show at least one executed pass. The same command shapes are
+ * parsed at execution (`isTestRunnerInvocation`), so exit 0 alone never reaches this as a pass.
+ */
+function runsTests(cmd: CommandOutcomeRecord): boolean {
   const exe = normalizeExeName(cmd.command)
   const a0 = (cmd.args[0] ?? "").toLowerCase()
   const a1 = (cmd.args[1] ?? "").toLowerCase()
@@ -146,19 +154,11 @@ function looksLikeVerificationCommand(cmd: CommandOutcomeRecord): boolean {
     exe === "jest" ||
     exe === "mocha" ||
     exe === "ava" ||
-    exe === "tap" ||
-    exe === "tsc" ||
-    exe === "oxlint" ||
-    exe === "eslint"
+    exe === "tap"
   ) {
     return true
   }
-  if (
-    exe === "node" &&
-    (cmd.args.includes("--test") || cmd.args.some((a) => /\.(?:test|spec)\.[cm]?[jt]s$/i.test(a)))
-  ) {
-    return true
-  }
+  if (exe === "node" && cmd.args.includes("--test")) return true
   if (
     (exe === "python" || exe === "python3") &&
     a0 === "-m" &&
@@ -167,15 +167,17 @@ function looksLikeVerificationCommand(cmd: CommandOutcomeRecord): boolean {
     return true
   }
   if (exe === "go" && a0 === "test") return true
-  if (exe === "cargo" && (a0 === "test" || a0 === "check" || a0 === "clippy")) return true
-  if (
+  if (exe === "cargo" && a0 === "test") return true
+  return (
     (exe === "npm" || exe === "pnpm" || exe === "yarn" || exe === "bun") &&
-    (a0 === "test" ||
-      (a0 === "run" && ["test", "lint", "check", "typecheck", "verify"].includes(a1)))
-  ) {
-    return true
-  }
-  return false
+    (a0 === "test" || (a0 === "run" && a1 === "test"))
+  )
+}
+
+function checkKind(cmd: CommandOutcomeRecord): "test" | "static" | "command" {
+  if (cmd.noDeclaredTests === true) return "command"
+  if (cmd.observedResults !== undefined || runsTests(cmd)) return "test"
+  return isStaticCheckInvocation(cmd.command, cmd.args) ? "static" : "command"
 }
 
 export function matchesCriterionCommand(
@@ -292,7 +294,7 @@ export function buildProofPack(input: BuildProofPackInput): ProofPackManifest {
 
   for (const [idx, cmd] of input.commands.entries()) {
     const cmdText = commandString(cmd)
-    const kind: ProofCheckRecord["kind"] = looksLikeVerificationCommand(cmd) ? "test" : "command"
+    const kind = checkKind(cmd)
     if (cmd.decision === "denied") {
       rawChecks.push({
         id: `cmd-${idx + 1}`,
@@ -410,6 +412,8 @@ export function buildProofPack(input: BuildProofPackInput): ProofPackManifest {
   )
 
   const criteria: CriterionOutcomeRecord[] = []
+  /** What kinds of check passed as the exact command that an approved criterion names. */
+  const passedForCriterion = new Set<ProofCheckRecord["kind"]>()
   if (input.contract) {
     for (const c of input.contract.criteria) {
       if (c.status === "dropped") {
@@ -480,6 +484,7 @@ export function buildProofPack(input: BuildProofPackInput): ProofPackManifest {
         TREE_DIGEST_PATTERN.test(input.finalTreeDigest) &&
         lastEntry.chk.treeDigest === input.finalTreeDigest
       ) {
+        passedForCriterion.add(lastEntry.chk.kind)
         criteria.push({
           id: c.id,
           statement: c.statement,
@@ -527,10 +532,39 @@ export function buildProofPack(input: BuildProofPackInput): ProofPackManifest {
   if (freshPassingChecks.length === 0 && !unresolvedFailedChecks.length && !hasManualPass) {
     unverifiedReasons.push("No successful verification command was observed on the final state.")
   }
-  if (input.changedFiles.length > 0 && freshPassingTests.length === 0 && !hasManualPass) {
+  const noTestPassed = freshPassingTests.length === 0 && !hasManualPass
+  // A lint or type check counts as the evidence only where the user approved it as the criterion.
+  if (input.changedFiles.length > 0 && noTestPassed && !passedForCriterion.has("static")) {
     unverifiedReasons.push(
       "No recognized test or verification suite passed on the final state; review other checks manually.",
     )
+  }
+  if (
+    input.changedFiles.length === 0 &&
+    freshPassingChecks.length > 0 &&
+    noTestPassed &&
+    passedForCriterion.size === 0
+  ) {
+    unverifiedReasons.push(
+      "Commands succeeded, but none of them was a test or an approved criterion, so nothing was verified.",
+    )
+  }
+  if (noTestPassed && unverifiedReasons.length > 0) {
+    if (freshPassingChecks.some((c) => c.kind === "static")) {
+      unverifiedReasons.push("Lint or type checks passed; they do not show that any test ran.")
+    }
+    if (
+      input.commands.some(
+        (cmd) =>
+          cmd.exitCode === 0 &&
+          cmd.observedResults === undefined &&
+          (cmd.noDeclaredTests === true || runsTestFileDirectly(cmd.command, cmd.args)),
+      )
+    ) {
+      unverifiedReasons.push(
+        "A test file exited 0 without reporting a test, so it is not counted as a passing test.",
+      )
+    }
   }
   if (!evidenceChainOk) {
     unverifiedReasons.push(`Evidence chain check failed (${evVerify.ok ? "" : evVerify.reason}).`)
@@ -994,6 +1028,14 @@ export function verifyProofPack(manifest: ProofPackManifest): {
     }
   }
   if (manifest.verified || manifest.claimStatus === "verified") {
+    // A plain command that exited 0 verifies nothing by itself. Proofs sealed before lint and type
+    // checks had their own kind name them `test` and are read as they were sealed.
+    if (
+      !manifest.criteria.some((c) => c.status === "passed") &&
+      !manifest.checks.some((c) => c.kind === "test" && c.status === "passed" && !c.stale)
+    ) {
+      issues.push("ProofPack claims verified=true without a passed test or criterion.")
+    }
     for (const issue of validateClaimEvaluations(
       manifest.claimEvaluations ?? [],
       manifest.checks,
@@ -1167,7 +1209,8 @@ export function renderProofSummary(result: TaskResult): string {
     for (const check of pack.checks) {
       const code =
         check.exitCode !== undefined && check.exitCode !== null ? ` (exit ${check.exitCode})` : ""
-      lines.push(`  Check [${check.status}] ${check.name}${code}`)
+      const note = check.kind === "static" ? " — lint/type check, not a test" : ""
+      lines.push(`  Check [${check.status}] ${check.name}${code}${note}`)
     }
   } else {
     lines.push("  Check [not_run] no verification commands executed")

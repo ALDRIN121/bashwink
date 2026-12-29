@@ -23,7 +23,8 @@ export interface ObservedTestResults {
 }
 
 export type ObservedTestOutcome = "pass" | "fail" | "skip" | "todo"
-export type ObservedTestReporter = "tap" | "spec" | "jest" | "vitest" | "pytest" | "bun" | "unknown"
+export type ObservedTestReporter =
+  "tap" | "spec" | "jest" | "vitest" | "pytest" | "unittest" | "bun" | "unknown"
 
 export interface ObservedTestCase {
   readonly id: string
@@ -418,6 +419,31 @@ export function parseObservedTestOutput(output: string): ObservedTestOutput | nu
     }
   }
 
+  // unittest summary: "Ran 3 tests in 0.001s" then "OK (skipped=1)" or "FAILED (failures=1)".
+  const unittestRan = lastMatchGroup(clean, /^Ran (\d+) tests? in [\d.]+s\s*$/gm, 1)
+  const unittestEnd = [...clean.matchAll(/^(OK|FAILED|NO TESTS RAN)(?: \((.*)\))?\s*$/gm)].at(-1)
+  if (unittestRan !== undefined && unittestEnd !== undefined) {
+    const count = (label: string): number =>
+      Number(new RegExp(`(?:^|, )${label}=(\\d+)`).exec(unittestEnd[2] ?? "")?.[1] ?? 0)
+    const skipped = count("skipped") + count("expected failures")
+    const failures =
+      unittestEnd[1] === "FAILED"
+        ? Math.max(1, count("failures") + count("errors") + count("unexpected successes"))
+        : 0
+    return {
+      runner: "unittest",
+      reporter: "unittest",
+      complete: true,
+      passes: Math.max(0, unittestRan - failures - skipped),
+      failures,
+      skipped,
+      todo: 0,
+      cancelled: 0,
+      cases: [],
+      reason: "unittest summary reports totals only; cases are not bound",
+    }
+  }
+
   // Pytest summary: "=== 2 passed in 0.10s ===" / "1 failed, 2 passed".
   const pytestPass = lastMatchGroup(clean, /(\d+)\s+passed\b/gis, 1)
   const pytestFail = lastMatchGroup(clean, /(\d+)\s+failed\b/gis, 1)
@@ -482,13 +508,67 @@ export function observedResultsAffirmPass(results: ObservedTestResults | null): 
   return results !== null && results.passes > 0 && results.failures === 0
 }
 
-/** True when the invocation is a recognized test runner whose output we parse. */
-export function isTestRunnerInvocation(command: string, args: readonly string[]): boolean {
-  const base = command
+function programName(command: string): string {
+  return command
     .split(/[\\/]/)
     .pop()!
     .toLowerCase()
     .replace(/\.(?:exe|cmd|bat)$/i, "")
+}
+
+function packageScript(command: string, args: readonly string[]): string | undefined {
+  if (!["npm", "pnpm", "yarn", "bun"].includes(programName(command))) return undefined
+  return args[0] === "run" ? args[1] : undefined
+}
+
+/** `node x.test.js`: runs the file's tests if it declares any, and exits 0 if it does not. */
+export function runsTestFileDirectly(command: string, args: readonly string[]): boolean {
+  return (
+    programName(command) === "node" &&
+    !args.includes("--test") &&
+    args.some((arg) => /\.(?:test|spec)\.[cm]?[jt]s$/i.test(arg))
+  )
+}
+
+/**
+ * Commands that may run tests but often do something else. They count as a test only when their
+ * output shows one passing; without that they are judged as the plain command they are.
+ */
+export function mayRunTests(command: string, args: readonly string[]): boolean {
+  const script = packageScript(command, args)
+  return (
+    runsTestFileDirectly(command, args) ||
+    (script !== undefined && /^(?:check|verify|test:[\w:.-]+)$/.test(script))
+  )
+}
+
+/** Lint and type checks. Their exit code is their result, but no test ran. */
+export function isStaticCheckInvocation(command: string, args: readonly string[]): boolean {
+  const base = programName(command)
+  if (base === "tsc" || base === "oxlint" || base === "eslint") return true
+  if (base === "cargo") return args[0] === "check" || args[0] === "clippy"
+  return /^(?:lint|check|typecheck|verify)$/.test(packageScript(command, args) ?? "")
+}
+
+/**
+ * `node --test` reports a file that declares no test as one passing test named after the file, so
+ * an empty file "passes". Returns how many of the passes are such rows.
+ */
+export function undeclaredFilePasses(
+  parsed: ObservedTestOutput,
+  isFile: (title: string) => boolean,
+): number {
+  if (parsed.runner !== "node-test") return 0
+  return parsed.cases.filter((c) => {
+    // `<top-level title>#<number>:<title>`; a file row carries the same title twice.
+    const [, top, title] = /^(.*)#\d+:(.*)$/.exec(c.id) ?? []
+    return c.outcome === "pass" && title !== undefined && title === top && isFile(title)
+  }).length
+}
+
+/** True when the invocation is a recognized test runner whose output we parse. */
+export function isTestRunnerInvocation(command: string, args: readonly string[]): boolean {
+  const base = programName(command)
   if (base === "node" || base === "bun" || base === "deno") {
     return args.includes("--test") || args.includes("test")
   }
@@ -497,7 +577,9 @@ export function isTestRunnerInvocation(command: string, args: readonly string[])
   }
   if (base === "npx") return args.some((a) => /^(jest|vitest|mocha|ava|tap)$/.test(a))
   if (["jest", "vitest", "mocha", "ava", "tap", "pytest", "py.test"].includes(base)) return true
-  if (base === "python" || base === "python3") return args.includes("-m") && args.includes("pytest")
+  if (base === "python" || base === "python3") {
+    return args.includes("-m") && (args.includes("pytest") || args.includes("unittest"))
+  }
   if (base === "go") return args[0] === "test"
   if (base === "cargo") return args[0] === "test"
   if (base === "mvn" || base === "gradle") return args.some((a) => a === "test")

@@ -1167,6 +1167,12 @@ export function applyPreparedEdit(
 export interface PreparedCommand {
   readonly command: string
   readonly resolvedExecutable: string
+  /**
+   * The path that found the program, when that is a link to `resolvedExecutable`. The process gets
+   * it as its own name: rustup, Volta and BusyBox pick what to be from it, and Python finds its
+   * virtual environment beside it. What runs is still the resolved file that was approved.
+   */
+  readonly invokedAs?: string
   /** Bare name when it is the program that PATH gives for it; otherwise the full path. */
   readonly policyExecutable?: string
   readonly args: readonly string[]
@@ -1418,6 +1424,7 @@ export function prepareRunCommand(
     prepared: {
       command: command.trim(),
       resolvedExecutable: canonicalExe,
+      ...(path.resolve(found.path) === canonicalExe ? {} : { invokedAs: path.resolve(found.path) }),
       policyExecutable: policyExecutable({
         command: exeName,
         canonical: canonicalExe,
@@ -1462,6 +1469,27 @@ function killProcessTree(pid: number): void {
   }
 }
 
+/**
+ * The path to start: the approved real file, with one exception. The `python` that macOS installers
+ * and Homebrew provide is a small launcher that finds its virtual environment from the path it was
+ * started by, not from `argv0`, so there the link itself is started. That happens only when the link
+ * sits in a virtual environment and still leads to the approved file; otherwise the real file runs.
+ */
+export function programToStart(
+  prepared: PreparedCommand,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  const link = prepared.invokedAs
+  if (platform !== "darwin" || link === undefined) return prepared.resolvedExecutable
+  try {
+    const inVirtualEnvironment = existsSync(path.join(path.dirname(link), "..", "pyvenv.cfg"))
+    if (inVirtualEnvironment && physicalPath(link) === prepared.resolvedExecutable) return link
+  } catch {
+    // The link is gone. The approved file is still the one to run.
+  }
+  return prepared.resolvedExecutable
+}
+
 export async function executePreparedCommand(
   prepared: PreparedCommand,
   config: StandaloneConfig,
@@ -1487,7 +1515,7 @@ export async function executePreparedCommand(
   const env = scrubbedChildEnv(options.baseEnv ?? process.env, config)
   const spawnTarget = prepared.isWindowsCmdShim
     ? process.env["ComSpec"] || "cmd.exe"
-    : prepared.resolvedExecutable
+    : programToStart(prepared)
   const spawnArgs = prepared.isWindowsCmdShim
     ? [
         "/d",
@@ -1505,6 +1533,9 @@ export async function executePreparedCommand(
       detached: process.platform !== "win32",
       stdio: ["ignore", "pipe", "pipe"],
       windowsVerbatimArguments: prepared.isWindowsCmdShim,
+      ...(prepared.invokedAs === undefined || prepared.isWindowsCmdShim
+        ? {}
+        : { argv0: prepared.invokedAs }),
     })
 
     if (child.pid !== undefined) options.onPid?.(child.pid)

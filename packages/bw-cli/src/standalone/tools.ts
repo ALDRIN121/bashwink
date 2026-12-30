@@ -1142,6 +1142,12 @@ export function applyPreparedEdit(
 export interface PreparedCommand {
   readonly command: string
   readonly resolvedExecutable: string
+  /**
+   * The path that found the program, when that is a link to `resolvedExecutable`. The process gets
+   * it as its own name: rustup, Volta and BusyBox pick what to be from it, and Python finds its
+   * virtual environment beside it. What runs is still the resolved file that was approved.
+   */
+  readonly invokedAs?: string
   /** Bare name when it is the program that PATH gives for it; otherwise the full path. */
   readonly policyExecutable?: string
   readonly args: readonly string[]
@@ -1393,6 +1399,7 @@ export function prepareRunCommand(
     prepared: {
       command: command.trim(),
       resolvedExecutable: canonicalExe,
+      ...(path.resolve(found.path) === canonicalExe ? {} : { invokedAs: path.resolve(found.path) }),
       policyExecutable: policyExecutable({
         command: exeName,
         canonical: canonicalExe,
@@ -1480,6 +1487,9 @@ export async function executePreparedCommand(
       detached: process.platform !== "win32",
       stdio: ["ignore", "pipe", "pipe"],
       windowsVerbatimArguments: prepared.isWindowsCmdShim,
+      ...(prepared.invokedAs === undefined || prepared.isWindowsCmdShim
+        ? {}
+        : { argv0: prepared.invokedAs }),
     })
 
     if (child.pid !== undefined) options.onPid?.(child.pid)

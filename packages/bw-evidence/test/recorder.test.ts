@@ -545,6 +545,34 @@ describe("regressions — independent Phase 0 review F-08: degradation must be v
     writeFileSync(file, lines[0] + "\n")
     expect(verify(file).ok).toBe(true)
   })
+
+  test("the recorder that wrote the tail notices when it is cut off", () => {
+    const recorder = new EvidenceRecorder({ directory: dir, now: fixed })
+    for (let i = 0; i < 5; i += 1) recorder.recordTool("before", call, { input: { i } })
+    const file = path.join(dir, "evidence.jsonl")
+    const cut = readFileSync(file, "utf8").split("\n").slice(0, 2).join("\n") + "\n"
+    writeFileSync(file, cut)
+    expect(() => recorder.recordTool("after", call, { status: "completed" })).toThrow(/cut short/)
+    expect(recorder.health.ok).toBe(false)
+    // It stays refused, and nothing is added to what is left.
+    expect(() => recorder.recordTool("after", call, { status: "completed" })).toThrow(/cut short/)
+    expect(readFileSync(file, "utf8")).toBe(cut)
+  })
+
+  test("an edit anywhere in the earlier log is still noticed before each append", () => {
+    const file = path.join(dir, "evidence.jsonl")
+    const other = new EvidenceRecorder({ directory: dir, now: fixed })
+    const recorder = new EvidenceRecorder({ directory: dir, now: fixed })
+    // Cover every way the known length moves on: own appends and those of another recorder.
+    recorder.recordTool("before", call, { input: { text: "é first" } })
+    other.recordTool("before", call, { input: { text: "second" } })
+    recorder.recordTool("before", call, { input: { text: "third" } })
+    recorder.recordTool("before", call, { input: { text: "fourth" } })
+    expect(verify(file).ok).toBe(true)
+    writeFileSync(file, readFileSync(file, "utf8").replace("first", "FIRST"))
+    expect(() => recorder.recordTool("before", call, { input: {} })).toThrow(/modified in-place/)
+    expect(() => other.recordTool("before", call, { input: {} })).toThrow(/prefix was altered/)
+  })
 })
 
 describe("defaults", () => {

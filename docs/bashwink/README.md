@@ -30,7 +30,7 @@ The [task register](BASHWINK_TASKS_90.csv) is authoritative for IDs, dependencie
 | Combined reading | `BASHWINK_V2_INTEGRATED_PLAN.md` | Consolidated context; do not treat as a separate task register |
 | Agent operation | `AGENT_WORKFLOW.md`, `BASHWINK_MASTER_AGENT_PROMPT.md`, root `AGENTS.md` | Safe agent execution rules |
 | Human contribution | root `CONTRIBUTING.md`, `.github/PULL_REQUEST_TEMPLATE.md` | Claim an issue, local gates, PR evidence requirements |
-| Progress | `IMPLEMENTATION_STATUS.md`, `TEST_EVIDENCE.md`, `NEXT_STEPS.md` | Current state, reproducible test evidence, next eligible tasks |
+| Progress | [`CURRENT_STATUS.md`](CURRENT_STATUS.md) for where things stand now; `IMPLEMENTATION_STATUS.md`, `TEST_EVIDENCE.md`, `NEXT_STEPS.md` | Current state, reproducible test evidence, next eligible tasks |
 | Execution foundation | `BW-018_IMPLEMENTATION_REPORT.md`, `BW-030_EXECUTION_BACKEND_DESIGN.md` | Local execution controls, lifecycle, and gaps |
 | Handoff audit | `CURRENT_STATE_REVIEW.md`, `INTERNAL_ALPHA_READINESS.md`, `CI_BASELINE_RECONCILIATION.md`, `BW-031_IMPLEMENTATION_PLAN.md` | Verified baseline, release decision and reviewed isolation plan |
 | Deliverable copies | `reports/` | Historical Word copies and research report. Use the Markdown roadmap for current planning. |

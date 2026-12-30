@@ -72,7 +72,7 @@ before you open a PR:
 ```bash
 npm run test:standalone               # unit, provider, scope, cost-cap, real-PTY widget tests
 npm run test:standalone:install       # tarball build, audit, space-prefix, upgrade, corrupt tarball, uninstall
-npm run test:standalone:e2e           # 12 adversarial real-PTY scenarios (POSIX; Windows delegates to ConPTY)
+npm run test:standalone:e2e           # 14 adversarial real-PTY scenarios (POSIX; Windows delegates to ConPTY)
 npm run test:standalone:independence  # clean clone with no vendor/, node_modules/, build/, Bun, OpenCode
 ```
 
@@ -160,7 +160,7 @@ PRs with other changes.
 
 | Job | What it proves |
 | --- | --- |
-| `standalone` | The product gate — ubuntu, macos-15, **windows-latest** × Node `22.13.0` and `22`: unit/loop, install lifecycle, physical independence, PTY e2e (POSIX blocking, **Windows ConPTY informational** — it has never been qualified on a live Windows host) |
+| `standalone` | The product gate — ubuntu, macos-15, **windows-latest** × Node `22.13.0` and `22`: unit/loop, install lifecycle, physical independence, PTY e2e (POSIX blocking, **Windows ConPTY informational** — it passed by hand on one Windows 11 host, see [#140](https://github.com/ALDRIN121/bashwink/issues/140)) |
 | `lint` | `oxlint --deny-warnings` plus a committed negative-control fixture proving the gate can actually fail |
 | `docs integrity` | `verify_bashwink_docs.py`, register consistency, release-gate controls |
 | `evidence`, `cli` | Workspace unit/typecheck under the pinned Bun, SIGKILL/resume fixture, contract lifecycle, runtime health |

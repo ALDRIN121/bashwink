@@ -1,5 +1,7 @@
 # Supported platforms: 0.1.0-alpha.1 standard package (candidate `npm-rc2`)
 
+**Older build.** For the current standalone CLI see [CURRENT_STATUS.md](CURRENT_STATUS.md#platforms).
+
 Verdicts: PASS, FAIL, BLOCKED (needs something the owner must provide), NOT_RUN. Nothing is inferred from a different
 platform. **No physical Windows 11 desktop, Linux desktop, macOS Intel or Windows ARM64 machine has been used.** Results come
 from the developer's Mac (not a clean machine) and from GitHub-hosted cloud runners (clean images, but not desktops).

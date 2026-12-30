@@ -5,7 +5,7 @@
   "private": true,
   "type": "module",
   "packageManager": "bun@1.4.4",
-  "description": "Bashwink \u2014 an evidence-first coding agent built on a pinned OpenCode foundation.",
+  "description": "Bashwink \u2014 an evidence-first coding agent that runs on Node.js alone.",
   "license": "MIT",
   "workspaces": {
     "packages": [

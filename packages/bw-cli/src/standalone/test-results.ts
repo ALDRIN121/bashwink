@@ -24,7 +24,17 @@ export interface ObservedTestResults {
 
 export type ObservedTestOutcome = "pass" | "fail" | "skip" | "todo"
 export type ObservedTestReporter =
-  "tap" | "spec" | "jest" | "vitest" | "pytest" | "unittest" | "bun" | "unknown"
+  | "tap"
+  | "spec"
+  | "jest"
+  | "vitest"
+  | "pytest"
+  | "unittest"
+  | "bun"
+  | "go"
+  | "cargo"
+  | "mocha"
+  | "unknown"
 
 export interface ObservedTestCase {
   readonly id: string
@@ -257,6 +267,132 @@ function walkSpecCases(clean: string): SpecCases {
 }
 
 /**
+ * `cargo test` prints one `test result:` line per target: the unit tests, each integration test
+ * file and the doc tests. All of them count; the last alone is often "0 passed" for doc tests.
+ */
+function parseCargo(clean: string): ObservedTestOutput | undefined {
+  const cases: ObservedTestCase[] = []
+  let block = 0
+  let results = 0
+  let passes = 0
+  let failures = 0
+  let ignored = 0
+  for (const line of clean.split("\n")) {
+    if (/^running \d+ tests?$/.test(line)) block += 1
+    const row = /^test (.+?)(?: - should panic)? \.\.\. (ok|FAILED|ignored)\b/.exec(line)
+    if (row !== null) {
+      cases.push({
+        id: `target ${block}#${row[1]}`,
+        outcome: row[2] === "ok" ? "pass" : row[2] === "FAILED" ? "fail" : "skip",
+      })
+      continue
+    }
+    const result =
+      /^test result: (?:ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored; \d+ measured; \d+ filtered out/.exec(
+        line,
+      )
+    if (result === null) continue
+    results += 1
+    passes += Number(result[1])
+    failures += Number(result[2])
+    ignored += Number(result[3])
+  }
+  if (results === 0) return undefined
+  return countedOutput("cargo", { passes, failures, skipped: ignored }, cases)
+}
+
+/**
+ * `go test` prints one line per package. With `-v` it also names every test, and those are counted.
+ * Without it Go gives no counts, so each `ok` package counts as one pass. Go marks a package in
+ * which no test ran with "[no tests to run]", but not one whose tests all called `t.Skip`.
+ */
+function parseGo(clean: string): ObservedTestOutput | undefined {
+  const cases: ObservedTestCase[] = []
+  let open: { readonly name: string; readonly outcome: ObservedTestOutcome }[] = []
+  let packages = 0
+  let okPackages = 0
+  let failedPackages = 0
+  let named = false
+  for (const line of clean.split("\n")) {
+    const row = /^\s*--- (PASS|FAIL|SKIP): (\S+) \(\d+\.\d+s\)$/.exec(line)
+    if (row !== null) {
+      named = true
+      const outcome = row[1] === "PASS" ? "pass" : row[1] === "FAIL" ? "fail" : "skip"
+      open.push({ name: row[2]!, outcome })
+      continue
+    }
+    const pkg = /^(ok|FAIL)\s+(\S+)\s+(?:\d+\.\d+s|\(cached\)|\[[^\]]+\])(.*)$/.exec(line)
+    if (pkg === null) continue
+    packages += 1
+    if (pkg[1] === "FAIL") failedPackages += 1
+    else if (!/\[no tests to run\]/.test(pkg[3]!)) okPackages += 1
+    // A test with subtests passes when all of them were skipped, so only the innermost count.
+    for (const test of open) {
+      if (open.some((other) => other.name.startsWith(`${test.name}/`))) continue
+      cases.push({ id: `${pkg[2]}#${test.name}`, outcome: test.outcome })
+    }
+    open = []
+  }
+  if (packages === 0) return undefined
+  const count = (outcome: ObservedTestOutcome) => cases.filter((c) => c.outcome === outcome).length
+  return named
+    ? countedOutput(
+        "go",
+        {
+          passes: count("pass"),
+          failures: Math.max(count("fail"), failedPackages),
+          skipped: count("skip"),
+        },
+        cases,
+      )
+    : countedOutput("go", { passes: okPackages, failures: failedPackages, skipped: 0 }, [])
+}
+
+/** Mocha's closing lines: "3 passing (12ms)", then "1 pending" and "2 failing" when there are any. */
+function parseMocha(clean: string): ObservedTestOutput | undefined {
+  const sum = (pattern: RegExp): number | undefined => {
+    const found = [...clean.matchAll(pattern)].map((match) => Number(match[1]))
+    return found.length === 0 ? undefined : found.reduce((total, n) => total + n, 0)
+  }
+  const passes = sum(/^ *(\d+) passing \(\d+(?:ms|s|m|h|d)\)$/gm)
+  if (passes === undefined) return undefined
+  return countedOutput(
+    "mocha",
+    {
+      passes,
+      failures: sum(/^ *(\d+) failing$/gm) ?? 0,
+      skipped: sum(/^ *(\d+) pending$/gm) ?? 0,
+    },
+    [],
+  )
+}
+
+/** A complete summary. Case names are kept only when they add up to it and are all different. */
+function countedOutput(
+  reporter: "cargo" | "go" | "mocha",
+  totals: ObservedTestResults,
+  cases: readonly ObservedTestCase[],
+): ObservedTestOutput {
+  const count = (outcome: ObservedTestOutcome) => cases.filter((c) => c.outcome === outcome).length
+  const bound =
+    cases.length > 0 &&
+    new Set(cases.map((c) => c.id)).size === cases.length &&
+    count("pass") === totals.passes &&
+    count("fail") === totals.failures &&
+    count("skip") === totals.skipped
+  return {
+    runner: reporter === "mocha" ? "mocha" : `${reporter}-test`,
+    reporter,
+    complete: true,
+    ...totals,
+    todo: 0,
+    cancelled: 0,
+    cases: bound ? cases : [],
+    ...(bound ? {} : { reason: "The summary reports totals only; cases are not bound" }),
+  }
+}
+
+/**
  * Rich parse: reporter, completeness, observed totals, case identities and a
  * reason. `null` means no recognized summary vocabulary was present.
  */
@@ -365,6 +501,10 @@ export function parseObservedTestOutput(output: string): ObservedTestOutput | nu
     }
   }
 
+  // Before Jest and pytest, whose patterns also fit "N passed".
+  const compiled = parseCargo(clean) ?? parseGo(clean)
+  if (compiled !== undefined) return compiled
+
   // Jest summary: "Tests:  1 skipped, 3 passed, 4 total".
   const jestLines = clean.match(/Tests?:[^\n]*/g)
   if (jestLines !== null) {
@@ -418,6 +558,9 @@ export function parseObservedTestOutput(output: string): ObservedTestOutput | nu
       }
     }
   }
+
+  const mocha = parseMocha(clean)
+  if (mocha !== undefined) return mocha
 
   // unittest summary: "Ran 3 tests in 0.001s" then "OK (skipped=1)" or "FAILED (failures=1)".
   const unittestRan = lastMatchGroup(clean, /^Ran (\d+) tests? in [\d.]+s\s*$/gm, 1)

@@ -65,6 +65,11 @@ function checkAffirmsTestPass(check: ProofCheckRecord): boolean {
   return true
 }
 
+/** The check can speak for a general claim: it names what passed, or its runner never does. */
+function supportsUnscopedClaim(check: ProofCheckRecord): boolean {
+  return (check.observedPassingCases?.length ?? 0) > 0 || check.observedTotalsOnly === true
+}
+
 /** Files a passing check actually exercised, from sealed argv (pre-R01: none). */
 function checkCoveredTestFiles(check: ProofCheckRecord): ReadonlySet<string> {
   const argv = check.observedArgv
@@ -130,12 +135,13 @@ export function evaluateClaims(input: ClaimEvaluationInput): ClaimEvaluationResu
 
   // Suite scope: satisfied only when every frozen file/case is covered.
   // With no frozen scope, a suite claim needs at least one affirming check
-  // AND at least one sealed case identity (pre-R01 records without cases
-  // keep the historical counts-only path for non-suite scopes below).
+  // that names a passing case, or whose runner only ever reports totals.
+  // A runner that does name its cases, but whose names could not be bound,
+  // stays insufficient.
   const hasFrozenScope = requested.length > 0 || requiredCases.length > 0
   const scopeSatisfied = hasFrozenScope
     ? missingFiles.length === 0 && missingCases.length === 0 && affirming.length > 0
-    : affirming.some((c) => (c.observedPassingCases?.length ?? 0) > 0)
+    : affirming.some(supportsUnscopedClaim)
 
   const supportingIds = affirming.map((check) => check.id)
   const coveredCaseList = [...coveredCases].sort()
@@ -177,8 +183,8 @@ export function evaluateClaims(input: ClaimEvaluationInput): ClaimEvaluationResu
   }
 
   // No frozen scope: the claim is narrowed to what was observed. It can be
-  // satisfied only by affirming checks with sealed case identities; a
-  // counts-only or caseless record cannot certify an unscoped suite claim.
+  // satisfied only by affirming checks with sealed case identities, or with
+  // the totals of a runner that has no case identities to seal.
   const satisfied = scopeSatisfied
   evaluations.push({
     id: "tests-claim",
@@ -262,7 +268,7 @@ export function validateClaimEvaluations(
       // Legacy seals (pre-R01) without case identities cannot be
       // re-certified as suite claims under the new rules.
       const legacy = affirming.every((c) => c.observedPassingCases === undefined)
-      if (!legacy) {
+      if (!legacy && !affirming.some(supportsUnscopedClaim)) {
         issues.push(
           `Claim '${evaluation.id}' is marked satisfied without any covered case identity.`,
         )

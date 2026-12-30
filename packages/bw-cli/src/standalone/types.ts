@@ -134,7 +134,8 @@ export type UntrustedTrustZone =
 export type ClaimStatus =
   "verified" | "done_unverified" | "inconclusive" | "failed" | "cancelled" | "budget_stopped"
 
-export type ProofCheckStatus = "passed" | "failed" | "not_run"
+/** `not_parsed`: a test runner exited 0, but its output has no summary that shows what ran. */
+export type ProofCheckStatus = "passed" | "failed" | "not_run" | "not_parsed"
 
 export type VerificationFileRole =
   "test" | "assertion-helper" | "fixture" | "runner-config" | "implementation"
@@ -204,6 +205,8 @@ export interface ProofCheckRecord {
   readonly observedSkipped?: number
   /** Sealed marker: recognized test runner whose output had no parseable summary. */
   readonly observedUnparsed?: boolean
+  /** Sealed marker: this runner's summary gives totals but never names the tests. */
+  readonly observedTotalsOnly?: boolean
   /** R01: exact argv tokens of the executed invocation (coverage is never
    * re-derived by splitting the display string). */
   readonly observedArgv?: readonly string[]
@@ -377,6 +380,8 @@ export interface CommandOutcomeRecord {
    * verification both treat this as non-affirmative.
    */
   readonly observedUnparsed?: boolean
+  /** The runner's summary gives totals but does not name the tests (Jest, pytest, Mocha...). */
+  readonly observedTotalsOnly?: boolean
   /** Test files ran and exited 0, but none of them declared a test. Never test evidence. */
   readonly noDeclaredTests?: boolean
   /** R01: executed case identities parsed from this command's output. */

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
 import { once } from "node:events"
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import test from "node:test"
@@ -67,7 +67,13 @@ test(
        console.log("open"); setTimeout(() => fs.closeSync(fd), 300)`,
       ])
       await once(reader.stdout, "data")
-      replaceFileSync(`${target}.tmp`, target)
+      let attempts = 0
+      const rename = (from: string, to: string) => {
+        attempts += 1
+        renameSync(from, to)
+      }
+      replaceFileSync(`${target}.tmp`, target, { rename })
+      assert.ok(attempts > 1, "Windows refused the rename while the file was open")
       assert.equal(readFileSync(target, "utf8"), "new")
       if (reader.exitCode === null) await once(reader, "exit")
     } finally {

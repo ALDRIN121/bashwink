@@ -170,6 +170,18 @@ function expandHomePath(rawPath: string, homeDir?: string): string {
   return rawPath
 }
 
+/**
+ * A file that normally holds live credentials: `.env`, `.env.local`, `.envrc` and the like.
+ * Templates such as `.env.example` are made to be read.
+ */
+export function isSecretsFile(filePath: string): boolean {
+  const name = path.basename(filePath.replaceAll("\\", "/")).toLowerCase()
+  if (name === ".envrc") return true
+  return (
+    /^\.env(?:\..+)?$/.test(name) && !/\.(?:example|sample|template|dist|defaults?)$/.test(name)
+  )
+}
+
 export function checkWorkspaceReadPath(
   boundary: BoundaryContext,
   rawPath: string,

@@ -40,6 +40,7 @@ import {
   applyPreparedEdit,
   executeListFiles,
   executeReadFile,
+  secretsFileToRead,
   prepareEditFile,
   prepareRunCommand,
   type PreparedCommand,
@@ -575,6 +576,14 @@ export class ProgramBroker {
         return { ok: r.ok, output: scrub(r.output) }
       }
       case "read": {
+        // The approval for the program did not name this file, and a guest read cannot ask.
+        if (secretsFileToRead(boundary, input) !== undefined) {
+          return {
+            ok: false,
+            output:
+              "refused: this file normally holds secrets; only read_file can ask the user for it",
+          }
+        }
         const r = executeReadFile(boundary, input, this.deps.activeSecret)
         return { ok: r.ok, output: scrub(r.output) }
       }

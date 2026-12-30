@@ -6,7 +6,12 @@
 import { createHash } from "node:crypto"
 import { readFileSync, statSync } from "node:fs"
 import path from "node:path"
-import { checkWorkspaceReadPath, sanitizeSecretText, type BoundaryContext } from "./security.ts"
+import {
+  checkWorkspaceReadPath,
+  isSecretsFile,
+  sanitizeSecretText,
+  type BoundaryContext,
+} from "./security.ts"
 import { collectWorkspaceFilesBFS } from "./tools.ts"
 
 export const CODE_SEARCH_LIMITS = {
@@ -263,6 +268,12 @@ export function searchWorkspaceCode(
       continue
     }
     const abs = fileCheck.resolvedPath ?? path.join(boundary.workspace, rel)
+    // A search never asks, so it leaves these to read_file, which does.
+    if (isSecretsFile(rel) || isSecretsFile(abs)) {
+      skipped.push(`${rel} (holds secrets; read_file asks the user first)`)
+      incomplete ??= `secrets file skipped: ${rel}`
+      continue
+    }
     let content: string
     try {
       const stat = statSync(abs)

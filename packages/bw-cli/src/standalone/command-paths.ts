@@ -7,8 +7,9 @@
  * the protected credential locations. Three answers are possible:
  *
  *   - refuse: the argument reaches a protected location, or cannot be resolved at all;
- *   - ask:    the argument reaches a real location outside the workspace. The caller must get a
- *             fresh one-time human decision, whatever the mode or saved rules say;
+ *   - ask:    the argument reaches a real location outside the workspace, or a `.env` file inside
+ *             it. The caller must get a fresh one-time human decision, whatever the mode or saved
+ *             rules say;
  *   - pass:   nothing here objects. This is not a statement that the command is safe.
  *
  * It is a guard on what the arguments say, not a sandbox: a program can still build a path itself.
@@ -17,7 +18,7 @@
 import { lstatSync, readdirSync, readlinkSync, realpathSync, statSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
-import { contains, type BoundaryContext } from "./security.ts"
+import { contains, isSecretsFile, type BoundaryContext } from "./security.ts"
 
 export type CommandPathVerdict =
   | { readonly ok: true; readonly hostApprovalReason?: string }
@@ -362,6 +363,9 @@ export function inspectCommandPaths(input: {
       if (inside || PROCESS_TREE.test(target)) {
         return `Command would read everything under ${target}, which includes the protected ${inside ? `path ${inside.path}` : "process environments"}. Point it at a narrower folder.`
       }
+    }
+    if (isSecretsFile(target) && lexists(target)) {
+      hostApprovalReason ??= `Command names ${path.basename(target)}, which normally holds secrets, and requires one-time approval.`
     }
     if (contains(workspace, target) || INERT_DEVICES.has(target)) return undefined
     // `/api/users` is a route or a search pattern far more often than a file. When not even its

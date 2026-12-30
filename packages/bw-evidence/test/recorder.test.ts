@@ -111,6 +111,67 @@ describe("redact", () => {
     }
   })
 
+  test("scrubs payment, cloud and package registry keys and JSON Web Tokens", () => {
+    const samples = [
+      credential("sk", "_live_", "0".repeat(24)),
+      credential("AI", "za", "0".repeat(35)),
+      credential("gl", "pat-", "0".repeat(20)),
+      credential("npm", "_", "a".repeat(36)),
+      credential("AS", "IA", "IOSFODNN7EXAMPLE"),
+      credential("ey", "JhbGciOiJIUzI1NiJ9", ".ey", "JzdWIiOiIxMjM0In0", ".", "a".repeat(43)),
+    ]
+    for (const sample of samples) {
+      expect(redact(`value ${sample} end`)).toBe("value [REDACTED] end")
+    }
+  })
+
+  test("hides the value of a setting that is named like a secret", () => {
+    const value = credential("hunter", "2-abc")
+    for (const [before, after] of [
+      ["DB_PASSWORD=", ""],
+      ["12: DB_PASSWORD=", ""], // read_file numbers its lines
+      ["+export NPM_TOKEN=", ""],
+      ["AWS_SECRET_ACCESS_KEY='", "'"],
+      ['{"DB_PASSWORD": "', '"}'],
+      ["  - POSTGRES_PASSWORD: ", ""],
+      ['SECRET_KEY = "', '"'],
+      ["docker run -e API_KEY=", " image"],
+      ["db_password=", ""],
+      ["spring.datasource.password=", ""],
+      ["DATABASE_URL=postgres://app:", "@db.example.com:5432/app"],
+      ["redis://:", "@cache:6379"],
+    ]) {
+      expect(redact(`a\n${before}${value}${after}\nb`)).toBe(`a\n${before}[REDACTED]${after}\nb`)
+    }
+  })
+
+  test("leaves references, placeholders and code alone", () => {
+    for (const line of [
+      "DB_PASSWORD=",
+      "DB_PASSWORD=$OTHER",
+      "DB_PASSWORD=${OTHER:-x}",
+      "NPM_TOKEN: ${{ secrets.NPM_TOKEN }}",
+      "API_KEY=your-api-key-here",
+      "API_KEY=changeme",
+      "MAX_TOKENS=4096",
+      "PWD=/home/user/project1",
+      "API_KEY_HEADER=x-api-key1",
+      "const API_TOKEN = getToken()",
+      "API_TOKEN: Token",
+      "password: string",
+      "    password=password,",
+      "    token=args.token",
+      "connect(password=pw1, user=u)",
+      'const password = "hunter2"',
+      "postgres://postgres:postgres@localhost:5432/db",
+      "https://user:pass@example.com",
+      "https://example.com:8080/path?x=a@b.com",
+      "git@github.com:owner/repo.git",
+    ]) {
+      expect(redact(line)).toBe(line)
+    }
+  })
+
   test("scrubs PEM private key blocks", () => {
     const pem = credential(
       "-----BEGIN RSA ",

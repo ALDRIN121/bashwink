@@ -5438,6 +5438,31 @@ export async function runStandalone(
                           },
                         )
                       }
+                      if (req.kind === "read_file") {
+                        const target = sanitizeTerminalText(
+                          sanitizeSecretText(req.path, cred.secret),
+                        )
+                        for (const line of renderActionCard(
+                          {
+                            level: req.level,
+                            risk: req.risk,
+                            tool: "read_file",
+                            target,
+                            actor: "user decision required",
+                            impact: "sends the file's text to the model provider",
+                            boundary: "workspace read policy",
+                            recovery: "decline to keep the file unread",
+                            reasons: [sanitizeTerminalText(req.reason)],
+                          },
+                          terminalCols(io),
+                        )) {
+                          io.write(`  ${line}\n`)
+                        }
+                        return await askPermissionDecision(io, `Read ${target}? [y/N]`, {
+                          allowAlways: false,
+                          ...(currentAbort ? { signal: currentAbort.signal } : {}),
+                        })
+                      }
                       if (req.kind !== "run_command") return "reject"
                       const cmdLine = sanitizeTerminalText(
                         sanitizeSecretText(

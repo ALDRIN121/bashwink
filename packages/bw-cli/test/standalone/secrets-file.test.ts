@@ -156,7 +156,7 @@ test("a command that names a .env file asks, also in auto mode", posixOnly, asyn
   const f = fixture(t)
   for (const args of [[".env"], ["./.env"], [path.join(f.workspace, ".env")]]) {
     const { prompts, sent } = await f.run("run_command", { command: "cat", args }, "auto", false)
-    assert.equal(prompts.length, 1, args[0])
+    assert.equal(prompts.length, 1, args.join(" "))
     assert.match(prompts[0]?.reason ?? "", /normally holds secrets/)
     assert.doesNotMatch(sent, /db\.internal/)
   }

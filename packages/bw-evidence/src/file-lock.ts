@@ -82,8 +82,12 @@ function pidOf(tokenText: string): number {
  * retried under the same deadline instead of aborting acquisition.
  */
 export function isLockContentionError(error: unknown): boolean {
+  return (error as NodeJS.ErrnoException | undefined)?.code === "EEXIST" || isFileBusyError(error)
+}
+
+/** What Windows reports while another process holds the file. */
+function isFileBusyError(error: unknown): boolean {
   const code = (error as NodeJS.ErrnoException | undefined)?.code
-  if (code === "EEXIST") return true
   return process.platform === "win32" && (code === "EPERM" || code === "EACCES" || code === "EBUSY")
 }
 
@@ -210,6 +214,35 @@ export function acquireFileLock(lockPath: string, options: FileLockOptions = {})
         }
       }
       if (Date.now() > deadline) throw new Error(`file lock timeout: ${lockPath}`)
+      Atomics.wait(sleepBuf, 0, 0, 5)
+    }
+  }
+}
+
+/**
+ * Replace `to` with `from` in one step. Windows refuses the rename with EPERM/EACCES/EBUSY while
+ * any other process has `to` open, even only to read it, so those are retried until the deadline.
+ * On other systems they are real permission errors and are thrown at once.
+ */
+export function replaceFileSync(
+  from: string,
+  to: string,
+  options: {
+    readonly timeoutMs?: number
+    readonly rename?: (from: string, to: string) => void
+    readonly isBusy?: (error: unknown) => boolean
+  } = {},
+): void {
+  const rename = options.rename ?? renameSync
+  const isBusy = options.isBusy ?? isFileBusyError
+  const deadline = Date.now() + (options.timeoutMs ?? 2_000)
+  const sleepBuf = new Int32Array(new SharedArrayBuffer(4))
+  for (;;) {
+    try {
+      rename(from, to)
+      return
+    } catch (error) {
+      if (!isBusy(error) || Date.now() > deadline) throw error
       Atomics.wait(sleepBuf, 0, 0, 5)
     }
   }

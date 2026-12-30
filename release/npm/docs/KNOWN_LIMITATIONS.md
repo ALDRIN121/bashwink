@@ -12,7 +12,7 @@
 ## Platforms
 
 - **Verified target:** **macOS Apple Silicon (`darwin-arm64`)** on Node.js `v22.13.0+` / `v22.23.2` — including 39 unit/widget/PTY tests, 12/12 real PTY adversarial + lifecycle E2E scenarios, install lifecycle checks, and zero-`vendor/`/`node_modules/`/`bun` independence checks.
-- **UNVERIFIED:** `darwin-x64`, `linux-x64`, `linux-arm64`, `linux-*-musl`, and `win32-x64` have not been executed locally or in live Phase 2 CI runners for this build, and no live paid-provider session has been executed against the Phase 2 build yet (scripted/loopback mock HTTP + real PTY only).
+- **Hosted runs only:** on `darwin-x64`, `linux-x64`, `linux-arm64` (glibc) and `win32-x64` the same gates pass on GitHub's machines. The release archive itself has not been signed off there. `linux-*-musl` is unverified, and no live paid-provider session has been recorded for this build.
 
 ## Product scope
 

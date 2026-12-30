@@ -1,6 +1,13 @@
-# Bashwink — Known Limitations
+# Bashwink — Known Limitations of the older OpenCode-based build (historical)
 
-**Applies to:** the current local development build. For the v0.1.0-alpha.1 release candidate use [release/docs/KNOWN_LIMITATIONS.md](../../release/docs/KNOWN_LIMITATIONS.md), which describes the isolated-VM build. External alpha is blocked.
+**Applies to:** the `0.1.0` development build on the OpenCode engine, as it was in November 2026. It
+does **not** describe the current product. Budgets, TestGuard, log locking, Windows CI and an install
+without Bun have all been added since.
+
+- For the current standalone CLI, read [its known limitations](../../release/npm/docs/KNOWN_LIMITATIONS.md) and the [current status](CURRENT_STATUS.md).
+- For the v0.1.0-alpha.1 release candidate, read [release/docs/KNOWN_LIMITATIONS.md](../../release/docs/KNOWN_LIMITATIONS.md), which describes the isolated-VM build.
+
+External alpha of that build was blocked.
 [Release readiness](releases/v0.1.0-alpha/RELEASE_READINESS.md).
 **Read this before trusting any claim Bashwink makes about itself.**
 

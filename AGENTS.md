@@ -5,15 +5,15 @@ You are working in an **existing** Bashwink repository. Never create a nested `b
 ## Mandatory first steps
 
 1. Confirm `pwd`, Git status, branch, existing code, and tests. Do not assume this is an empty folder.
-2. Read `docs/bashwink/README.md`, `AGENT_WORKFLOW.md`, `BASHWINK_PHASE_BY_PHASE_TASK_PLAN.md`, `PHASE_GATE_CHECKLIST.md`, and `NEXT_STEPS.md`.
+2. Read `docs/bashwink/README.md`, `AGENT_WORKFLOW.md`, `BASHWINK_PHASE_BY_PHASE_TASK_PLAN.md`, `PHASE_GATE_CHECKLIST.md`, `CURRENT_STATUS.md`, and `NEXT_STEPS.md`.
 3. Inspect `docs/bashwink/BASHWINK_TASKS_90.csv` to identify unblocked tasks. The CSV is the canonical task-status source.
 4. Verify any existing implementation against the docs; previously written prose does not prove a feature works.
-5. Work on **Phase 0 first** unless documented test evidence shows its gate already passed. Stop at the phase gate.
+5. Find the active phase in `docs/bashwink/CURRENT_STATUS.md` and confirm it in the CSV. Phases 0 to 2 are done; do not restart them. Stop at the phase gate.
 
 ## Architecture
 
-- Investigate official OpenCode and Hermes Agent sources and pin upstream revisions before choosing fork depth.
-- Prefer a maintainable OpenCode integration or shallow fork; do not merge competing runtimes blindly.
+- The product is the standalone Node.js CLI in `packages/bw-cli/src/standalone` (`docs/bashwink/ADR-015-STANDALONE-CODING-ALPHA.md`). `vendor/engine/` is the rollback baseline; do not build on it.
+- Pin the upstream revision of any code you port, and do not merge competing runtimes blindly.
 - Never represent proposed or unverified capabilities as implemented.
 - Retain upstream license and attribution requirements; check dependencies, branding, and security.
 

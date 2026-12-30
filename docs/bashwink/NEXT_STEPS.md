@@ -1,5 +1,8 @@
 # Bashwink next steps
 
+**Read [CURRENT_STATUS.md](CURRENT_STATUS.md) first.** It says where the project stands. The sections below
+are a log, newest first, and "current" in one of them means the day it was written.
+
 **14 December platform follow-up:** The original `5e77ec8` bundle was recovered and
 verified. Experimental candidate `1ea4e70` contains only its #131 harness overlay
 and passed the four local macOS checks. Balaji reports all four checks passed on
@@ -33,7 +36,7 @@ cross-platform and live-provider qualification stay open, and the Windows-only C
 `675df01` are deferred as observed.
 
 Exercise task-specific verification, blocker reporting and the evidence assessment with an authorized live provider, including an end-to-end application flow. See [test evidence](TEST_EVIDENCE.md).
-## Current Phase 3 work
+## Phase 3 work as of 14 December 2026
 
 **Current state (2026-12-14, executor–reviewer rounds 0–2, HEAD `581147d`).** This block supersedes the stale sequencing claims below. Open P3 tickets are BW-026, BW-027, BW-062, BW-063, BW-064, BW-065, BW-071, BW-077 and BW-095; the other 15 P3 tickets are registered Done against the evidence in [TEST_EVIDENCE.md](TEST_EVIDENCE.md). Round 2 of the independent Codex review (gpt-6.3-astra, read-only) returned `CHANGES_REQUIRED` with all nine R3 finding IDs still open: verifier isolation (R3-001) is fail-closed on the local backend via a capability contract (no protected-write prevention, zero acceptance dispatch — T062-01 remains unproven and the gate checkbox stays open); snapshot/protected-role separation (R3-002), run-attributed evidence with a sealed `proof_binding` anchor (R3-004) and derived-closure uncertainty (R3-002) are implemented with tracked regressions; BW-095 requirement-to-case check planning (R3-003) has its module and tests but its generated-test production path and installed CSV PTY acceptance are unfinished; memory ownership/expiry/revision work (R3-005/006/007) is implemented with focused suites green. The full standalone/bun/install/e2e gate rerun, the installed Phase 3 CSV PTY flow, BW-095 generation and the remaining BW-026/027/064/065/071/077 acceptance work stay open. The Phase 3 gate remains open; stop there.
 
@@ -65,7 +68,7 @@ The 29 November review workflow follow-up is recorded in [test evidence](TEST_EV
 
 The Git baseline follow-up is installed locally and its mock-provider PTY suite passes. A live coding or review session remains open; the live connection and tool-capability check passed.
 
-**Current mission:** standalone Node 22+ coding alpha (`v0.2.0-alpha.2`, [ADR-015](ADR-015-STANDALONE-CODING-ALPHA.md)). The older fork baseline (`0.1.0-alpha.1`, `e4d6751`) is preserved as the rollback pin.
+**Mission in November 2026:** standalone Node 22+ coding alpha (`v0.2.0-alpha.2`, [ADR-015](ADR-015-STANDALONE-CODING-ALPHA.md)). The older fork baseline (`0.1.0-alpha.1`, `e4d6751`) is preserved as the rollback pin.
 
 ## Standalone alpha (`v0.2.0-alpha.2`) — Phase 2 implemented & evaluated on `darwin-arm64`; cross-platform & live-provider gate items open
 

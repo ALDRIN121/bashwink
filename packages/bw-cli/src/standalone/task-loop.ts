@@ -1761,6 +1761,9 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
       if (permissionMode === "auto") {
         return { approved: true, source: "auto" }
       }
+      if (permissionMode === "smart" && assessment.risk === "low") {
+        return { approved: true, source: "smart" }
+      }
       if (permissionMode === "manual" && assessment.risk === "low") {
         return { approved: true, source: "auto" }
       }

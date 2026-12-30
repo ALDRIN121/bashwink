@@ -218,7 +218,8 @@ def stage_package(stage: Path, commit: str, bun: str, engine_dir: Path | None = 
             packaged.pop(key, None)
         (stage / "engine-manifest.json").write_text(json.dumps(packaged, indent=2) + "\n", encoding="utf-8")
 
-    notices = TEMPLATE / "THIRD_PARTY_NOTICES.txt"
+    # Not THIRD_PARTY_NOTICES.txt: that describes the standalone package, which ships no engine or Bun.
+    notices = TEMPLATE / "THIRD_PARTY_NOTICES_LEGACY.txt"
     (stage / "share/licenses").mkdir(parents=True)
     (stage / "share/licenses/THIRD_PARTY_NOTICES.txt").write_text(notice_text(notices.read_text(encoding="utf-8"), bundled_packages(lib / "bashwink.js")), encoding="utf-8")
     return manifest

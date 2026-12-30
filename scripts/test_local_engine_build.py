@@ -342,7 +342,10 @@ class MissingEngineBeforeInstallTest(unittest.TestCase):
         self.assertIn("unreadable manifest", why)
 
     def test_notices_reflect_local_no_ffmpeg_engine_not_registry_opencode(self):
-        notices_file = REPO / "release" / "npm" / "THIRD_PARTY_NOTICES.txt"
+        # The builder and this check must read the same file, or the check proves nothing.
+        builder = (REPO / "scripts" / "build_npm_package.py").read_text(encoding="utf-8")
+        self.assertIn('TEMPLATE / "THIRD_PARTY_NOTICES_LEGACY.txt"', builder)
+        notices_file = REPO / "release" / "npm" / "THIRD_PARTY_NOTICES_LEGACY.txt"
         text = self.bnp.notice_text(notices_file.read_text(encoding="utf-8"), {})
         self.assertIn("without FFmpeg", text)
         self.assertIn("process-daemon", text)

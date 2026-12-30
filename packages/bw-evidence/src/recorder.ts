@@ -27,20 +27,83 @@ export const EVIDENCE_VERSION = 1
 
 /** Keys whose values are never written to the log, matched case-insensitively. */
 const SECRET_KEY =
-  /(?:^|_|[^a-z])(?:api[_-]?key|apikey|token|secret|password|passwd|authorization|credential|cookie|private[_-]?key)s?$/i
+  /(?:^|_|[^a-z])(?:api[_-]?key|apikey|token|secret|password|passwd|authorization|credential|cookie|(?:private|access|secret)[_-]?key)s?$/i
 
 /** Free-text shapes that are credentials regardless of the key they arrived under. */
 const SECRET_VALUE = [
   /\bsk-[A-Za-z0-9_-]{16,}/g,
   /\bgh[pousr]_[A-Za-z0-9]{20,}/g,
   /\bgithub_pat_[A-Za-z0-9_]{20,}/g,
-  /\bAKIA[0-9A-Z]{16}\b/g,
+  /\bA(?:KIA|SIA)[0-9A-Z]{16}\b/g,
   /\bxox[baprs]-[A-Za-z0-9-]{10,}/g,
+  /\bxapp-[A-Za-z0-9-]{20,}/g,
+  /\b[sr]k_(?:live|test)_[A-Za-z0-9]{16,}/g,
+  /\bwhsec_[A-Za-z0-9+/]{24,}=*/g,
+  /\bAIza[A-Za-z0-9_-]{35}/g,
+  /\bGOCSPX-[A-Za-z0-9_-]{20,}/g,
+  /\bya29\.[A-Za-z0-9_-]{20,}/g,
+  /\bglpat-[A-Za-z0-9_-]{20,}/g,
+  /\bnpm_[A-Za-z0-9]{36}\b/g,
+  /\bpypi-[A-Za-z0-9_-]{50,}/g,
+  /\bhf_[A-Za-z0-9]{30,}/g,
+  /\bdop_v1_[a-f0-9]{64}\b/g,
+  /\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}/g,
+  // A JSON Web Token: its header and its claims both begin with an encoded `{"`.
+  /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g,
   /\bBearer\s+[A-Za-z0-9._~+/-]{16,}=*/gi,
   /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
 ]
 
 export const REDACTED = "[REDACTED]"
+
+/** Names whose value is a secret, as they are spelled in `.env` files and shell commands. */
+const SECRET_NAME =
+  "(?:password|passwd|passphrase|secret|token|api_?key|access_?key|private_?key|secret_?key|" +
+  "encryption_?key|signing_?key|credentials?|_pass|_pwd)(?:_(?:base|prod|dev|staging|live|old|new|\\d+))?"
+/** `DB_PASSWORD=x`, `export API_KEY="x"`, `"NPM_TOKEN": "x"`. Upper case only: that is not code. */
+const UPPER_CASE_SETTING = new RegExp(
+  `(?<![\\w.$-])((?:[A-Z][A-Z0-9_]*?)?${SECRET_NAME.toUpperCase().replace("\\D", "\\d")}["']?)` +
+    `(=|: ?| = )("[^"\\n]*"|'[^'\\n]*'|[^\\s"'\`,]+)`,
+  "g",
+)
+/** `db_password=x` alone on its line, after the line number or diff mark that a tool adds. */
+const SETTING_LINE = new RegExp(
+  `^((?:\\d+: ?|[+-])?[ \\t]*(?:export )?[\\w.-]*${SECRET_NAME})(=)([^\\s=][^\\s]*)$`,
+  "gim",
+)
+/** The password in `postgres://user:password@host`. */
+const URL_PASSWORD = /\b([a-z][a-z0-9+.-]*:\/\/([^\s:/?#@"'`]*):)([^\s/?#@"'`]+)(?=@)/gi
+
+/** Not a secret: a reference to one, or a word that stands in for one. */
+const NO_SECRET =
+  /^(?:\$[\w({].*|.*\$\{.*|<.*>|\{\{.*|%\w+%|[=(].*|\[REDACTED\].*|(?:your|my|the|some)[-_ ].*|x{3,}.*|\*+|(?:change|replace)[-_]?(?:me|this|it).*|(?:example|placeholder|dummy|fake|sample|password|passwd|pass|secret|token|string|true|false|yes|no|null|none|undefined|optional|required|enabled|disabled)|process\.env.*|import\.meta.*|os\.environ.*|\d{1,5})$/i
+
+function unquote(text: string): string {
+  return /^(["']).*\1$/s.test(text) ? text.slice(1, -1) : text
+}
+
+/** Hide the values of settings that are named like a secret, and passwords inside URLs. */
+function redactNamedValues(text: string): string {
+  return text
+    .replace(UPPER_CASE_SETTING, (whole, name: string, mark: string, raw: string) => {
+      const value = unquote(raw)
+      const quoted = value !== raw
+      if (value.length < 4 || NO_SECRET.test(value) || (!quoted && /[()]/.test(value))) return whole
+      // `API_TOKEN: Token` and `API_TOKEN = token` are code; a setting written so has a digit in it.
+      if (!quoted && mark !== "=" && !/\d/.test(value)) return whole
+      return `${name}${mark}${quoted ? `${raw[0]}${REDACTED}${raw[0]}` : REDACTED}`
+    })
+    .replace(SETTING_LINE, (whole, name: string, mark: string, raw: string) => {
+      const value = unquote(raw)
+      // `password=password` on a line of its own can be a Python argument, so a word is left alone.
+      if (value.length < 4 || NO_SECRET.test(value) || !/[^A-Za-z.]/.test(value)) return whole
+      if (value === raw && /[(),]/.test(value)) return whole
+      return `${name}${mark}${REDACTED}`
+    })
+    .replace(URL_PASSWORD, (whole, start: string, user: string, password: string) =>
+      password === user || NO_SECRET.test(password) ? whole : `${start}${REDACTED}`,
+    )
+}
 
 /**
  * Byte budget for verbatim payload text in one entry.
@@ -226,7 +289,7 @@ export function redact(value: unknown, depth = 0, extraSecrets?: readonly string
         if (secret.length >= 4 && text.includes(secret)) text = text.split(secret).join(REDACTED)
     }
     for (const pattern of SECRET_VALUE) text = text.replace(pattern, REDACTED)
-    return text
+    return redactNamedValues(text)
   }
   if (typeof value === "number" || typeof value === "boolean" || value === null) return value
   if (value === undefined) return undefined

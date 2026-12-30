@@ -83,6 +83,7 @@ import {
   selectToolDefinitions,
   executeListFiles,
   executeReadFile,
+  secretsFileToRead,
   prepareEditFile,
   prepareRunCommand,
   type CommandRunResult,
@@ -243,6 +244,18 @@ export type ApprovalRequest =
       readonly risk?: "low" | "medium" | "high"
       readonly level?: "green" | "yellow" | "red" | "blocked"
       readonly fingerprint?: string
+    }
+  | {
+      /** The one read that asks: a `.env`-like file. Every other read inside the workspace is free. */
+      readonly kind: "read_file"
+      readonly purpose?: string
+      readonly callId: string
+      readonly path: string
+      readonly allowAlways: false
+      readonly smartDenied?: boolean
+      readonly reason: string
+      readonly risk: "high"
+      readonly level: "red"
     }
 
 export interface TaskLoopDeps {
@@ -2386,6 +2399,46 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
           results.push(res)
           deps.onEvent?.({ type: "tool_completed", result: res })
         } else if (call.name === "read_file") {
+          const secretsFile = secretsFileToRead(boundary, call.input)
+          if (secretsFile !== undefined) {
+            const answer = await deps.confirmAction({
+              kind: "read_file",
+              callId: call.id,
+              path: secretsFile,
+              allowAlways: false,
+              reason: `${path.basename(secretsFile)} normally holds secrets. Its text goes to the model provider and into the evidence log; values that look like secrets are hidden first.`,
+              risk: "high",
+              level: "red",
+            })
+            if (normalizeApprovalDecision(answer, false) === "reject") {
+              const msg = `The user did not allow reading '${secretsFile}'. Continue without its contents, or ask the user for what you need.`
+              recorder.recordTool("denied", ref, { input: call.input, note: msg })
+              const res: ToolDispatchResult = {
+                callId: call.id,
+                tool: call.name,
+                status: "denied",
+                output: msg,
+                target: secretsFile,
+              }
+              actions.push({
+                callId: call.id,
+                tool: call.name,
+                summary: secretsFile,
+                decision: "deny",
+                approvalSource: "user",
+              })
+              results.push(res)
+              deps.onEvent?.({ type: "tool_denied", callId: call.id, tool: call.name, reason: msg })
+              deps.onEvent?.({ type: "tool_completed", result: res })
+              continue
+            }
+            deps.onEvent?.({
+              type: "tool_approved",
+              callId: call.id,
+              tool: call.name,
+              source: "user",
+            })
+          }
           const startedAt = performance.now()
           const r = executeReadFile(boundary, call.input, activeSecret)
           const targetPath = String(call.input["path"] ?? "")

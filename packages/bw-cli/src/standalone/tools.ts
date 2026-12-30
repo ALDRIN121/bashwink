@@ -30,11 +30,13 @@ import {
 import path from "node:path"
 import { homedir } from "node:os"
 import { StringDecoder } from "node:string_decoder"
+import { REDACTED } from "../../../bw-evidence/src/recorder.ts"
 import { inspectCommandPaths } from "./command-paths.ts"
 import {
   checkWorkspaceReadPath,
   checkWorkspaceWritePath,
   contains,
+  isSecretsFile,
   physicalPath,
   sanitizeSecretText,
   scrubbedChildEnv,
@@ -558,6 +560,22 @@ export function executeListFiles(
   }
 }
 
+/** The existing `.env`-like file that this `read_file` call would open, by either of its names. */
+export function secretsFileToRead(
+  boundary: BoundaryContext,
+  input: Record<string, unknown>,
+): string | undefined {
+  const rawPath = input["path"]
+  if (typeof rawPath !== "string") return undefined
+  const check = checkWorkspaceReadPath(boundary, rawPath)
+  if (!check.allow || check.resolvedPath === undefined || !existsSync(check.resolvedPath)) {
+    return undefined
+  }
+  return isSecretsFile(rawPath) || isSecretsFile(check.resolvedPath)
+    ? path.relative(boundary.workspace, check.resolvedPath)
+    : undefined
+}
+
 export function executeReadFile(
   boundary: BoundaryContext,
   input: Record<string, unknown>,
@@ -1019,6 +1037,13 @@ export function prepareEditFile(
   }
   const normalizedOld = oldText.replace(/\r\n/g, "\n")
   const normalizedNew = newText.replace(/\r\n/g, "\n")
+  // read_file shows this mark in place of a secret. Writing it back would destroy the secret.
+  if (newText.includes(REDACTED) && !originalText.includes(REDACTED)) {
+    return {
+      ok: false,
+      reason: `edit_file: 'newText' contains ${REDACTED}, which stands for a value that was hidden from you. Leave that line out of the edit to '${relativePath}'.`,
+    }
+  }
   const firstIdx = normalizedOriginal.indexOf(normalizedOld)
   if (firstIdx < 0) {
     return {

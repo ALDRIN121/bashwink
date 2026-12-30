@@ -405,6 +405,33 @@ test("smart mode still puts git changes to the user, not to Guardian", () => {
   assert.equal(decide("smart", "node --test"), "review")
 })
 
+test(
+  "smart mode runs low risk alone, sends medium risk to Guardian and asks for high risk",
+  posixOnly,
+  async (t) => {
+    const f = fixture()
+    t.after(f.cleanup)
+    for (const [command, args, prompts, reviews] of [
+      ["ls", [], 0, 0],
+      ["git", ["log", "--oneline"], 0, 0],
+      ["node", ["--test", "ok.test.cjs"], 0, 1],
+      ["git", ["add", "-A"], 1, 0],
+      ["sh", ["-c", "true"], 1, 0],
+      // Low risk by name, but it leaves the workspace: that always needs the user.
+      ["cat", [f.outside], 1, 0],
+    ] as const) {
+      if (args[0] === f.outside) writeFileSync(f.outside, "x\n")
+      const seen = await f.run([{ command, args: [...args] }], {
+        mode: "smart",
+        guardian: "APPROVE: fine",
+        answer: false,
+      })
+      assert.equal(seen.prompts, prompts, `${command} ${args.join(" ")}: prompts`)
+      assert.equal(seen.reviews.length, reviews, `${command} ${args.join(" ")}: reviews`)
+    }
+  },
+)
+
 test("options that start a program or carry one are high risk in every mode", () => {
   for (const line of [
     "rg --pre ./x needle",

@@ -1237,6 +1237,20 @@ function quoteCmdArg(arg: string): string {
   return `"${arg}"`
 }
 
+/** True when `found` leads to `canonical`. On Windows `npm` and `npm.cmd` side by side are one. */
+function sameProgram(found: string, canonical: string): boolean {
+  let real: string
+  try {
+    real = physicalPath(found)
+  } catch {
+    return false
+  }
+  if (real === canonical) return true
+  if (process.platform !== "win32") return false
+  const stem = (file: string) => file.toLowerCase().replace(/\.(?:exe|cmd|bat|ps1)$/, "")
+  return stem(real) === stem(canonical)
+}
+
 export function prepareRunCommand(
   boundary: BoundaryContext,
   input: Record<string, unknown>,
@@ -1369,7 +1383,15 @@ export function prepareRunCommand(
       reason: `ScopeFence: resolved executable '${canonicalExe}' matches forbiddenCommands.`,
     }
   }
-  if (boundary.allowedCommands !== undefined && !boundary.allowedCommands.some(matchesSpec)) {
+  // A file name proves nothing here: the workspace can hold a script called `npm`. An entry allows
+  // the one program it leads to, a name through PATH and a path from the workspace.
+  const allows = (spec: string): boolean => {
+    const target = resolveExecutable(spec.trim(), env["PATH"] ?? "", boundary.workspace).path
+    if (target !== undefined && sameProgram(target, canonicalExe)) return true
+    const bundledRuntime = normalizeSpec(process.execPath) === normalizeSpec(spec)
+    return bundledRuntime && !/[\\/]/.test(spec) && sameProgram(process.execPath, canonicalExe)
+  }
+  if (boundary.allowedCommands !== undefined && !boundary.allowedCommands.some(allows)) {
     return {
       ok: false,
       reason: `ScopeFence: resolved executable '${canonicalExe}' is outside active contract allowedCommands (${boundary.allowedCommands.join(", ")}).`,

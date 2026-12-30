@@ -10,7 +10,11 @@ import path from "node:path"
 import test from "node:test"
 import { paths } from "../../src/paths.ts"
 import { createBoundaryContext, grantWorkspaceTrust } from "../../src/standalone/security.ts"
-import { executePreparedCommand, prepareRunCommand } from "../../src/standalone/tools.ts"
+import {
+  executePreparedCommand,
+  prepareRunCommand,
+  programToStart,
+} from "../../src/standalone/tools.ts"
 import type { StandaloneConfig } from "../../src/standalone/types.ts"
 
 const config: StandaloneConfig = {
@@ -101,4 +105,23 @@ test("python in a virtual environment uses that environment", posixOnly, async (
   const result = await f.run(path.join(venv, "bin"), "python", ["prefix.py"])
   assert.equal(result.exitCode, 0, result.output)
   assert.equal(realpathSync(result.output.trim()), realpathSync(venv))
+})
+
+test("only macOS starts the link itself, and only one in a virtual environment", posixOnly, (t) => {
+  const f = fixture(t)
+  const real = path.join(f.root, "real-python")
+  const other = path.join(f.root, "other-python")
+  for (const file of [real, other]) writeFileSync(file, "#!/bin/sh\n", { mode: 0o755 })
+  const link = path.join(f.bin, "python")
+  symlinkSync(real, link)
+  const prepared = f.prepare(f.bin, "python", [])
+  assert.ok(prepared.ok)
+  assert.equal(programToStart(prepared.prepared, "darwin"), real, "no virtual environment")
+  writeFileSync(path.join(f.root, "pyvenv.cfg"), "")
+  assert.equal(programToStart(prepared.prepared, "darwin"), link)
+  assert.equal(programToStart(prepared.prepared, "linux"), real)
+  rmSync(link)
+  assert.equal(programToStart(prepared.prepared, "darwin"), real, "the link is gone")
+  symlinkSync(other, link)
+  assert.equal(programToStart(prepared.prepared, "darwin"), real, "the link leads elsewhere now")
 })

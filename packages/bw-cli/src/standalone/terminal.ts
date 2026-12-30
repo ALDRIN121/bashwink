@@ -2204,7 +2204,9 @@ function renderTaskOutcome(result: TaskResult, io: TerminalIO): void {
           ? "stale"
           : check.superseded
             ? "superseded"
-            : check.status
+            : check.status === "not_parsed"
+              ? "not parsed"
+              : check.status
       const name = truncatePlain(cleanTerminalLine(check.name), Math.max(24, cols - 32))
       const note = check.kind === "static" ? " · not a test" : ""
       io.write(`  Check     ${name} — ${state}${details}${note}\n`)
@@ -2752,7 +2754,10 @@ async function handleProofCli(
       scope === "current" &&
       !stillUnmet &&
       !governorBlocks &&
-      !attached.checks.some((c) => c.status === "failed" && !c.superseded && !c.exploratory) &&
+      !attached.checks.some(
+        (c) =>
+          (c.status === "failed" || c.status === "not_parsed") && !c.superseded && !c.exploratory,
+      ) &&
       attached.testIntegrity.length === 0 &&
       attached.evidenceChainOk &&
       !attached.baseline?.partial &&

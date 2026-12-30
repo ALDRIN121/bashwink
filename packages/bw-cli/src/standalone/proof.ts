@@ -312,7 +312,8 @@ export function buildProofPack(input: BuildProofPackInput): ProofPackManifest {
     // Audit BW-092: for a recognized test-runner invocation, exit 0 alone is not a
     // pass. The runner's observed summary (parsed at execution, sealed here) must
     // affirmatively show executed passes and no failures; skipped-only, TODO-only
-    // and filtered-to-zero suites fail the check instead of certifying.
+    // and filtered-to-zero suites fail the check instead of certifying. A summary that cannot
+    // be read shows neither: that check is `not_parsed`, which certifies nothing either.
     const observed = cmd.observedResults
     const testRunnerNoAffirmativeResults =
       kind === "test" &&
@@ -325,6 +326,14 @@ export function buildProofPack(input: BuildProofPackInput): ProofPackManifest {
       !cmd.zeroTestsDetected &&
       !cmd.executionUncertain &&
       !testRunnerNoAffirmativeResults
+    const notParsed =
+      kind === "test" &&
+      cmd.observedUnparsed === true &&
+      !cmd.timedOut &&
+      cmd.signal === null &&
+      cmd.exitCode === 0 &&
+      !cmd.zeroTestsDetected &&
+      !cmd.executionUncertain
     const isStale =
       passed &&
       lastMutationOrder !== undefined &&
@@ -345,7 +354,7 @@ export function buildProofPack(input: BuildProofPackInput): ProofPackManifest {
       id: `cmd-${idx + 1}`,
       name: cmdText,
       kind,
-      status: passed ? "passed" : "failed",
+      status: passed ? "passed" : notParsed ? "not_parsed" : "failed",
       ...(exploratory ? { exploratory: true } : {}),
       command: cmdText,
       cwd: cmd.cwd,
@@ -373,12 +382,13 @@ export function buildProofPack(input: BuildProofPackInput): ProofPackManifest {
         ? { observedFailingCases: cmd.observedFailingCases }
         : {}),
       ...(cmd.observedUnparsed === true ? { observedUnparsed: true } : {}),
+      ...(cmd.observedTotalsOnly === true ? { observedTotalsOnly: true } : {}),
     })
   }
 
   // Mark earlier failures as superseded only if the exact same invocation subsequently passed on the final state.
   const checks: ProofCheckRecord[] = rawChecks.map((chk, idx) => {
-    if (chk.status !== "failed") return chk
+    if (chk.status !== "failed" && chk.status !== "not_parsed") return chk
     const failedCmd = input.commands[idx]!
     const hasLaterFreshPass = rawChecks.some((laterChk, laterIdx) => {
       if (laterIdx <= idx || laterChk.status !== "passed" || laterChk.stale) return false
@@ -410,6 +420,7 @@ export function buildProofPack(input: BuildProofPackInput): ProofPackManifest {
   const unresolvedFailedChecks = checks.filter(
     (c) => c.status === "failed" && !c.superseded && !c.exploratory,
   )
+  const unreadableTests = checks.filter((c) => c.status === "not_parsed" && !c.superseded)
 
   const criteria: CriterionOutcomeRecord[] = []
   /** What kinds of check passed as the exact command that an approved criterion names. */
@@ -519,7 +530,10 @@ export function buildProofPack(input: BuildProofPackInput): ProofPackManifest {
             ...(review
               ? {}
               : {
-                  reason: `Command '${declaredCmd}' exited ${lastEntry.cmd.exitCode ?? "unknown"}.`,
+                  reason:
+                    lastEntry.chk.status === "not_parsed"
+                      ? `Command '${declaredCmd}' exited 0, but its output has no readable test summary.`
+                      : `Command '${declaredCmd}' exited ${lastEntry.cmd.exitCode ?? "unknown"}.`,
                 }),
           }),
         )
@@ -581,6 +595,11 @@ export function buildProofPack(input: BuildProofPackInput): ProofPackManifest {
   }
   if (unresolvedFailedChecks.length > 0) {
     unverifiedReasons.push(`${unresolvedFailedChecks.length} executed command/check(s) failed.`)
+  }
+  if (unreadableTests.length > 0) {
+    unverifiedReasons.push(
+      `${unreadableTests.length} test command(s) exited 0 without a readable test summary, so they count neither as passed nor as failed.`,
+    )
   }
   const declinedChecks = checks.filter((c) => c.status === "not_run")
   if (declinedChecks.length > 0) {
@@ -1087,6 +1106,9 @@ export function verifyProofPack(manifest: ProofPackManifest): {
     }
     if (manifest.checks.some((c) => c.status === "failed" && !c.superseded && !c.exploratory)) {
       issues.push("ProofPack claims verified=true despite unresolved failed check(s).")
+    }
+    if (manifest.checks.some((c) => c.status === "not_parsed" && !c.superseded)) {
+      issues.push("ProofPack claims verified=true despite a test summary that was not readable.")
     }
     for (const check of manifest.checks.filter((c) => c.exploratory)) {
       const tokens = tokenizeCommandLine(check.command ?? "").tokens

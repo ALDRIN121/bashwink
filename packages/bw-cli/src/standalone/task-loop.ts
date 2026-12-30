@@ -3138,6 +3138,11 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
               : parsedResults
           const richParsed = observedResults === null ? null : parsed
           const observedUnparsed = succeeded && isTestRunner && parsedResults === null
+          const observedTotalsOnly =
+            richParsed !== null &&
+            richParsed.complete &&
+            richParsed.runner !== "node-test" &&
+            richParsed.cases.length === 0
           const observedCases =
             richParsed !== null && richParsed.complete
               ? richParsed.cases.map((c) => c.id)
@@ -3152,6 +3157,7 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
               : undefined
           const zeroTestsDetected =
             succeeded &&
+            !observedResultsAffirmPass(observedResults) &&
             /(?:\b0\s+(?:tests?|specs?|suites?|examples?|files?)\b|\b(?:tests?|examples?|specs?)\s*[:=]?\s*0\b|\bno tests found\b|\bcollected\s+0\s+(?:tests?|items?)\b)/i.test(
               run.output,
             ) &&
@@ -3205,6 +3211,7 @@ export async function runTask(input: TaskInput, deps: TaskLoopDeps): Promise<Tas
             ...(observedPassingCases !== undefined ? { observedPassingCases } : {}),
             ...(observedFailingCases !== undefined ? { observedFailingCases } : {}),
             ...(observedUnparsed ? { observedUnparsed: true } : {}),
+            ...(observedTotalsOnly ? { observedTotalsOnly: true } : {}),
             ...(noDeclaredTests ? { noDeclaredTests: true } : {}),
             ...(beforeTree?.digest && beforeTree.digest === afterTree?.digest
               ? { treeDigest: beforeTree.digest }

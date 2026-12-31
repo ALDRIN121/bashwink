@@ -9,7 +9,7 @@
  * before it, so deleting, reordering or editing any line breaks `verify()`.
  */
 
-import { createHash } from "node:crypto"
+import { createHash, type Hash } from "node:crypto"
 import {
   appendFileSync,
   closeSync,
@@ -373,10 +373,21 @@ export class EvidenceRecorder {
   private readonly instanceSecrets: readonly string[]
   private lastKnownSize = 0
   private lastKnownDigest = ""
+  /** The hash state behind `lastKnownDigest`, so that an append adds only the bytes it wrote. */
+  private lastKnownHash: Hash | undefined
   private readonly lockFile: string
 
+  private rememberLocked(size: number, hash: Hash): void {
+    this.lastKnownSize = size
+    this.lastKnownHash = hash
+    this.lastKnownDigest = size > 0 ? hash.copy().digest("hex") : ""
+  }
+
   private digestRangeLocked(length: number): string {
-    if (length <= 0) return ""
+    return length <= 0 ? "" : this.hashRangeLocked(length).digest("hex")
+  }
+
+  private hashRangeLocked(length: number): Hash {
     const hasher = createHash("sha256")
     const fd = openSync(this.file, "r")
     try {
@@ -392,7 +403,7 @@ export class EvidenceRecorder {
     } finally {
       closeSync(fd)
     }
-    return hasher.digest("hex")
+    return hasher
   }
 
   constructor(options: RecorderOptions) {
@@ -435,8 +446,7 @@ export class EvidenceRecorder {
    */
   private resumeLocked(): void {
     if (!existsSync(this.file)) {
-      this.lastKnownSize = 0
-      this.lastKnownDigest = ""
+      this.rememberLocked(0, createHash("sha256"))
       return
     }
     const rawBytes = readFileSync(this.file)
@@ -445,8 +455,7 @@ export class EvidenceRecorder {
     const lines = text.split("\n").filter((line) => line.trim().length > 0)
     const last = lines.at(-1)
     if (!last) {
-      this.lastKnownSize = size
-      this.lastKnownDigest = size > 0 ? createHash("sha256").update(rawBytes).digest("hex") : ""
+      this.rememberLocked(size, createHash("sha256").update(rawBytes))
       return
     }
     let parsed: EvidenceEntry
@@ -469,8 +478,7 @@ export class EvidenceRecorder {
     }
     this.seq = parsed.seq
     this.prevHash = parsed.hash
-    this.lastKnownSize = size
-    this.lastKnownDigest = createHash("sha256").update(rawBytes).digest("hex")
+    this.rememberLocked(size, createHash("sha256").update(rawBytes))
   }
 
   private syncHeadLocked(): void {
@@ -481,8 +489,7 @@ export class EvidenceRecorder {
       }
       this.seq = 0
       this.prevHash = GENESIS
-      this.lastKnownSize = 0
-      this.lastKnownDigest = ""
+      this.rememberLocked(0, createHash("sha256"))
       return
     }
     const size = statSync(this.file).size
@@ -496,9 +503,10 @@ export class EvidenceRecorder {
       return
     }
     if (size < this.lastKnownSize) {
-      this.resumeLocked()
-      if (this.degraded !== undefined) throw new Error(this.degraded)
-      return
+      // What is left can still be a valid chain, so verifying it would not show the loss. Nothing
+      // removes entries while a recorder is open, and this one knows how much there was.
+      this.degraded = `existing log ${this.file} was cut short externally (${this.lastKnownSize} to ${size} bytes); refusing to extend it`
+      throw new Error(this.degraded)
     }
     if (this.lastKnownSize > 0) {
       const prefixDigest = this.digestRangeLocked(this.lastKnownSize)
@@ -549,8 +557,7 @@ export class EvidenceRecorder {
     }
     this.seq = seq
     this.prevHash = prev
-    this.lastKnownSize = size
-    this.lastKnownDigest = this.digestRangeLocked(size)
+    this.rememberLocked(size, (this.lastKnownHash ?? createHash("sha256")).update(buf))
   }
 
   /**
@@ -647,16 +654,24 @@ export class EvidenceRecorder {
           model: sessionModel,
         }).model as ModelRef
       const entry: EvidenceEntry = { ...body, hash: entryHash(body) }
+      const line = Buffer.from(`${canonical(entry)}\n`, "utf8")
       try {
-        appendFileSync(this.file, `${canonical(entry)}\n`, "utf8")
+        appendFileSync(this.file, line)
       } catch (err) {
         this.noteWriteFailure(err)
         throw err
       }
       this.seq = entry.seq
       this.prevHash = entry.hash
-      this.lastKnownSize = statSync(this.file).size
-      this.lastKnownDigest = this.digestRangeLocked(this.lastKnownSize)
+      // The whole prefix was compared just before this append, so only the new bytes are hashed
+      // here. If the file is not exactly that much longer, take it as it is.
+      const size = statSync(this.file).size
+      this.rememberLocked(
+        size,
+        this.lastKnownHash !== undefined && size === this.lastKnownSize + line.byteLength
+          ? this.lastKnownHash.update(line)
+          : this.hashRangeLocked(size),
+      )
       return entry
     })
   }

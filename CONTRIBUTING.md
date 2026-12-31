@@ -194,9 +194,9 @@ missing piece of evidence — that is a request for evidence, not a rejection.
 
 ## 6. Security issues
 
-**Do not open a public issue for a vulnerability.** Report it privately to the maintainer
-([@ALDRIN121](https://github.com/ALDRIN121)) with repro steps and affected version. Do not include real
-credentials, customer data, or exploit payloads against systems you do not own.
+**Do not open a public issue for a vulnerability.** Use the private form that [SECURITY.md](SECURITY.md)
+links to, with repro steps and the affected version. Do not include real credentials, customer data, or
+exploit payloads against systems you do not own.
 
 Context worth reading before you touch security code: [SECURITY notes](release/npm/docs/SECURITY.md),
 [known limitations](docs/bashwink/KNOWN_LIMITATIONS.md), and the standing truth that **there is no

@@ -11,6 +11,6 @@
 - Use `bashwink evidence export` for consent-driven redacted exports and `bashwink evidence purge --ttl-days <n>` to prune expired session/run artifacts without altering `evidence.jsonl` or `contracts/`.
 - `auto` mode runs edits, read-only commands and the project's own tests on an unchanged tree by itself. Other known commands, and tests once something has changed, go to Guardian, a second model request that can be wrong. Unknown programs, scripts in the workspace, network, destructive and inline-code commands always ask you.
 - Set any dollar spending limit at your provider. Bashwink checks `--max-requests`, `--max-tokens`, and `--max-time-ms` before main and Guardian requests, which count together.
-- Report a vulnerability privately to the person who sent you this package. Do not post details publicly.
+- Report a vulnerability with the private form at <https://github.com/ALDRIN121/bashwink/security/advisories/new>, or tell the person who sent you this package. Do not post details publicly.
 - You do not need to turn off any operating-system protection (Gatekeeper, SmartScreen, antivirus, firewall) to use
   this package, and you should not. If something asks you to, stop and report it.

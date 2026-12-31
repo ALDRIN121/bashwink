@@ -77,6 +77,14 @@ lock, which turned the hosted Windows node-24 standalone job green.
 
 ## Known limitations / not done
 
+- **Do not distribute the archive above.** Candidate `97ca728` was built before the review of
+  2026-12-29. The fixes that followed (#142 to #146) are on `main` only, so alpha.4 needs a new build,
+  new digests and a new verification summary.
+- A slow `git status` can make a run miss a real file change or report one that did not happen
+  (fix in #141, not merged when this was written).
+- The evidence log cannot show that entries were removed from its end after a run, and it is never
+  rotated, so each entry takes longer to write as the log grows.
+- Report security problems as [SECURITY.md](../../../../SECURITY.md) describes.
 - Linux x64, Windows x64 and macOS Intel qualification is not performed on this
   host and is delegated to device owners in issue #140.
 - Per-host endpoint capability measurement was not performed (no loopback

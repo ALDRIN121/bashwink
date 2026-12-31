@@ -391,7 +391,7 @@ function loadGitTrackedFiles(workspace: string): Set<string> | undefined {
       const res = spawnSync(gitBin, ["ls-files", "-z"], {
         cwd: workspace,
         encoding: "utf8",
-        timeout: 300,
+        timeout: 2_000,
       })
       if (res.status === 0) {
         return new Set(

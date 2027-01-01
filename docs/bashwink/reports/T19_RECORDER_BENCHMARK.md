@@ -53,3 +53,19 @@ events, ≈90 ms verify) is acceptable for the single-operator alpha; the
 deferral is explicit and revisited only when either (a) a protected backing
 store exists, or (b) the measured append cost exceeds the interactive budget
 on the reference host. Re-run this benchmark before changing the decision.
+
+## Remeasured at `fed1911` (2027-01-02)
+
+`4ec71f8` changed the append path: after writing, only the new line is hashed, not the whole log. Same kit
+benchmark, host and Node version (v22.13.0) as the five-run table above, n=10,000, with nothing else running:
+
+| Run | open p50 (ms) | append p50 (ms) | append p95 (ms) | verify (ms) | verified entries |
+|---|---|---|---|---|---|
+| 1 | 95.3 | 12.24 | 13.21 | 85.3 | 10,025 |
+| 2 | 93.2 | 12.30 | 13.09 | 83.8 | 10,025 |
+| 3 | 94.9 | 12.05 | 12.99 | 84.7 | 10,025 |
+| 4 | 94.6 | 12.05 | 13.19 | 84.6 | 10,025 |
+| 5 | 95.2 | 12.05 | 13.05 | 85.0 | 10,025 |
+
+Median append p50 is **12.05 ms** (was 18.56). The check before each append still reads the whole log, so the
+cost still grows with its length. The deferral decision stands.

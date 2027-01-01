@@ -3,6 +3,13 @@
 **Read [CURRENT_STATUS.md](CURRENT_STATUS.md) first.** It says where the project stands. The sections below
 are a log, newest first, and "current" in one of them means the day it was written.
 
+**2 January 2027:** The alpha.4 archive was rebuilt from `fed1911` and passed every local gate on macOS Apple
+silicon ([evidence](TEST_EVIDENCE.md#2027-01-02--alpha4-candidate-rebuilt-at-fed1911)). Next for the release:
+rerun the `platform qualification` workflow on this commit, test this archive on Linux and Windows
+([#121](https://github.com/ALDRIN121/bashwink/issues/121), [#140](https://github.com/ALDRIN121/bashwink/issues/140))
+and run a live provider session ([#122](https://github.com/ALDRIN121/bashwink/issues/122)). The next eligible
+Phase 3 task is BW-095, which BW-062 depends on. The Phase 3 and 4 gates remain open.
+
 **14 December platform follow-up:** The original `5e77ec8` bundle was recovered and
 verified. Experimental candidate `1ea4e70` contains only its #131 harness overlay
 and passed the four local macOS checks. Balaji reports all four checks passed on

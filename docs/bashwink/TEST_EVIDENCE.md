@@ -3064,3 +3064,37 @@ sha256 `eb9a3e04d84bb3eabd90327f72cf651a30ee2e0dccdfcfc8d738c178dcb67632`
   failing test named) and a non-zero unit run reports `not ok` lines, TAP
   counters, status/signal and a bounded stdout/stderr tail instead of the
   display-truncated full TAP. Local `test:standalone:independence` still PASS.
+
+## 2027-01-02 — alpha.4 candidate rebuilt at fed1911
+
+Host: macOS `darwin-arm64`. Built from a clean checkout of `fed1911` with Node 22.13.0 and npm 10.9.2:
+`bashwink-0.2.0-alpha.4.tgz`, 74 TS sources, 0 runtime deps, sha256
+`61e0a4902b2ded5b4f630b2fa17f639f2ec193241cff64b85ca2a0bc261598a6`. The install and end-to-end scripts
+rebuilt the archive and got the same hash.
+
+| Command | Node | Exit | Result |
+| --- | --- | ---: | --- |
+| `npm run typecheck`, `lint`, `format` | 22.13.0 | 0 | clean |
+| `verify_bashwink_docs.py --check-manifest`, `generate_status_summary.py --check` | 22.13.0 | 0 | pass |
+| `npm run test:evidence` | 22.13.0 | 0 | 94 pass |
+| `npm run test:standalone` | 22.13.0, 22.23.2, 24.19.0 | 0 | 803 tests: 799 pass, 0 fail, 4 skipped, on each |
+| `npm run test:standalone:install` | 22.13.0 | 0 | pass |
+| `npm run test:standalone:notices` | 22.13.0 | 0 | pass |
+| `npm run test:standalone:rollback` | 22.13.0 | 0 | pass |
+| `npm run test:standalone:successor` | 22.13.0 | 0 | 13/13, 0 open qualifications |
+| `npm run test:standalone:e2e` | 22.13.0 | 0 | 14/14 |
+| `npm run test:standalone:independence` | 22.13.0 | 0 | pass |
+| Follow-up kit, source and installed package | 22.13.0, 22.23.2, 24.19.0 | 0 | 20/20 each |
+| Original kit | 22.13.0, 22.23.2, 24.19.0 | 0 | 9/9 each |
+| `evaluate.mjs --mock` | 22.13.0 | 0 | offline exercise only |
+| Recorder benchmark, five runs | 22.13.0 | 0 | median append 12.05 ms at 10,000 events |
+
+The four skipped tests cannot run on a Mac: "process environments, memory and open files are refused" needs
+`/proc`, and "on Windows every spelling of a credential is refused", "a short (8.3) name of a protected folder
+is refused" and "a real reader on Windows only delays the replacement" need Windows.
+
+Hosted run `52913078519` on the same commit: 23 jobs passed, one skipped, and the informational Windows full
+CLI suite failed (#135). Linux x64 had 741 pass and 62 skipped; Windows x64 had 696 pass and 107 skipped.
+
+Not run: this archive on any other machine, Linux ARM64 and Intel Macs at this commit, and a live provider
+session. No task status or gate changed. See the [T24 matrix](reports/T24_RELEASE_CANDIDATE_MATRIX.md).

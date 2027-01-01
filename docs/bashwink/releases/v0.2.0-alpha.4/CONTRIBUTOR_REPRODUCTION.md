@@ -1,9 +1,9 @@
-# Contributor reproduction — v0.2.0-alpha.4 candidate (`97ca728`)
+# Contributor reproduction — v0.2.0-alpha.4 candidate (`fed1911`)
 
 Step-by-step commands to reproduce the checks recorded in
 `docs/bashwink/reports/T24_RELEASE_CANDIDATE_MATRIX.md` for the candidate
-commit `97ca728`. Verified on macOS arm64 with Node 22.13.0 and 24.19.0
-(2026-12-17). No network model calls are made anywhere below.
+commit `fed1911`. Verified on macOS arm64 with Node 22.13.0, 22.23.2 and 24.19.0
+(2027-01-02). No network model calls are made anywhere below.
 
 ## 0. Prerequisites
 
@@ -16,7 +16,7 @@ commit `97ca728`. Verified on macOS arm64 with Node 22.13.0 and 24.19.0
 ## 1. Checkout and install dev dependencies
 
 ```sh
-git checkout 97ca728          # candidate; later docs-only commits are a superset
+git checkout fed1911          # exactly this commit: the archive records it, so any other changes the hash
 bun install
 ```
 
@@ -27,15 +27,16 @@ npm run build:standalone
 shasum -a 256 build/standalone/bashwink-0.2.0-alpha.4.tgz
 ```
 
-Expected on this host/Node 22.13.0: 72 TS sources compiled, 0 runtime deps,
-sha256 `c1c8ff9e52e59dceb9716a5f549e75bfa510ddc6eea015917dc0ddfdcf733232`
-(tarball bytes can differ across machines/mtimes; the content is the check).
+Expected with Node 22.13.0 and npm 10.9.2: 74 TS sources compiled, 0 runtime deps,
+sha256 `61e0a4902b2ded5b4f630b2fa17f639f2ec193241cff64b85ca2a0bc261598a6`.
+The archive records the commit and the Node and npm versions, so a different one of these gives a
+different hash. Windows builds have differed too (#140). Record your own hash.
 
 ## 3. Source-level gates
 
 ```sh
-npm run test:standalone        # 727 tests, Node 22.13.0 and 24.19.0 (run each)
-npm run test:evidence          # 89 tests (bun test packages/bw-evidence)
+npm run test:standalone        # 803 tests, Node 22.13.0, 22.23.2 and 24.19.0 (run each)
+npm run test:evidence          # 94 tests (bun test packages/bw-evidence)
 npm run typecheck
 npm run lint
 npm run format
@@ -43,17 +44,20 @@ python3 scripts/verify_bashwink_docs.py --check-manifest
 python3 scripts/generate_status_summary.py --check
 ```
 
-Expected: standalone 727/727, evidence 89/89, typecheck/lint/format clean,
+Expected on macOS: standalone 799 passed, 0 failed, 4 skipped (they need Windows or `/proc`);
+evidence 94/94; typecheck/lint/format clean,
 `Audit: PASS`, status block OK.
 
 ## 4. Package lifecycle
+
+These ran on Node 22.13.0 only for this candidate.
 
 ```sh
 npm run test:standalone:install      # build, audit, space prefix, upgrade, corrupt tarball, uninstall
 npm run test:standalone:notices      # 0 runtime deps, notice files + semantic assets present
 npm run test:standalone:rollback     # skill promotion/revocation/rollback drill
 npm run test:standalone:successor    # 13/13 (measured positive enforcement on capable hosts)
-npm run test:standalone:e2e          # 13/13 real PTY scenarios (needs a PTY-capable host)
+npm run test:standalone:e2e          # 14/14 real PTY scenarios (needs a PTY-capable host)
 npm run test:standalone:independence # clean clone without vendor/, node_modules/, Bun, OpenCode/Hermes/Pi
 ```
 
@@ -81,7 +85,7 @@ regression 9/9, `evaluate.mjs --mock` exit 0.
 ## 6. What cannot be reproduced locally
 
 - Hosted CI (`.github/workflows/verify.yml`) runs on push; the green run for
-  `97ca728` is `50063606554` (23 gate jobs; informational Windows full-CLI red,
+  `fed1911` is `52913078519` (23 jobs passed; informational Windows full-CLI red,
   non-gate, #140/#135).
 - Linux x64 / Windows x64 / macOS Intel qualification is delegated to device
   owners in issue #140.
